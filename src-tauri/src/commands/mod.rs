@@ -6,8 +6,9 @@
 //! вместе с реализацией команды на соответствующем этапе.
 
 use serde_json::Value;
+use tauri::State;
 
-use crate::hw::HwInfo;
+use crate::hw::{HwInfo, HwService};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -15,9 +16,11 @@ fn not_implemented<T>(stage: &str) -> CmdResult<T> {
     Err(format!("not implemented (stage {stage})"))
 }
 
+/// Сведения о железе. По умолчанию — кэш или результат идущего фонового определения;
+/// `refresh: true` — проверить заново (секунды: пробное кодирование энкодерами).
 #[tauri::command]
-pub fn get_hw_info() -> HwInfo {
-    HwInfo::detect()
+pub async fn get_hw_info(hw: State<'_, HwService>, refresh: Option<bool>) -> CmdResult<HwInfo> {
+    Ok(hw.get(refresh.unwrap_or(false)).await)
 }
 
 // Этап 2: задачи и пайплайн.

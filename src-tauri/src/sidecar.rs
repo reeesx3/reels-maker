@@ -176,10 +176,6 @@ impl Sidecars {
         Self::new(resource_dir.join("bin"))
     }
 
-    pub fn bin_dir(&self) -> &Path {
-        &self.bin_dir
-    }
-
     /// Папка программы (`bin/ffmpeg`, `bin/whisper`).
     pub fn dir(&self, sidecar: Sidecar) -> PathBuf {
         self.bin_dir.join(sidecar.subdir())
