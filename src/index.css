@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    color-scheme: dark;
+    background-color: var(--color-zinc-950);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+    cursor: default;
+  }
+}
+
+@utility btn {
+  border-radius: var(--radius-xl);
+  padding: --spacing(2.5) --spacing(5);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium);
+  transition: background-color 150ms;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--color-violet-400);
+    outline-offset: 2px;
+  }
+}
+
+@utility btn-primary {
+  @apply btn bg-violet-600 text-white hover:bg-violet-500 active:bg-violet-700;
+}
+
+@utility btn-secondary {
+  @apply btn bg-zinc-800 text-zinc-100 hover:bg-zinc-700 active:bg-zinc-900;
+}

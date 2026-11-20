@@ -1,0 +1,82 @@
+//! Tauri-команды — тонкий слой между фронтендом и логикой.
+//!
+//! Здесь только разбор аргументов и вызов модулей (`hw`, `jobs`, `pipeline`, `settings`).
+//! Имена аргументов JS передаёт в camelCase (`jobId`), Tauri сам переводит их в snake_case.
+//! Типы аргументов-объектов пока `serde_json::Value`: настоящие структуры появятся
+//! вместе с реализацией команды на соответствующем этапе.
+
+use serde_json::Value;
+
+use crate::hw::HwInfo;
+
+type CmdResult<T> = Result<T, String>;
+
+fn not_implemented<T>(stage: &str) -> CmdResult<T> {
+    Err(format!("not implemented (stage {stage})"))
+}
+
+#[tauri::command]
+pub fn get_hw_info() -> HwInfo {
+    HwInfo::detect()
+}
+
+// Этап 2: задачи и пайплайн.
+
+#[tauri::command]
+pub fn create_job(path: String, options: Value) -> CmdResult<Value> {
+    let _ = (path, options);
+    not_implemented("2")
+}
+
+#[tauri::command]
+pub fn get_job(job_id: String) -> CmdResult<Value> {
+    let _ = job_id;
+    not_implemented("2")
+}
+
+#[tauri::command]
+pub fn run_pipeline(job_id: String, from_stage: Option<String>) -> CmdResult<()> {
+    let _ = (job_id, from_stage);
+    not_implemented("2")
+}
+
+#[tauri::command]
+pub fn cancel_job(job_id: String) -> CmdResult<()> {
+    let _ = job_id;
+    not_implemented("2")
+}
+
+// Этапы 8–9: редактирование клипов и трека кадрирования.
+
+#[tauri::command]
+pub fn update_clip(job_id: String, clip: Value) -> CmdResult<()> {
+    let _ = (job_id, clip);
+    not_implemented("8-9")
+}
+
+#[tauri::command]
+pub fn save_track(job_id: String, track: Value) -> CmdResult<()> {
+    let _ = (job_id, track);
+    not_implemented("8-9")
+}
+
+// Этап 7: экспорт.
+
+#[tauri::command]
+pub fn export_clips(job_id: String, clip_ids: Vec<String>) -> CmdResult<()> {
+    let _ = (job_id, clip_ids);
+    not_implemented("7")
+}
+
+// Этап 10: настройки.
+
+#[tauri::command]
+pub fn get_settings() -> CmdResult<Value> {
+    not_implemented("10")
+}
+
+#[tauri::command]
+pub fn set_settings(settings: Value) -> CmdResult<()> {
+    let _ = settings;
+    not_implemented("10")
+}
