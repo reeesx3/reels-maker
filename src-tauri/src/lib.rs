@@ -3,6 +3,9 @@ mod hw;
 mod jobs;
 mod pipeline;
 mod settings;
+mod sidecar;
+#[cfg(test)]
+mod test_util;
 
 pub fn run() {
     tauri::Builder::default()
