@@ -21,3 +21,12 @@ Thumbs.db
 *.local
 .env
 .env.*
+
+# Sidecar-бинарники (ffmpeg, whisper.cpp) — получаются скриптами из scripts/, в git не коммитим
+src-tauri/binaries/**
+!src-tauri/binaries/.gitkeep
+!src-tauri/binaries/*/
+!src-tauri/binaries/*/.gitkeep
+!src-tauri/binaries/versions.json
+!src-tauri/binaries/VERSIONS.md
+src-tauri/binaries/.download/
