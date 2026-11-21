@@ -368,4 +368,6 @@ fn file_name(path: &str) -> String {
 }
 
 #[cfg(test)]
+mod integration_tests;
+#[cfg(test)]
 mod tests;
