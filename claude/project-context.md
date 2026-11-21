@@ -1,0 +1,183 @@
+# Reels Maker — контекст проекта (читать в начале каждого чата)
+
+**Что делаем:** десктоп-программа для Windows. Пользователь загружает горизонтальное видео, а получает 3–10 вертикальных роликов 9:16 по 15–30 с: со слежением за лицом и вшитыми субтитрами. Моменты выбирает AI.
+**Приоритеты:** скорость → простота интерфейса → бесплатность (никаких платных сервисов и лицензий).
+**Платформа:** только Windows (x64). macOS не поддерживаем — в бэклоге.
+Подробности решений — `claude/architecture.md`, план этапов — `claude/implementation-plan.md`, промпты этапов — `claude/stage-NN-prompt.md`.
+
+## Документы проекта
+
+- Лежат в репозитории в папке `claude/` и коммитятся. **Источник истины — git.**
+- Агент, который делает этап, обновляет документы в ветке этапа (список изменений — в промпте этапа) и сливает их вместе с кодом.
+- Копия в проекте claude.ai синхронизируется из репозитория в начале каждого нового чата. Если копии расходятся, правильна версия из `main`.
+
+## Стек (фиксирован, менять только по согласованию)
+
+- Оболочка: **Tauri 2** (Rust). Фронтенд: **React + TypeScript + Vite + Tailwind**, состояние — Zustand.
+- Sidecar-бинарники (поставляются в установщике как ресурсы, не `externalBin`):
+  - **ffmpeg / ffprobe** — сборка BtbN `win64-gpl-shared`, ветка n8.1, закреплённый autobuild-тег и SHA256 (libass, libx264, h264_nvenc / qsv / amf). Лицензия GPL-3.0-or-later.
+  - **whisper-cli** — whisper.cpp `v1.9.5`, собираем сами: **Vulkan + CPU** (все варианты CPU, бэкенд выбирается при запуске), статический CRT, без OpenMP. **CUDA не используем.** `vulkan-1.dll` не поставляем — её даёт видеодрайвер.
+  - Точные версии и хэши — `src-tauri/binaries/VERSIONS.md` (+ машиночитаемый `versions.json`).
+- Транскрипция: whisper.cpp локально (по умолчанию), Groq Whisper large-v3-turbo — опциональный режим «Турбо».
+- Выбор моментов: Gemini Flash-Lite (бесплатный ключ), запасной вариант — Groq LLM.
+- Лица: MediaPipe Face Detector (JS) в WebView, только по выбранным фрагментам.
+- Рендер: ffmpeg, один проход на клип, аппаратный энкодер с запасным `libx264 veryfast`.
+
+## Структура репозитория
+
+```
+reels-maker/
+├─ claude/                   # документы проекта (этот файл, архитектура, план, промпты этапов)
+├─ src/                      # фронтенд
+│  ├─ screens/               # Import, Progress (+ Clips, Settings позже)
+│  ├─ components/            # DropZone, AboutDialog, JobCard (+ Player, ClipCard, Trimmer, SubtitleEditor...)
+│  ├─ hooks/                 # useJob — подписка на job://state и job://progress
+│  ├─ dev/                   # DevPanel — только в dev-сборке (import.meta.env.DEV)
+│  ├─ facetrack/             # MediaPipe + сглаживание траектории
+│  ├─ lib/ipc.ts             # единственная точка вызова Tauri (правило ESLint) + все типы контрактов
+│  ├─ lib/                   # format.ts, jobs.ts — вспомогательные функции UI
+│  └─ store/                 # Zustand (app.ts: текущий экран и задача)
+├─ scripts/
+│  ├─ fetch-ffmpeg.ps1       # скачать закреплённый ffmpeg, проверить SHA256
+│  ├─ build-whisper.ps1      # собрать whisper.cpp (нужны VS Build Tools, CMake, Git, Vulkan SDK)
+│  ├─ sandbox-nogpu.ps1      # проверка установщика в Windows Sandbox без GPU
+│  └─ verify-binaries.mjs    # перед `tauri build`: бинарники на месте
+├─ src-tauri/
+│  ├─ src/
+│  │  ├─ commands/           # Tauri-команды (тонкий слой)
+│  │  ├─ pipeline/           # probe (готов), progress (парсер -progress и ETA), audio, transcribe, highlights, subtitles, render
+│  │  ├─ jobs/               # задачи: mod (JobManager), model (state.json и переходы), store, stages (трейт этапа,
+│  │  │                      #   StageCtx, заглушки), events, log (job.log), fsio (атомарная запись), clock
+│  │  ├─ hw/                 # железо: gpu (DXGI), encoders (пробное кодирование), model, tools, кэш
+│  │  ├─ sidecar.rs          # ЕДИНСТВЕННОЕ место запуска внешних процессов (+ Job Object)
+│  │  ├─ about.rs            # данные окна «О программе»
+│  │  └─ settings.rs         # настройки + ключи в системном хранилище (keyring)
+│  ├─ binaries/              # в git только .gitkeep, VERSIONS.md, versions.json
+│  │  ├─ ffmpeg/             # ffmpeg.exe, ffprobe.exe, их DLL, LICENSE.txt
+│  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, LICENSE.txt
+│  └─ resources/
+│     ├─ licenses/           # тексты лицензий (входят в установщик)
+│     └─ fonts/              # шрифты под OFL
+└─ .github/workflows/        # сборка установщиков
+```
+
+**В установленном приложении** (`bundle.resources`): `<resource_dir>/bin/ffmpeg/`, `<resource_dir>/bin/whisper/`, `<resource_dir>/licenses/`. Каждая программа лежит в своей папке со своими DLL (Windows ищет DLL сначала в папке exe). В `tauri dev` та же раскладка в `target/debug/bin/`.
+
+**Запуск процессов** — только через `sidecar.rs`: аргументы массивом (без shell), `CREATE_NO_WINDOW`, таймаут и/или токен отмены (`CancellationToken`, один токен может убить несколько процессов), `kill_on_drop`, хвост stderr 64 КБ. Каждый процесс сразу после запуска привязывается к Job Object приложения (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): если приложение упало или его сняли через Диспетчер задач, дочерние процессы умирают вместе с ним. Пути с кириллицей и пробелами поддерживаются (покрыто тестом). `tauri-plugin-shell` не используем.
+
+## Данные приложения
+
+- `<appData>/hw.json` (Roaming) — кэш `HwInfo` (ключ: версия приложения + версия ffmpeg + GPU и драйверы).
+- Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
+  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно) · `transcript.json` · `clips.json` · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` · `out/<clipId>.mp4`
+  Пока этап — заглушка, вместо его выходов пишется маркер `stub-<stage>.txt`.
+- Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
+- `job.log` — минимальный лог задачи: время, этап, команда (аргументы), PID, код возврата, длительность, при ошибке — хвост stderr (~50 строк).
+
+## Контракты данных (общие для всех этапов)
+
+Источник истины для TS-типов — `src/lib/ipc.ts`; Rust-структуры сериализуются в camelCase.
+
+```ts
+type Stage = "probe" | "audio" | "transcribe" | "highlights" | "facetrack" | "subtitles" | "render"
+
+// state.json
+{
+  schemaVersion: 1,
+  jobId: string,                       // "20261121-153012-a1b2": время + короткий суффикс
+  sourcePath: string,
+  source: { sizeBytes: number, mtimeMs: number },   // отпечаток исходника (сам файл не копируется)
+  createdAt: number, updatedAt: number,             // мс Unix-времени
+  status: "idle" | "running" | "done" | "error" | "cancelled" | "interrupted",
+  stage: Stage,                                     // текущий или последний запущенный
+  stages: Record<Stage, "pending" | "running" | "done" | "error">,
+  error?: { stage: Stage, message: string },        // по-русски, для пользователя; подробности — в job.log
+  options: JobOptions
+}
+type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: number /*15*/,
+                    maxSec: number /*30*/, subtitleStyle: string /*"default"*/ }
+
+// transcript.json
+{ language: string, duration: number,
+  words: { i: number, w: string, start: number, end: number }[] }   // секунды
+// clips.json
+{ clips: { id: string, startWord: number, endWord: number, start: number, end: number,
+           title: string, hook: string, score: number /*0-100*/, reason: string,
+           status: "candidate" | "approved" | "rendered" | "error" }[] }
+// track/<clipId>.json
+{ clipId: string, srcW: number, srcH: number, cropW: number, cropH: number,
+  mode: "track" | "blur", keyframes: { t: number /*от начала клипа*/, x: number }[] }
+
+// source.json = SourceInfo (pipeline::probe)
+{ durationSec: number, width: number, height: number,          // как закодировано (до поворота)
+  fps: number,                                                  // дроби 30000/1001 разобраны
+  rotation: 0 | 90 | 180 | 270,                                 // из displaymatrix
+  displayWidth: number, displayHeight: number,                  // с учётом поворота
+  videoCodec: string, pixFmt: string | null, bitrate: number | null, sizeBytes: number,
+  hasAudio: boolean, audio: { codec: string, sampleRate: number, channels: number } | null }
+
+// HwInfo (get_hw_info, кэш <appData>/hw.json)
+{ os: string, osVersion: string /*номер сборки*/, arch: string,
+  cpu: { name: string, physicalCores: number, logicalCores: number },
+  ramTotalMb: number, ramAvailableMb: number,
+  gpus: { name: string, vendor: "nvidia"|"amd"|"intel"|"other", dedicatedVramMb: number,
+          integrated: boolean, driverVersion: string | null }[],   // DXGI, без Basic Render Driver
+  vulkanAvailable: boolean,                                        // загружается ли vulkan-1.dll
+  ffmpeg: { found: boolean, version: string|null, hasLibass: boolean, hasLibx264: boolean, error: string|null },
+  whisper: { found: boolean, version: string|null, error: string|null },
+  encoders: { name: "h264_nvenc"|"h264_qsv"|"h264_amf"|"libx264", ok: boolean, ms: number, error?: string }[],
+  bestEncoder: EncoderName | null,       // первый рабочий в порядке nvenc → qsv → amf → libx264
+  recommendedModel: string, modelReason: string,   // правила в hw/model.rs, калибровка на этапе 12
+  detectedAt: number, fromCache: boolean, forcedCpu: boolean }
+```
+
+**События:**
+
+- `job://progress`: `{ jobId, stage, pct, etaSec?, message? }` — не чаще 10 раз в секунду на задачу, 0 и 100 отправляются всегда. ETA — только после ≥3 % и ≥2 с, сглаженная.
+- `job://state`: полный `JobState` при каждой смене статуса задачи или этапа.
+
+**IPC-команды:**
+
+- `get_hw_info(refresh?)` · `get_about`
+- `create_job(path, options) -> JobState` — проверяет файл, создаёт папку и `state.json` (`idle`), ничего не запускает.
+- `get_job(jobId) -> JobState` · `list_jobs() -> JobState[]` (новые сверху; повреждённый `state.json` пропускается с записью в лог) · `delete_job(jobId)` (для запущенной задачи — ошибка).
+- `run_pipeline(jobId, fromStage?)` — не блокирует, дальше всё идёт событиями. Без `fromStage` — с первого этапа, который не `done`; с `fromStage` этот этап и следующие сбрасываются в `pending`, их выходы удаляются. Одна задача за раз: для второй — ошибка «Уже идёт обработка "<файл>"». Перед запуском сверяется отпечаток исходника.
+- `cancel_job(jobId)` — можно вызывать повторно; возвращается, когда процессы убиты и состояние записано.
+- Позже: `update_clip(jobId, clip)` · `save_track(jobId, track)` · `export_clips(jobId, clipIds)` · `get_settings` / `set_settings`
+
+**Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import.
+
+**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса.
+**Отладочные переменные окружения:**
+
+- `REELS_HW_FORCE_CPU=1` (только debug) — GPU и аппаратные энкодеры считаются недоступными, кэш `hw.json` не используется.
+- `REELS_STUB_SEC=<сек>` — длительность этапа-заглушки (по умолчанию 4).
+- `REELS_STUB_FAIL=<stage>` (только debug) — заглушка этого этапа падает на середине.
+
+## Правила работы по этапам
+
+1. В чате работаем **только над текущим этапом**. Соседние этапы не трогаем, кроме заглушек.
+2. Контракты, структура папок и IPC меняются **только** через обновление этого документа (явно сказать об изменении).
+3. Новые зависимости — только если стек выше не покрывает задачу. Объяснить, почему.
+4. Этап закрыт, когда выполнены его критерии готовности из плана и запущен тест на эталонном видео.
+5. Каждый этап — отдельная git-ветка `stage-NN-name`, слияние после проверки.
+6. Проверки перед коммитом: `npm run check` (TS, ESLint, Prettier, rustfmt, clippy) и `cargo test`; интеграционные тесты с настоящими бинарниками — `cargo test -- --ignored`.
+7. Документы в `claude/` обновляются в той же ветке, что и код этапа.
+
+## История изменений
+
+- **20.11.2026** — macOS исключена из целевых платформ: поддерживаем только Windows x64. Убраны сборки whisper.cpp под Metal, энкодер VideoToolbox, сборка .dmg и проверки на Mac. Версия для macOS перенесена в бэклог.
+- **21.11.2026** — итоги этапа 1 (sidecar-бинарники и железо):
+  - Из стека убрана CUDA: whisper.cpp `v1.9.5` собираем сами (Vulkan + CPU, статический CRT, `GGML_OPENMP=OFF`); ffmpeg — BtbN n8.1 GPL shared.
+  - Новая раскладка бинарников: `binaries/ffmpeg/`, `binaries/whisper/` → в установщике `bin/ffmpeg/`, `bin/whisper/` через `bundle.resources` (вместо `externalBin` по target triple). Добавлены `binaries/VERSIONS.md`, `versions.json`, `resources/licenses/`, папка `scripts/`.
+  - Новые модули: `sidecar.rs`, `about.rs`, `hw/` (вместо `hw.rs`), `pipeline/probe.rs`; на фронтенде `src/dev/`, `AboutDialog`.
+  - IPC: `get_hw_info(refresh?)` (асинхронная, с кэшем `<appData>/hw.json`), новая `get_about`, debug-only `probe_file`.
+  - Контракты: добавлены `HwInfo` и `SourceInfo` (= `source.json`).
+- **21.11.2026** — итоги этапа 2 (система задач и прогресс; документы внесены задним числом по коду из `main`):
+  - Новый контракт `state.json` (`schemaVersion`, отпечаток исходника, `status`, `error`, время создания и изменения); `JobOptions` — настоящие структуры в Rust.
+  - Папка задач перенесена в `<localAppData>/jobs/<jobId>/`; в её составе `job.log`; выходы этапов пишутся через `*.part` и атомарный rename.
+  - IPC: новые `list_jobs`, `delete_job`, debug-only `job_dir`; описана семантика `create_job`, `run_pipeline`, `cancel_job`.
+  - Событие `job://state`; у `job://progress` — ограничение частоты и ETA.
+  - `sidecar.rs`: `spawn()` с построчным stdout, `CancellationToken`, Windows Job Object. Новые модули `jobs/` (вместо `jobs.rs`), `pipeline/progress.rs`; на фронтенде `screens/Progress`, `components/JobCard`, `hooks/useJob`, `lib/jobs.ts`.
+  - Отладка: `REELS_STUB_SEC`, `REELS_STUB_FAIL`.
+  - Документы перенесены в репозиторий (`claude/`), источник истины — git.
