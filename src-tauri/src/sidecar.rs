@@ -173,7 +173,7 @@ impl Sidecars {
 
     /// `<resource_dir>/bin`.
     pub fn from_resource_dir(resource_dir: &Path) -> Self {
-        Self::new(resource_dir.join("bin"))
+        Self::new(strip_verbatim(resource_dir).join("bin"))
     }
 
     /// Папка программы (`bin/ffmpeg`, `bin/whisper`).
@@ -204,6 +204,16 @@ impl Sidecars {
     {
         let exe = self.path(sidecar)?;
         run_program(&exe, args, opts).await
+    }
+}
+
+/// `\\?\C:\...` → `C:\...`. Tauri отдаёт resource_dir в «verbatim»-форме; она работает,
+/// но в сообщениях пользователю выглядит странно. UNC-пути (`\\?\UNC\...`) не трогаем.
+pub fn strip_verbatim(path: &Path) -> PathBuf {
+    let s = path.as_os_str().to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -274,6 +284,19 @@ mod tests {
         assert!(msg.contains("scripts/fetch-ffmpeg.ps1"), "{msg}");
         let err = sidecars.path(Sidecar::WhisperCli).unwrap_err();
         assert!(err.to_string().contains("scripts/build-whisper.ps1"));
+    }
+
+    #[test]
+    fn verbatim_prefix_is_stripped() {
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\C:\Program Files\Reels Maker")),
+            Path::new(r"C:\Program Files\Reels Maker")
+        );
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share")),
+            Path::new(r"\\?\UNC\server\share")
+        );
+        assert_eq!(strip_verbatim(Path::new(r"C:\app")), Path::new(r"C:\app"));
     }
 
     #[test]

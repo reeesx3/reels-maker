@@ -1,3 +1,4 @@
+mod about;
 mod commands;
 mod hw;
 mod jobs;
@@ -28,12 +29,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .setup(setup)
-        .invoke_handler(tauri::generate_handler![
+/// Список команд; debug-сборка добавляет отладочные (`probe_file`).
+macro_rules! handlers {
+    ($($extra:path),* $(,)?) => {
+        tauri::generate_handler![
             commands::get_hw_info,
+            commands::get_about,
             commands::create_job,
             commands::get_job,
             commands::run_pipeline,
@@ -43,7 +44,22 @@ pub fn run() {
             commands::export_clips,
             commands::get_settings,
             commands::set_settings,
-        ])
+            $($extra),*
+        ]
+    };
+}
+
+pub fn run() {
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(setup);
+
+    #[cfg(debug_assertions)]
+    let builder = builder.invoke_handler(handlers![commands::probe_file]);
+    #[cfg(not(debug_assertions))]
+    let builder = builder.invoke_handler(handlers![]);
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
