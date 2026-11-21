@@ -49,6 +49,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &app_version,
     ));
     let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
+    let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
 
     let jobs = JobManager::new(
         JobStore::new(jobs_root),
@@ -62,6 +63,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 gpu_state: gpu_state.clone(),
                 watchdog: WATCHDOG,
                 use_vad: true,
+                force_gpu,
+                break_gpu,
             },
         ),
     );

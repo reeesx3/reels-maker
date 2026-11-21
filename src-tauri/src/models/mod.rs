@@ -105,10 +105,6 @@ impl ModelSpec {
             self.file
         )
     }
-
-    pub fn size_mb(&self) -> f64 {
-        self.size as f64 / 1_000_000.0
-    }
 }
 
 /// `ModelInfo` для UI.
@@ -171,16 +167,6 @@ impl std::fmt::Display for ModelError {
 }
 
 impl std::error::Error for ModelError {}
-
-impl ModelError {
-    /// Технические подробности для `job.log`.
-    pub fn detail(&self) -> Option<&str> {
-        match self {
-            Self::Download(d) | Self::Corrupt(d) | Self::Io(d) => Some(d),
-            _ => None,
-        }
-    }
-}
 
 /// `574041195` → `"574 МБ"`.
 pub fn human_mb(bytes: u64) -> String {

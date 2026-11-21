@@ -62,10 +62,6 @@ pub struct FilterReport {
 }
 
 impl FilterReport {
-    pub fn is_empty(&self) -> bool {
-        self.removed.is_empty()
-    }
-
     /// Строки для `job.log`.
     pub fn log_lines(&self) -> Vec<String> {
         self.removed

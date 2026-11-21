@@ -93,6 +93,17 @@ pub struct TranscribeDeps {
     pub watchdog: Duration,
     /// Silero VAD (если файл модели на месте).
     pub use_vad: bool,
+    /// Только debug (`REELS_WHISPER_GPU=1`): GPU даже на встроенной графике.
+    pub force_gpu: bool,
+    /// Только debug (`REELS_WHISPER_BREAK_GPU=1`): заведомо неверное устройство.
+    pub break_gpu: bool,
+}
+
+impl TranscribeDeps {
+    /// Отладочные флаги из окружения (в release — всегда выключены).
+    pub fn debug_flags_from_env() -> (bool, bool) {
+        (debug_flag(FORCE_GPU_ENV), debug_flag(BREAK_GPU_ENV))
+    }
 }
 
 pub struct TranscribeStage {
@@ -201,7 +212,7 @@ enum RunErr {
     /// остановили его, увидев чужое устройство или CPU).
     Gpu {
         reason: String,
-        summary: StderrSummary,
+        summary: Box<StderrSummary>,
         crashed: bool,
     },
     Failed(StageError),
@@ -224,7 +235,7 @@ fn model_error(e: ModelError) -> StageError {
 
 fn exit_code_text(code: Option<i32>) -> String {
     match code {
-        Some(c) if c < 0 || c > 0xFFFF => format!("0x{:08X}", c as u32),
+        Some(c) if !(0..=0xFFFF).contains(&c) => format!("0x{:08X}", c as u32),
         Some(c) => c.to_string(),
         None => "нет".into(),
     }
@@ -462,7 +473,7 @@ impl TranscribeStage {
             return Err(if gpu {
                 RunErr::Gpu {
                     reason,
-                    summary,
+                    summary: Box::new(summary),
                     crashed: false,
                 }
             } else {
@@ -500,7 +511,7 @@ impl TranscribeStage {
             return Err(if gpu {
                 RunErr::Gpu {
                     reason,
-                    summary,
+                    summary: Box::new(summary),
                     crashed: true,
                 }
             } else {
@@ -513,7 +524,7 @@ impl TranscribeStage {
         if gpu && summary.model_on_cpu() != Some(false) {
             return Err(RunErr::Gpu {
                 reason: "видеокарта не подхватилась (нет загрузки модели в Vulkan)".into(),
-                summary,
+                summary: Box::new(summary),
                 crashed: false,
             });
         }
@@ -607,7 +618,7 @@ impl TranscribeStage {
                 device, no_coopmat, ..
             } => (device, no_coopmat),
         };
-        let index = if debug_flag(BREAK_GPU_ENV) {
+        let index = if self.deps.break_gpu {
             ctx.log.write(
                 Some(Stage::Transcribe),
                 &format!("{BREAK_GPU_ENV}=1: индекс устройства {BROKEN_DEVICE_INDEX}"),
@@ -720,7 +731,7 @@ impl TranscribeStage {
 
         let gpu_key = record_key(&hw_key, spec.id);
         let record = self.deps.gpu_state.load(&gpu_key);
-        let plan = backend::choose(&hw, record.as_ref(), debug_flag(FORCE_GPU_ENV));
+        let plan = backend::choose(&hw, record.as_ref(), self.deps.force_gpu);
         match &plan {
             Backend::Gpu {
                 device,

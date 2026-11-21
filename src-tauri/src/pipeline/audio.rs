@@ -26,6 +26,7 @@ pub const AUDIO_FILE: &str = "audio.wav";
 /// Формат, который ждёт whisper.cpp.
 pub const SAMPLE_RATE: u32 = 16_000;
 /// Байт в секунду: 16 000 отсчётов × 2 байта × 1 канал.
+#[cfg(test)]
 pub const BYTES_PER_SEC: u64 = SAMPLE_RATE as u64 * 2;
 
 /// Насколько wav может быть короче видео: не меньше 2 с и не меньше 5 % длительности

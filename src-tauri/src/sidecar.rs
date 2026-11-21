@@ -18,8 +18,7 @@
 //!   (см. [`kill_on_exit`]): если приложение упало или его сняли через Диспетчер задач,
 //!   Windows убивает и все дочерние процессы;
 //! - stdin закрыт; stdout либо читается построчно ([`SidecarProcess::stdout_lines`]),
-//!   либо собирается целиком в [`SidecarProcess::wait`], либо сливается в хвост
-//!   ([`SidecarProcess::drain_stdout`]); от stderr хранится только хвост
+//!   либо собирается целиком в [`SidecarProcess::wait`]; от stderr хранится только хвост
 //!   ([`STDERR_TAIL_BYTES`]) — у ffmpeg и whisper он бывает большим. Строки stderr можно
 //!   читать по мере появления ([`SidecarProcess::stderr_lines`]): whisper-cli пишет туда
 //!   прогресс (`-pp`) и сведения об устройстве;
@@ -351,7 +350,6 @@ where
         cancel: opts.cancel,
         stdout,
         stdout_taken: false,
-        stdout_task: None,
         stderr_task,
         stderr_sink,
     })
@@ -369,8 +367,6 @@ pub struct SidecarProcess {
     cancel: Option<CancellationToken>,
     stdout: Option<ChildStdout>,
     stdout_taken: bool,
-    /// Фоновое чтение stdout в хвост ([`SidecarProcess::drain_stdout`]).
-    stdout_task: Option<JoinHandle<Vec<u8>>>,
     stderr_task: Option<JoinHandle<Vec<u8>>>,
     stderr_sink: Arc<Mutex<LineSink>>,
 }
@@ -392,15 +388,6 @@ impl SidecarProcess {
             deadline: self.deadline,
             cancel: self.cancel.clone(),
         })
-    }
-
-    /// Читать stdout в фоне, сохраняя хвост ([`STDERR_TAIL_BYTES`]) для [`Output::stdout`].
-    /// Нужно, когда вызывающий код читает stderr, а stdout ему не важен: иначе процесс
-    /// встанет на заполненном пайпе stdout. Повторный вызов ничего не делает.
-    pub fn drain_stdout(&mut self) {
-        if let Some(out) = self.stdout.take() {
-            self.stdout_task = Some(tokio::spawn(read_tail(out, STDERR_TAIL_BYTES)));
-        }
     }
 
     /// Строки stderr по мере появления (разделители — `\n` и `\r`, пустые строки
@@ -432,10 +419,7 @@ impl SidecarProcess {
     /// Дождаться завершения. По таймауту или отмене процесс убивается.
     pub async fn wait(mut self) -> Result<Output, SidecarError> {
         // stdout читаем параллельно с ожиданием, иначе процесс встанет на полном пайпе.
-        let stdout_task = match self.stdout_task.take() {
-            Some(task) => Some(task),
-            None => self.stdout.take().map(|out| tokio::spawn(read_all(out))),
-        };
+        let stdout_task = self.stdout.take().map(|out| tokio::spawn(read_all(out)));
 
         let stopped = tokio::select! {
             res = self.child.wait() => Ok(res),
@@ -644,19 +628,6 @@ async fn read_all(mut r: impl AsyncRead + Unpin) -> Vec<u8> {
     let mut buf = Vec::new();
     let _ = r.read_to_end(&mut buf).await;
     buf
-}
-
-/// Читать поток до конца, сохраняя последние `cap` байт.
-async fn read_tail(mut r: impl AsyncRead + Unpin, cap: usize) -> Vec<u8> {
-    let mut tail = TailBuffer::new(cap);
-    let mut chunk = [0u8; 8192];
-    loop {
-        match r.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => tail.push(&chunk[..n]),
-        }
-    }
-    tail.into_vec()
 }
 
 /// Кольцевой буфер: хранит последние `cap` байт.
@@ -1022,10 +993,10 @@ mod tests {
         assert_eq!(out.stdout_text().trim(), "[%GGML_REELS_SCRUB_TEST%][ok][3]");
     }
 
-    /// Строки stderr приходят по мере появления и попадают в хвост; stdout, слитый
-    /// через `drain_stdout`, не блокирует процесс даже при большом объёме.
+    /// Строки stderr приходят по мере появления и попадают в хвост; одновременное
+    /// чтение большого stdout построчно не блокирует процесс.
     #[tokio::test]
-    async fn stderr_lines_and_drained_stdout() {
+    async fn stderr_lines_with_big_stdout() {
         let mut proc = spawn_program(
             &system32("cmd.exe"),
             [
@@ -1039,13 +1010,25 @@ mod tests {
             },
         )
         .unwrap();
-        proc.drain_stdout();
+        let mut out_lines = proc.stdout_lines().unwrap();
         let mut lines = proc.stderr_lines();
-        let mut got = Vec::new();
-        while let Some(line) = lines.next_line().await {
-            got.push(line);
+        let (mut got, mut last_out, mut out_count) = (Vec::new(), String::new(), 0);
+        let (mut out_done, mut err_done) = (false, false);
+        while !(out_done && err_done) {
+            tokio::select! {
+                l = out_lines.next_line(), if !out_done => match l {
+                    Some(l) => { last_out = l; out_count += 1; }
+                    None => out_done = true,
+                },
+                l = lines.next_line(), if !err_done => match l {
+                    Some(l) => got.push(l),
+                    None => err_done = true,
+                },
+            }
         }
         assert_eq!(got, ["first", "second"]);
+        assert_eq!(out_count, 20_000);
+        assert_eq!(last_out, "stdout line 20000");
         let out = proc.wait().await.unwrap();
         assert!(out.success());
         let stderr = out.stderr_text();
@@ -1053,8 +1036,7 @@ mod tests {
             stderr.contains("first") && stderr.contains("second"),
             "{stderr}"
         );
-        assert!(out.stdout.len() <= STDERR_TAIL_BYTES);
-        assert!(out.stdout_text().trim_end().ends_with("stdout line 20000"));
+        assert!(out.stdout.is_empty());
     }
 
     /// Подписка после завершения процесса всё равно отдаёт накопленные строки.

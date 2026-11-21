@@ -18,7 +18,14 @@ const groups = [
   {
     dir: "whisper",
     script: "scripts\\build-whisper.ps1",
-    files: ["whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-base.dll", "version.txt"],
+    files: [
+      "whisper-cli.exe",
+      "whisper.dll",
+      "ggml.dll",
+      "ggml-base.dll",
+      "version.txt",
+      "ggml-silero-v6.2.0.bin",
+    ],
     patterns: [/^ggml-cpu-.+\.dll$/i, /^ggml-vulkan\.dll$/i],
   },
 ];

@@ -194,6 +194,7 @@ impl StderrSummary {
         }
     }
 
+    #[cfg(test)]
     pub fn from_text(text: &str) -> Self {
         let mut s = Self::default();
         for line in text.split(['\n', '\r']) {

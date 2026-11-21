@@ -23,8 +23,10 @@
 //!   оценка длины этого токена (0,06 с на символ, от 0,12 до 0,6 с) — это работает после
 //!   пауз, когда конец предыдущего слова далеко; начала сегмента VAD, в котором слово.
 //!
-//! На фикстурах (EN и RU, base, DTW, VAD) медиана |Δ start| — 0,04–0,05 с, 90-й
-//! перцентиль — 0,10–0,15 с (тест `timing_matches_tts_truth`). Без `t_dtw` берётся
+//! Из всех `t_dtw` вычитается [`DTW_LAG_SEC`]. На фикстурах (EN и RU, base, DTW, VAD)
+//! медиана |Δ start| — 0,04–0,07 с, 90-й перцентиль — 0,12–0,14 с (тест
+//! `timing_matches_tts_truth`); на минутном эталоне `make-tts-fixture.ps1` — 0,05 с и
+//! 0,14–0,17 с (интеграционный `tts_timing_*`). Без `t_dtw` берётся
 //! `offsets.from`/`offsets.to`.
 //!
 //! Гарантии: `start < end`, слова по возрастанию времени, всё в `[0, duration]`.
@@ -39,6 +41,9 @@ use super::stderr::VadSegment;
 const SEC_PER_CHAR: f64 = 0.06;
 const MIN_TOKEN_SEC: f64 = 0.12;
 const MAX_TOKEN_SEC: f64 = 0.6;
+/// Систематическое запаздывание `t_dtw` относительно звука (замер на EN и RU, base:
+/// без поправки RU опаздывал на ~0,065 с, EN был по центру; 0,03 с уравнивает оба).
+const DTW_LAG_SEC: f64 = 0.03;
 /// Минимальная длительность слова, с.
 const MIN_WORD_SEC: f64 = 0.02;
 
@@ -196,7 +201,7 @@ pub fn assemble_words(segments: &[RawSegment], vad: &[VadSegment], duration: f64
             };
             toks.push(Tok {
                 text: t.text.clone(),
-                dtw: (t.t_dtw >= 0).then(|| map(t.t_dtw)),
+                dtw: (t.t_dtw >= 0).then(|| map(t.t_dtw) - DTW_LAG_SEC),
                 from,
                 to,
                 p: t.p,

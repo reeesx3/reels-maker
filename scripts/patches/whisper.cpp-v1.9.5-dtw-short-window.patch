@@ -1,0 +1,19 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 1675f33..aebc8bd 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -9179,6 +9179,14 @@ static void whisper_exp_compute_token_level_timestamps_dtw(
+     WHISPER_ASSERT(n_frames <= n_audio_ctx * 2);
+     WHISPER_ASSERT(ctx->params.dtw_aheads_preset != WHISPER_AHEADS_NONE);
+ 
++    // reels-maker patch: the median filter needs more audio tokens than its width. The last
++    // window at the very end of the audio can be shorter (n_frames/2 <= medfilt_width), and
++    // median_filter() then aborts on WHISPER_ASSERT(filter_width < a->ne[2]). Skip DTW for
++    // such a window: its tokens keep t_dtw = -1 and callers fall back to t0/t1.
++    if (n_frames / 2 <= medfilt_width) {
++        return;
++    }
++
+     // FIXME: Allocating mem everytime we call this func
+     // Our ggml buffer should be pre-allocated somewhere during init and reused
+     // when we call this function
