@@ -1,0 +1,14 @@
+{
+ "status": 413,
+ "headers": {
+  "content-type": "application/json",
+  "retry-after": "26",
+  "x-ratelimit-limit-requests": "1000",
+  "x-ratelimit-limit-tokens": "8000",
+  "x-ratelimit-remaining-requests": "998",
+  "x-ratelimit-remaining-tokens": "7856",
+  "x-ratelimit-reset-requests": "2m52.8s",
+  "x-ratelimit-reset-tokens": "1.079s"
+ },
+ "body": "{\"error\":{\"message\":\"Request too large for model `openai/gpt-oss-120b` in organization `org_XXXXXXXXXXXXXXXXXXXXXXXXXX` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Requested 11239, please reduce your message size and try again. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n"
+}

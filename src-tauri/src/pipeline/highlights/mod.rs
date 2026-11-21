@@ -9,6 +9,7 @@ pub mod chunk;
 pub mod heuristic;
 pub mod params;
 pub mod prompt;
+pub mod providers;
 pub mod schema;
 pub mod select;
 

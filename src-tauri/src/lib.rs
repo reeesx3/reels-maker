@@ -3,6 +3,7 @@ mod commands;
 mod hw;
 mod jobs;
 mod models;
+mod net;
 mod pipeline;
 mod settings;
 mod sidecar;

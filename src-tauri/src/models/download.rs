@@ -9,7 +9,7 @@
 //! - Сервер проигнорировал `Range` (ответ 200) — пишем файл заново.
 //! - Отмена прерывает загрузку, `.part` остаётся.
 //!
-//! HTTP-клиент — `reqwest` с native-tls (Schannel) и системным прокси Windows.
+//! HTTP-клиент — общий [`crate::net::http_client`] (Schannel, системный прокси Windows).
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -106,12 +106,8 @@ pub async fn download(
     opts: &DownloadOptions,
     on_event: &(dyn Fn(DownloadEvent) + Send + Sync),
 ) -> Result<(), DownloadError> {
-    let client = reqwest::Client::builder()
-        .user_agent(user_agent)
-        .connect_timeout(opts.connect_timeout)
-        .read_timeout(opts.idle_timeout)
-        .build()
-        .map_err(|e| DownloadError::Permanent(format!("HTTP-клиент: {e}")))?;
+    let client = crate::net::http_client(user_agent, opts.connect_timeout, Some(opts.idle_timeout))
+        .map_err(DownloadError::Permanent)?;
 
     let mut last_error = String::new();
     for attempt in 1..=opts.attempts.max(1) {
@@ -265,15 +261,4 @@ async fn attempt_once(
     Ok(())
 }
 
-/// Ошибка reqwest с причинами (там бывает «connection refused», «certificate» и т. п.).
-fn describe_reqwest(e: &reqwest::Error) -> String {
-    use std::error::Error;
-    let mut s = e.to_string();
-    let mut src = e.source();
-    while let Some(inner) = src {
-        s.push_str(": ");
-        s.push_str(&inner.to_string());
-        src = inner.source();
-    }
-    s
-}
+use crate::net::describe_reqwest;

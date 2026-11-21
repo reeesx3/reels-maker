@@ -1,0 +1,7 @@
+{
+ "status": 200,
+ "headers": {
+  "content-type": "application/json; charset=UTF-8"
+ },
+ "body": "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"text\": \"{\\\"clips\\\": [{\\\"start\\\": 10, \\\"end\\\": 40, \\\"name\\\": \\\"x\\\"}]}\",\n            \"thoughtSignature\": \"EqEBCp4BAWkUfRP7egQ2ALhvgHV3lxFQTuTCsAnrMN3X7SCdDDFYhFke4uMNaT4OuXOVbnVnf8tVpgJ5vjPcqxA4/qbUlC3S0lb5frULdQBkZwM5e0po55cs6AkP7+AHSU9cG9Ag7Eq+K7xCy9o/JugifcS7X0jOqScTzqJQojVdDphOVRkJWudg4twh5bBN+zK6hnLJ/W74hpbTPp7tTH0y7Nc=\"\n          }\n        ],\n        \"role\": \"model\"\n      },\n      \"finishReason\": \"STOP\",\n      \"index\": 0\n    }\n  ],\n  \"usageMetadata\": {\n    \"promptTokenCount\": 1680,\n    \"candidatesTokenCount\": 374,\n    \"totalTokenCount\": 2054,\n    \"promptTokensDetails\": [\n      {\n        \"modality\": \"TEXT\",\n        \"tokenCount\": 1680\n      }\n    ],\n    \"serviceTier\": \"standard\"\n  },\n  \"modelVersion\": \"gemini-3.1-flash-lite\",\n  \"responseId\": \"M9oBa_7wIJGtvdIPwNCN8Qk\"\n}"
+}

@@ -47,7 +47,9 @@ pub struct HighlightParams {
     /// Groq: `max_completion_tokens` (вход + это ≤ 8000 — лимит TPM бесплатного тарифа).
     pub groq_max_completion: usize,
     pub groq_overlap_sec: f64,
-    /// Оценка токенов: символов на токен для кириллицы и для остального текста.
+    /// Оценка токенов: символов на токен для кириллицы и для остального текста. Строки
+    /// транскрипта с индексами плотнее прозы: по `usage` живых ответов (21.11.2026) —
+    /// ≈2,4 симв./токен на кириллице и ≈2,5 на латинице у обоих API; берём с запасом.
     pub chars_per_token_cyrillic: f64,
     pub chars_per_token_other: f64,
     /// Кандидатов из части: ceil(N × доля) + `want_extra`, в пределах [want_min; want_max].
@@ -82,8 +84,8 @@ impl Default for HighlightParams {
             groq_input_tokens: 4800,
             groq_max_completion: 3000,
             groq_overlap_sec: 30.0,
-            chars_per_token_cyrillic: 3.0,
-            chars_per_token_other: 4.0,
+            chars_per_token_cyrillic: 2.2,
+            chars_per_token_other: 2.4,
             want_extra: 2,
             want_min: 3,
             want_max: 10,

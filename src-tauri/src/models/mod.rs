@@ -281,7 +281,7 @@ impl ModelManager {
         Self {
             dir,
             base_urls,
-            user_agent: format!("ReelsMaker/{app_version}"),
+            user_agent: crate::net::user_agent(app_version),
             lock: tokio::sync::Mutex::new(()),
         }
     }

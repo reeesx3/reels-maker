@@ -283,9 +283,9 @@ mod tests {
     fn token_estimate_is_conservative() {
         let p = p();
         assert_eq!(estimate_tokens("", &p), 0);
-        assert_eq!(estimate_tokens("abcd", &p), 1);
-        assert_eq!(estimate_tokens("абв", &p), 1);
-        assert_eq!(estimate_tokens("абвгде abcd", &p), 4); // 6/3 + 5/4 → ceil(3.25)
+        assert_eq!(estimate_tokens("abcdefghijkl", &p), 5); // 12 / 2.4
+        assert_eq!(estimate_tokens("абвгдеёжзийк", &p), 6); // 12 / 2.2 → ceil(5.45)
+        assert_eq!(estimate_tokens("абвгде abcd", &p), 5); // 6/2.2 + 5/2.4 → ceil(4.81)
     }
 
     fn long_lines(minutes: f64) -> (Vec<Word>, Vec<Line>) {
