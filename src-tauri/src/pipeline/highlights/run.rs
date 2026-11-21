@@ -267,6 +267,9 @@ impl Provider for Simulated {
     fn check_key<'a>(&'a self, _: &'a CancellationToken) -> ProviderFuture<'a, ()> {
         Box::pin(async move { self.mode.result().map(|_| ()) })
     }
+    fn simulated(&self) -> bool {
+        true
+    }
 }
 
 /// Сообщения оркестратора этапу.
@@ -947,7 +950,7 @@ pub async fn gather(
                 base_pct,
                 format!("Выбор моментов — {}{part}", prov.id().label()),
             );
-            if !g.used.contains(&prov.id()) {
+            if !prov.simulated() && !g.used.contains(&prov.id()) {
                 g.used.push(prov.id());
             }
             let res = match prov.id() {

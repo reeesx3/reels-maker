@@ -304,7 +304,9 @@ export function ClipsDev({ jobId }: { jobId: string }) {
                   <td className="py-1.5 pr-2 font-mono whitespace-nowrap tabular-nums">
                     {clock(c.start)}–{clock(c.end)}
                   </td>
-                  <td className="py-1.5 pr-2 tabular-nums">{(c.end - c.start).toFixed(1)} с</td>
+                  <td className="py-1.5 pr-2 whitespace-nowrap tabular-nums">
+                    {(c.end - c.start).toFixed(1)} с
+                  </td>
                   <td className="py-1.5 pr-2 tabular-nums">{c.score}</td>
                   <td className={`py-1.5 pr-2 ${prov.className}`}>{prov.text}</td>
                   <td className="py-1.5 pr-2">

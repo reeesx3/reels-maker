@@ -172,6 +172,10 @@ pub trait Provider: Send + Sync {
     ) -> ProviderFuture<'a, RawResponse>;
     /// Лёгкий запрос для проверки ключа.
     fn check_key<'a>(&'a self, cancel: &'a CancellationToken) -> ProviderFuture<'a, ()>;
+    /// Имитация сбоя (`REELS_LLM_FAIL`): текст никуда не отправляется.
+    fn simulated(&self) -> bool {
+        false
+    }
 }
 
 /// Ответ HTTP как есть.
