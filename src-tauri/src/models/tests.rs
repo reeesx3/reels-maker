@@ -65,7 +65,7 @@ fn error_texts() {
     };
     assert_eq!(
         e.to_string(),
-        "Не хватает места на диске C:: для модели нужно 631 МБ, свободно 100 МБ"
+        "Не хватает места на диске C:: для модели нужно 602 МБ, свободно 95 МБ"
     );
     assert_eq!(
         ModelError::WrongFile("small".into()).to_string(),

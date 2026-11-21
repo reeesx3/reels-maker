@@ -168,9 +168,14 @@ impl std::fmt::Display for ModelError {
 
 impl std::error::Error for ModelError {}
 
-/// `574041195` → `"574 МБ"`.
+/// Мегабайты для сообщений — двоичные, как в проводнике Windows: `487601967` → `"465 МБ"`.
 pub fn human_mb(bytes: u64) -> String {
-    format!("{} МБ", (bytes as f64 / 1_000_000.0).round() as u64)
+    format!("{} МБ", mib(bytes))
+}
+
+/// Байты → целые МиБ.
+pub fn mib(bytes: u64) -> u64 {
+    (bytes as f64 / (1024.0 * 1024.0)).round() as u64
 }
 
 /// Отметка о проверенном хэше.

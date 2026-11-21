@@ -41,7 +41,7 @@ use crate::jobs::model::{FailureCode, Stage};
 use crate::jobs::stages::{StageCtx, StageError, StageFuture, StageRunner};
 use crate::models::{
     DownloadEvent, DownloadOptions, EnsureEvent, ModelError, ModelManager, ModelSpec, choose_model,
-    human_mb,
+    human_mb, mib,
 };
 use crate::pipeline::audio::{AUDIO_FILE, read_source};
 use crate::sidecar::{Sidecar, SidecarError, SpawnOptions};
@@ -281,7 +281,7 @@ impl TranscribeStage {
                 let msg = format!(
                     "Скачивание модели {} — {} из {}",
                     spec.id,
-                    (done as f64 / 1e6).round() as u64,
+                    mib(done),
                     total_mb
                 );
                 ctx.progress.report(pct.min(99.9), Some(&msg));
