@@ -19,6 +19,7 @@ use crate::models::{ModelError, ModelInfo, ModelManager, ModelSpec};
 use crate::pipeline::transcribe::backend::{GpuRecord, GpuStateStore};
 #[cfg(debug_assertions)]
 use crate::pipeline::transcribe::{TRANSCRIPT_FILE, Transcript};
+use crate::settings::{ApiKeyStatus, ApiKeys, LlmProvider};
 use crate::sidecar::Sidecars;
 
 type CmdResult<T> = Result<T, String>;
@@ -340,6 +341,32 @@ pub fn save_track(job_id: String, track: Value) -> CmdResult<()> {
 pub fn export_clips(job_id: String, clip_ids: Vec<String>) -> CmdResult<()> {
     let _ = (job_id, clip_ids);
     not_implemented("7")
+}
+
+// Этап 4: ключи AI (dev-панель; онбординг и экран настроек этапа 10 используют их же).
+
+/// Состояние ключей: задан ли, маска, взят ли из окружения. Полный ключ не отдаётся.
+#[tauri::command]
+pub async fn get_api_keys(keys: State<'_, ApiKeys>) -> CmdResult<Vec<ApiKeyStatus>> {
+    let keys = keys.inner().clone();
+    tokio::task::spawn_blocking(move || keys.status())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Сохранить ключ в Credential Manager; `key: null` — удалить.
+#[tauri::command]
+pub async fn set_api_key(
+    keys: State<'_, ApiKeys>,
+    provider: LlmProvider,
+    key: Option<String>,
+) -> CmdResult<()> {
+    let keys = keys.inner().clone();
+    tokio::task::spawn_blocking(move || keys.set(provider, key.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 // Этап 10: настройки.

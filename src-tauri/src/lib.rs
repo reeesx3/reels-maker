@@ -23,6 +23,7 @@ use jobs::store::JobStore;
 use models::ModelManager;
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
 use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
+use settings::ApiKeys;
 use sidecar::Sidecars;
 
 /// Сколько ждать остановки задачи при закрытии окна.
@@ -50,6 +51,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     ));
     let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
     let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
+    let api_keys = ApiKeys::system();
 
     let jobs = JobManager::new(
         JobStore::new(jobs_root),
@@ -79,6 +81,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(models);
     app.manage(gpu_state);
     app.manage(jobs);
+    app.manage(api_keys);
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -106,6 +109,8 @@ macro_rules! handlers {
             commands::set_settings,
             commands::list_models,
             commands::import_model,
+            commands::get_api_keys,
+            commands::set_api_key,
             $($extra),*
         ]
     };
