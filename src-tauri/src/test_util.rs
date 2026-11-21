@@ -34,3 +34,38 @@ impl Drop for TempDir {
 pub fn sidecars() -> Sidecars {
     Sidecars::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries"))
 }
+
+/// Жив ли процесс с этим PID (не завершён). PID, который не удаётся открыть, считается
+/// завершённым.
+pub fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
+    // SAFETY: обычные вызовы Win32, хендл закрывается здесь же.
+    unsafe {
+        let Ok(h) = OpenProcess(
+            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) else {
+            return false;
+        };
+        let alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+        let _ = CloseHandle(h);
+        alive
+    }
+}
+
+#[allow(dead_code)] // TODO(этап 2, шаг 6): интеграционные тесты
+/// Ждать исчезновения процесса не дольше `limit`. `true` — исчез.
+pub fn wait_process_gone(pid: u32, limit: std::time::Duration) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < limit {
+        if !process_alive(pid) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    !process_alive(pid)
+}

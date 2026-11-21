@@ -4,6 +4,8 @@ mod hw;
 mod jobs;
 mod pipeline;
 mod settings;
+// TODO(этап 2, шаг 3): убрать allow, когда jobs начнёт пользоваться spawn().
+#[allow(dead_code)]
 mod sidecar;
 #[cfg(test)]
 mod test_util;
@@ -14,6 +16,8 @@ use hw::HwService;
 use sidecar::Sidecars;
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // Job Object создаём до первого дочернего процесса (см. sidecar::kill_on_exit).
+    sidecar::kill_on_exit::init();
     let sidecars = Sidecars::from_resource_dir(&app.path().resource_dir()?);
     let hw_cache = app.path().app_data_dir().ok().map(|d| d.join("hw.json"));
     let app_version = app.package_info().version.to_string();
