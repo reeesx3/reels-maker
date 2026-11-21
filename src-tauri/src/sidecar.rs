@@ -18,29 +18,44 @@
 //!   (см. [`kill_on_exit`]): если приложение упало или его сняли через Диспетчер задач,
 //!   Windows убивает и все дочерние процессы;
 //! - stdin закрыт; stdout либо читается построчно ([`SidecarProcess::stdout_lines`]),
-//!   либо собирается целиком в [`SidecarProcess::wait`]; от stderr хранится только хвост
-//!   ([`STDERR_TAIL_BYTES`]) — у ffmpeg и whisper он бывает большим.
+//!   либо собирается целиком в [`SidecarProcess::wait`], либо сливается в хвост
+//!   ([`SidecarProcess::drain_stdout`]); от stderr хранится только хвост
+//!   ([`STDERR_TAIL_BYTES`]) — у ffmpeg и whisper он бывает большим. Строки stderr можно
+//!   читать по мере появления ([`SidecarProcess::stderr_lines`]): whisper-cli пишет туда
+//!   прогресс (`-pp`) и сведения об устройстве;
+//! - окружение наследуется от приложения, кроме переменных ggml (`GGML_*`) и
+//!   `WHISPER_ARG_DEVICE`: они меняют выбор устройства и поведение whisper-cli, поэтому
+//!   убираются всегда, а нужные задаются явно через [`SpawnOptions::env`].
 //!
 //! Один [`CancellationToken`] можно отдать нескольким процессам сразу (на этапе 6 рендер
 //! клипов пойдёт параллельно): `cancel()` убивает их все.
-//!
-//! TODO(этап 4): whisper-cli пишет прогресс (`-pp`) в stderr — понадобится
-//! `stderr_lines()`, который отдаёт строки и одновременно пополняет хвост.
 
 use std::collections::VecDeque;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStdout};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 pub use tokio_util::sync::CancellationToken;
 
 /// Сколько байт хвоста stderr хранить.
 pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
+
+/// Сколько строк stderr копить до вызова [`SidecarProcess::stderr_lines`]: строки,
+/// пришедшие раньше подписки, не теряются; без подписки старые вытесняются.
+const STDERR_PENDING_LINES: usize = 1000;
+
+/// Унаследованная переменная окружения, которую всегда убираем у дочернего процесса.
+pub fn is_scrubbed_env(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_ascii_uppercase();
+    name.starts_with("GGML_") || name == "WHISPER_ARG_DEVICE"
+}
 
 /// Внешняя программа, которую запускает приложение.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +173,8 @@ pub struct SpawnOptions {
     pub timeout: Option<Duration>,
     /// Отмена: процесс убивается, `wait()` возвращает [`SidecarError::Cancelled`].
     pub cancel: Option<CancellationToken>,
+    /// Дополнительные переменные окружения (поверх унаследованных без `GGML_*`).
+    pub env: Vec<(OsString, OsString)>,
 }
 
 /// Результат завершившегося процесса. Ненулевой код возврата — не ошибка запуска:
@@ -274,7 +291,7 @@ where
 {
     let opts = SpawnOptions {
         timeout: Some(opts.timeout),
-        cancel: None,
+        ..Default::default()
     };
     spawn_program(exe, args, opts)?.wait().await
 }
@@ -300,6 +317,12 @@ where
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    for (key, _) in std::env::vars_os() {
+        if is_scrubbed_env(&key) {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
     #[cfg(windows)]
     cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
 
@@ -312,10 +335,11 @@ where
 
     let pid = child.id().unwrap_or(0);
     let stdout = child.stdout.take();
+    let stderr_sink = Arc::new(Mutex::new(LineSink::default()));
     let stderr_task = child
         .stderr
         .take()
-        .map(|err| tokio::spawn(read_tail(err, STDERR_TAIL_BYTES)));
+        .map(|err| tokio::spawn(read_stderr(err, STDERR_TAIL_BYTES, stderr_sink.clone())));
 
     Ok(SidecarProcess {
         program,
@@ -327,7 +351,9 @@ where
         cancel: opts.cancel,
         stdout,
         stdout_taken: false,
+        stdout_task: None,
         stderr_task,
+        stderr_sink,
     })
 }
 
@@ -343,7 +369,10 @@ pub struct SidecarProcess {
     cancel: Option<CancellationToken>,
     stdout: Option<ChildStdout>,
     stdout_taken: bool,
+    /// Фоновое чтение stdout в хвост ([`SidecarProcess::drain_stdout`]).
+    stdout_task: Option<JoinHandle<Vec<u8>>>,
     stderr_task: Option<JoinHandle<Vec<u8>>>,
+    stderr_sink: Arc<Mutex<LineSink>>,
 }
 
 impl SidecarProcess {
@@ -365,6 +394,36 @@ impl SidecarProcess {
         })
     }
 
+    /// Читать stdout в фоне, сохраняя хвост ([`STDERR_TAIL_BYTES`]) для [`Output::stdout`].
+    /// Нужно, когда вызывающий код читает stderr, а stdout ему не важен: иначе процесс
+    /// встанет на заполненном пайпе stdout. Повторный вызов ничего не делает.
+    pub fn drain_stdout(&mut self) {
+        if let Some(out) = self.stdout.take() {
+            self.stdout_task = Some(tokio::spawn(read_tail(out, STDERR_TAIL_BYTES)));
+        }
+    }
+
+    /// Строки stderr по мере появления (разделители — `\n` и `\r`, пустые строки
+    /// пропускаются). Хвост stderr в [`Output`] пополняется как обычно. Строки, пришедшие
+    /// до вызова, тоже отдаются (до [`STDERR_PENDING_LINES`] последних). Повторный вызов
+    /// забирает поток у предыдущего читателя.
+    pub fn stderr_lines(&mut self) -> StderrLines {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Ok(mut sink) = self.stderr_sink.lock() {
+            for line in sink.pending.drain(..) {
+                let _ = tx.send(line);
+            }
+            if !sink.finished {
+                sink.sender = Some(tx);
+            }
+        }
+        StderrLines {
+            rx,
+            deadline: self.deadline,
+            cancel: self.cancel.clone(),
+        }
+    }
+
     /// Убить процесс и дождаться, пока он исчезнет. Повторный вызов безопасен.
     pub async fn kill(&mut self) -> std::io::Result<()> {
         self.child.kill().await
@@ -373,7 +432,10 @@ impl SidecarProcess {
     /// Дождаться завершения. По таймауту или отмене процесс убивается.
     pub async fn wait(mut self) -> Result<Output, SidecarError> {
         // stdout читаем параллельно с ожиданием, иначе процесс встанет на полном пайпе.
-        let stdout_task = self.stdout.take().map(|out| tokio::spawn(read_all(out)));
+        let stdout_task = match self.stdout_task.take() {
+            Some(task) => Some(task),
+            None => self.stdout.take().map(|out| tokio::spawn(read_all(out))),
+        };
 
         let stopped = tokio::select! {
             res = self.child.wait() => Ok(res),
@@ -428,6 +490,109 @@ impl SidecarProcess {
             task.abort();
         }
     }
+}
+
+/// Строки stderr запущенного процесса, см. [`SidecarProcess::stderr_lines`].
+#[derive(Debug)]
+pub struct StderrLines {
+    rx: mpsc::UnboundedReceiver<String>,
+    deadline: Option<Instant>,
+    cancel: Option<CancellationToken>,
+}
+
+impl StderrLines {
+    /// Следующая строка; `None` — конец (процесс закрыл stderr, отмена или таймаут).
+    pub async fn next_line(&mut self) -> Option<String> {
+        tokio::select! {
+            line = self.rx.recv() => line,
+            _ = until(self.deadline) => None,
+            _ = cancelled(self.cancel.as_ref()) => None,
+        }
+    }
+}
+
+/// Куда читатель stderr отдаёт строки: подписчику или в буфер до подписки.
+#[derive(Debug, Default)]
+struct LineSink {
+    sender: Option<mpsc::UnboundedSender<String>>,
+    pending: VecDeque<String>,
+    finished: bool,
+}
+
+impl LineSink {
+    fn push(&mut self, line: String) {
+        if let Some(tx) = &self.sender {
+            // Читатель ушёл — строки больше никому не нужны; хвост пишется и так.
+            if tx.send(line).is_err() {
+                self.sender = None;
+            }
+            return;
+        }
+        if self.pending.len() >= STDERR_PENDING_LINES {
+            self.pending.pop_front();
+        }
+        self.pending.push_back(line);
+    }
+}
+
+/// Делит поток байт на строки по `\n` и `\r` (прогресс часто перерисовывают через `\r`).
+#[derive(Debug, Default)]
+struct LineSplitter {
+    partial: Vec<u8>,
+}
+
+impl LineSplitter {
+    fn feed(&mut self, data: &[u8], emit: &mut impl FnMut(String)) {
+        for &b in data {
+            if b == b'\n' || b == b'\r' {
+                self.flush(emit);
+            } else {
+                self.partial.push(b);
+            }
+        }
+    }
+
+    fn flush(&mut self, emit: &mut impl FnMut(String)) {
+        if self.partial.is_empty() {
+            return;
+        }
+        let line = String::from_utf8_lossy(&self.partial).trim_end().to_owned();
+        self.partial.clear();
+        if !line.is_empty() {
+            emit(line);
+        }
+    }
+}
+
+/// Читать stderr до конца: хвост для [`Output`] и строки для [`StderrLines`].
+async fn read_stderr(
+    mut r: impl AsyncRead + Unpin,
+    cap: usize,
+    sink: Arc<Mutex<LineSink>>,
+) -> Vec<u8> {
+    let mut tail = TailBuffer::new(cap);
+    let mut splitter = LineSplitter::default();
+    let mut emit = |line: String| {
+        if let Ok(mut s) = sink.lock() {
+            s.push(line);
+        }
+    };
+    let mut chunk = [0u8; 8192];
+    loop {
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                tail.push(&chunk[..n]);
+                splitter.feed(&chunk[..n], &mut emit);
+            }
+        }
+    }
+    splitter.flush(&mut emit);
+    if let Ok(mut s) = sink.lock() {
+        s.finished = true;
+        s.sender = None;
+    }
+    tail.into_vec()
 }
 
 /// Строки stdout запущенного процесса, см. [`SidecarProcess::stdout_lines`].
@@ -758,6 +923,7 @@ mod tests {
                 SpawnOptions {
                     timeout: None,
                     cancel: Some(token.child_token()),
+                    ..Default::default()
                 },
             )
             .unwrap()
@@ -798,6 +964,113 @@ mod tests {
         proc.kill().await.unwrap();
         let _ = proc.kill().await;
         assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn line_splitter_handles_cr_and_partial_chunks() {
+        let mut lines = Vec::new();
+        let mut emit = |l: String| lines.push(l);
+        let mut s = LineSplitter::default();
+        s.feed(b"progress =  5%\rprogress = 1", &mut emit);
+        s.feed(b"0%\r\nlast line  \n\n", &mut emit);
+        s.feed("кириллица без перевода".as_bytes(), &mut emit);
+        s.flush(&mut emit);
+        assert_eq!(
+            lines,
+            [
+                "progress =  5%",
+                "progress = 10%",
+                "last line",
+                "кириллица без перевода"
+            ]
+        );
+    }
+
+    #[test]
+    fn scrubbed_env_names() {
+        assert!(is_scrubbed_env(OsStr::new("GGML_VK_VISIBLE_DEVICES")));
+        assert!(is_scrubbed_env(OsStr::new("ggml_vk_disable_coopmat")));
+        assert!(is_scrubbed_env(OsStr::new("WHISPER_ARG_DEVICE")));
+        assert!(!is_scrubbed_env(OsStr::new("PATH")));
+        assert!(!is_scrubbed_env(OsStr::new("MY_GGML_X")));
+    }
+
+    /// Унаследованные `GGML_*` убираются, явно заданные переменные доходят.
+    #[tokio::test]
+    async fn env_is_scrubbed_and_extended() {
+        // SAFETY: имя уникально для этого теста; на Windows переменные окружения
+        // процесса потокобезопасны, остальные тесты это имя не читают.
+        unsafe { std::env::set_var("GGML_REELS_SCRUB_TEST", "leak") };
+        let proc = spawn_program(
+            &system32("cmd.exe"),
+            [
+                "/d",
+                "/c",
+                "echo [%GGML_REELS_SCRUB_TEST%][%REELS_EXPLICIT%][%GGML_VK_VISIBLE_DEVICES%]",
+            ],
+            SpawnOptions {
+                timeout: Some(Duration::from_secs(10)),
+                env: vec![
+                    ("REELS_EXPLICIT".into(), "ok".into()),
+                    ("GGML_VK_VISIBLE_DEVICES".into(), "3".into()),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let out = proc.wait().await.unwrap();
+        assert_eq!(out.stdout_text().trim(), "[%GGML_REELS_SCRUB_TEST%][ok][3]");
+    }
+
+    /// Строки stderr приходят по мере появления и попадают в хвост; stdout, слитый
+    /// через `drain_stdout`, не блокирует процесс даже при большом объёме.
+    #[tokio::test]
+    async fn stderr_lines_and_drained_stdout() {
+        let mut proc = spawn_program(
+            &system32("cmd.exe"),
+            [
+                "/d",
+                "/c",
+                "(for /L %i in (1,1,20000) do @echo stdout line %i) & echo first 1>&2 & echo second 1>&2",
+            ],
+            SpawnOptions {
+                timeout: Some(Duration::from_secs(30)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        proc.drain_stdout();
+        let mut lines = proc.stderr_lines();
+        let mut got = Vec::new();
+        while let Some(line) = lines.next_line().await {
+            got.push(line);
+        }
+        assert_eq!(got, ["first", "second"]);
+        let out = proc.wait().await.unwrap();
+        assert!(out.success());
+        let stderr = out.stderr_text();
+        assert!(
+            stderr.contains("first") && stderr.contains("second"),
+            "{stderr}"
+        );
+        assert!(out.stdout.len() <= STDERR_TAIL_BYTES);
+        assert!(out.stdout_text().trim_end().ends_with("stdout line 20000"));
+    }
+
+    /// Подписка после завершения процесса всё равно отдаёт накопленные строки.
+    #[tokio::test]
+    async fn late_stderr_subscription_gets_pending_lines() {
+        let mut proc = spawn_program(
+            &system32("cmd.exe"),
+            ["/d", "/c", "echo early 1>&2"],
+            SpawnOptions::default(),
+        )
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let mut lines = proc.stderr_lines();
+        assert_eq!(lines.next_line().await.as_deref(), Some("early"));
+        assert_eq!(lines.next_line().await, None);
+        assert!(proc.wait().await.unwrap().success());
     }
 
     #[test]

@@ -296,6 +296,7 @@ pub async fn probe_with_cancel(
     let opts = SpawnOptions {
         timeout: Some(PROBE_TIMEOUT),
         cancel,
+        ..Default::default()
     };
     let out = sidecars
         .spawn(Sidecar::Ffprobe, probe_args(path), opts)?

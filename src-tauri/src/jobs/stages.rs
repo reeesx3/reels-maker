@@ -110,6 +110,7 @@ impl StageCtx {
                 SpawnOptions {
                     timeout: None,
                     cancel: Some(self.cancel.clone()),
+                    ..Default::default()
                 },
             )
             .map_err(|e| self.sidecar_error(e))?;
