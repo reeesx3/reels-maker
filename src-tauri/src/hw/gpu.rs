@@ -38,6 +38,29 @@ pub struct GpuInfo {
     pub integrated: bool,
     /// Версия пользовательского драйвера (UMD), например `"32.0.15.6094"`.
     pub driver_version: Option<String>,
+    /// PCI vendor ID (`0x10DE` — NVIDIA) и device ID: по ним адаптер DXGI сопоставляется
+    /// с устройством Vulkan.
+    #[serde(default)]
+    pub pci_vendor_id: u32,
+    #[serde(default)]
+    pub pci_device_id: u32,
+    /// LUID адаптера (16 hex-цифр). Совпадает с `deviceLUID` в Vulkan и различает даже две
+    /// одинаковые карты. `None` — не удалось получить.
+    #[serde(default)]
+    pub luid: Option<String>,
+}
+
+/// LUID как 16 hex-цифр: старшая часть, затем младшая. Так же собирается LUID из
+/// байтов Vulkan ([`luid_from_bytes`]).
+pub fn format_luid(high: i32, low: u32) -> String {
+    format!("{:08x}{:08x}", high as u32, low)
+}
+
+/// `deviceLUID` из Vulkan — 8 байт структуры `LUID` (LowPart, затем HighPart, little-endian).
+pub fn luid_from_bytes(b: [u8; 8]) -> String {
+    let low = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let high = i32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+    format_luid(high, low)
 }
 
 /// Версия драйвера из `CheckInterfaceSupport`: четыре 16-битных числа.
@@ -132,6 +155,12 @@ pub fn enumerate() -> Result<Vec<GpuInfo>, String> {
                 dedicated_vram_mb,
                 integrated,
                 driver_version,
+                pci_vendor_id: desc.VendorId,
+                pci_device_id: desc.DeviceId,
+                luid: Some(format_luid(
+                    desc.AdapterLuid.HighPart,
+                    desc.AdapterLuid.LowPart,
+                )),
             });
         }
         Ok(gpus)
@@ -185,6 +214,15 @@ mod tests {
     fn driver_version_format() {
         let v: i64 = (32 << 48) | (15 << 16) | 6094;
         assert_eq!(format_driver_version(v), "32.0.15.6094");
+    }
+
+    #[test]
+    fn luid_formats_match() {
+        assert_eq!(format_luid(0, 0x0001_2345), "0000000000012345");
+        assert_eq!(
+            luid_from_bytes([0x45, 0x23, 0x01, 0x00, 0x01, 0, 0, 0]),
+            "0000000100012345"
+        );
     }
 
     #[test]

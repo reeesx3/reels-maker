@@ -15,6 +15,7 @@ pub mod encoders;
 pub mod gpu;
 pub mod model;
 pub mod tools;
+pub mod vulkan;
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +26,7 @@ use crate::sidecar::Sidecars;
 use encoders::EncoderProbe;
 use gpu::GpuInfo;
 use tools::{FfmpegInfo, WhisperInfo};
+use vulkan::VulkanDevice;
 
 pub const FORCE_CPU_ENV: &str = "REELS_HW_FORCE_CPU";
 
@@ -51,6 +53,10 @@ pub struct HwInfo {
     pub gpus: Vec<GpuInfo>,
     /// Загружается ли `vulkan-1.dll`.
     pub vulkan_available: bool,
+    /// Устройства Vulkan в порядке `vkEnumeratePhysicalDevices` (кэшируются вместе с
+    /// энкодерами).
+    #[serde(default)]
+    pub vulkan_devices: Vec<VulkanDevice>,
     pub ffmpeg: FfmpegInfo,
     pub whisper: WhisperInfo,
     /// Результаты пробного кодирования в порядке проверки.
@@ -142,6 +148,7 @@ async fn detect_quick(sidecars: &Sidecars, forced_cpu: bool) -> HwInfo {
         ram_available_mb,
         gpus,
         vulkan_available,
+        vulkan_devices: Vec::new(),
         ffmpeg,
         whisper,
         encoders: Vec::new(),
@@ -154,8 +161,12 @@ async fn detect_quick(sidecars: &Sidecars, forced_cpu: bool) -> HwInfo {
     }
 }
 
+/// Версия формата `hw.json`: при добавлении кэшируемых полей увеличивается, чтобы
+/// старый кэш без них не подхватился.
+const CACHE_SCHEMA: u32 = 2;
+
 /// Ключ кэша: при смене версии приложения, ffmpeg, whisper, набора GPU или драйверов
-/// энкодеры проверяются заново.
+/// энкодеры (и перечень Vulkan-устройств) проверяются заново.
 pub fn cache_key(app_version: &str, info: &HwInfo) -> String {
     let gpus: Vec<String> = info
         .gpus
@@ -163,7 +174,7 @@ pub fn cache_key(app_version: &str, info: &HwInfo) -> String {
         .map(|g| format!("{}@{}", g.name, g.driver_version.as_deref().unwrap_or("?")))
         .collect();
     format!(
-        "app={app_version}|ffmpeg={}|whisper={}|gpus={}",
+        "v={CACHE_SCHEMA}|app={app_version}|ffmpeg={}|whisper={}|gpus={}",
         info.ffmpeg.version.as_deref().unwrap_or("-"),
         info.whisper.version.as_deref().unwrap_or("-"),
         gpus.join(";")
@@ -200,6 +211,7 @@ fn write_cache(path: &Path, key: &str, info: &HwInfo) -> std::io::Result<()> {
 /// Взять из кэша медленную часть (энкодеры), остальное — свежее.
 fn merge_cached(mut fresh: HwInfo, cached: HwInfo) -> HwInfo {
     fresh.encoders = cached.encoders;
+    fresh.vulkan_devices = cached.vulkan_devices;
     fresh.best_encoder = cached.best_encoder;
     fresh.detected_at = cached.detected_at;
     fresh.from_cache = true;
@@ -224,6 +236,15 @@ pub async fn detect(
     if info.ffmpeg.found {
         info.encoders = encoders::probe_all(sidecars, &info.gpus).await;
         info.best_encoder = encoders::best(&info.encoders);
+    }
+    if info.vulkan_available {
+        info.vulkan_devices = tauri::async_runtime::spawn_blocking(vulkan::enumerate)
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+            .unwrap_or_else(|e| {
+                eprintln!("[hw] Vulkan: {e}");
+                Vec::new()
+            });
     }
     info.detected_at = now_ms();
 
@@ -254,6 +275,11 @@ impl HwService {
             app_version,
             current: tokio::sync::Mutex::new(None),
         }
+    }
+
+    /// Ключ кэша для этого определения (по нему же — запись `whisper-gpu.json`).
+    pub fn cache_key(&self, info: &HwInfo) -> String {
+        cache_key(&self.app_version, info)
     }
 
     /// `refresh = false`: готовый результат (или дождаться идущего определения);
@@ -299,8 +325,12 @@ mod tests {
                 dedicated_vram_mb: 8000,
                 integrated: false,
                 driver_version: Some("32.0.15.6094".into()),
+                pci_vendor_id: 0x10DE,
+                pci_device_id: 0x2882,
+                luid: Some("000000000000f00d".into()),
             }],
             vulkan_available: true,
+            vulkan_devices: vec![],
             ffmpeg: FfmpegInfo {
                 found: true,
                 version: Some("n8.1.3".into()),
@@ -329,7 +359,7 @@ mod tests {
         let key = cache_key("0.1.0", &a);
         assert_eq!(
             key,
-            "app=0.1.0|ffmpeg=n8.1.3|whisper=v1.9.5|gpus=NVIDIA GeForce RTX 4060@32.0.15.6094"
+            "v=2|app=0.1.0|ffmpeg=n8.1.3|whisper=v1.9.5|gpus=NVIDIA GeForce RTX 4060@32.0.15.6094"
         );
         assert_ne!(key, cache_key("0.2.0", &a));
         let mut b = sample();
@@ -367,10 +397,19 @@ mod tests {
         }];
         cached.best_encoder = Some("h264_nvenc".into());
         cached.detected_at = 42;
+        cached.vulkan_devices = vec![VulkanDevice {
+            index: 0,
+            name: "NVIDIA".into(),
+            vendor_id: 0x10DE,
+            device_id: 1,
+            kind: vulkan::VulkanDeviceType::Discrete,
+            luid: None,
+        }];
         let merged = merge_cached(sample(), cached);
         assert_eq!(merged.ram_available_mb, 20_000);
         assert_eq!(merged.best_encoder.as_deref(), Some("h264_nvenc"));
         assert_eq!(merged.detected_at, 42);
+        assert_eq!(merged.vulkan_devices.len(), 1);
         assert!(merged.from_cache);
     }
 

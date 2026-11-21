@@ -162,6 +162,9 @@ mod tests {
             dedicated_vram_mb: vram,
             integrated,
             driver_version: None,
+            pci_vendor_id: 0,
+            pci_device_id: 0,
+            luid: None,
         }
     }
 

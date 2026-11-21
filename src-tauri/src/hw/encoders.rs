@@ -192,6 +192,9 @@ mod tests {
 
     fn gpu(vendor: Vendor, integrated: bool) -> GpuInfo {
         GpuInfo {
+            pci_vendor_id: 0,
+            pci_device_id: 0,
+            luid: None,
             name: format!("{vendor:?}"),
             vendor,
             dedicated_vram_mb: if integrated { 128 } else { 8192 },

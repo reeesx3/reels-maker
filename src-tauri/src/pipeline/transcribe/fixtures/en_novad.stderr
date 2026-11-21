@@ -1,0 +1,60 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon 780M Graphics (AMD proprietary driver) | uma: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: none
+load_backend: loaded Vulkan backend from C:\app\ggml-vulkan.dll
+load_backend: loaded CPU backend from C:\app\ggml-cpu-cascadelake.dll
+whisper_init_from_file_with_params_no_state: loading model from 'C:\app\ggml-base.bin'
+whisper_init_with_params_no_state: use gpu    = 1
+whisper_init_with_params_no_state: flash attn = 0
+whisper_init_with_params_no_state: gpu_device = 0
+whisper_init_with_params_no_state: dtw        = 1
+whisper_init_with_params_no_state: devices    = 2
+whisper_init_with_params_no_state: backends   = 2
+whisper_model_load: loading model
+whisper_model_load: n_vocab       = 51865
+whisper_model_load: n_audio_ctx   = 1500
+whisper_model_load: n_audio_state = 512
+whisper_model_load: n_audio_head  = 8
+whisper_model_load: n_audio_layer = 6
+whisper_model_load: n_text_ctx    = 448
+whisper_model_load: n_text_state  = 512
+whisper_model_load: n_text_head   = 8
+whisper_model_load: n_text_layer  = 6
+whisper_model_load: n_mels        = 80
+whisper_model_load: ftype         = 1
+whisper_model_load: qntvr         = 0
+whisper_model_load: type          = 2 (base)
+whisper_model_load: adding 1608 extra tokens
+whisper_model_load: n_langs       = 99
+whisper_model_load:      Vulkan0 total size =   147.37 MB
+whisper_model_load: model size    =  147.37 MB
+whisper_backend_init_gpu: device 0: Vulkan0 (type: 2)
+whisper_backend_init_gpu: found GPU device 0: Vulkan0 (type: 2, cnt: 0)
+whisper_backend_init_gpu: using Vulkan0 backend
+whisper_init_state: kv self size  =    6.29 MB
+whisper_init_state: kv cross size =   18.87 MB
+whisper_init_state: kv pad  size  =    3.15 MB
+whisper_init_state: alignment heads masks size = 256 B
+whisper_init_state: compute buffer (conv)   =   17.24 MB
+whisper_init_state: compute buffer (encode) =   88.95 MB
+whisper_init_state: compute buffer (cross)  =   16.95 MB
+whisper_init_state: compute buffer (decode) =  117.87 MB
+read_audio_data: reading audio data from 'en.wav' ...
+read_audio_data: trying to decode with miniaudio
+
+system_info: n_threads = 4 / 16 | WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | AVX512 = 1 | AVX512_VNNI = 1 | REPACK = 1 | 
+
+main: processing 'en.wav' (339120 samples, 21.2 sec), 4 threads, 1 processors, 5 beams + best of 5, lang = auto, task = transcribe, timestamps = 1 ...
+
+whisper_full_with_state: auto-detected language: en (p = 0.998993)
+whisper_print_progress_callback: progress = 100%
+output_json: saving output to 'en-vk-novad.json'
+
+whisper_print_timings:     load time =   161.84 ms
+whisper_print_timings:     fallbacks =   0 p /   0 h
+whisper_print_timings:      mel time =     9.75 ms
+whisper_print_timings:   sample time =   109.25 ms /   249 runs (     0.44 ms per run)
+whisper_print_timings:   encode time =   302.10 ms /     2 runs (   151.05 ms per run)
+whisper_print_timings:   decode time =     9.32 ms /     1 runs (     9.32 ms per run)
+whisper_print_timings:   batchd time =   909.68 ms /   247 runs (     3.68 ms per run)
+whisper_print_timings:   prompt time =    45.41 ms /    45 runs (     1.01 ms per run)
+whisper_print_timings:    total time =  1646.72 ms

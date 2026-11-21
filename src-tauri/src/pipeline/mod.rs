@@ -11,7 +11,7 @@ pub mod progress;
 pub mod audio;
 
 /// Распознавание речи → transcript.json.
-pub mod transcribe {}
+pub mod transcribe;
 
 /// Поиск ярких моментов → clips.json.
 pub mod highlights {}
