@@ -24,6 +24,7 @@ use super::events::Progress;
 use super::fsio::write_output;
 use super::log::JobLog;
 use super::model::{JobState, Stage};
+use crate::pipeline::probe::ProbeStage;
 use crate::pipeline::progress::ProgressParser;
 use crate::sidecar::{CancellationToken, Output, Sidecar, SidecarError, Sidecars, SpawnOptions};
 
@@ -78,7 +79,6 @@ pub struct StageCtx {
     /// Папка задачи.
     pub dir: PathBuf,
     /// Снимок состояния на момент старта этапа (исходник, опции).
-    #[allow(dead_code)] // TODO(этап 2, шаг 4): читает этап probe
     pub job: JobState,
     pub sidecars: Sidecars,
     pub cancel: CancellationToken,
@@ -302,12 +302,15 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Все этапы — заглушки.
-    pub fn stubs(cfg: &StubConfig) -> Self {
+    /// Пайплайн этапа 2: настоящий probe, остальные этапы — заглушки.
+    pub fn standard(cfg: &StubConfig) -> Self {
         Self::new(
             Stage::ALL
                 .into_iter()
-                .map(|s| Arc::new(StubStage::new(s, cfg.clone())) as Arc<dyn StageRunner>)
+                .map(|s| match s {
+                    Stage::Probe => Arc::new(ProbeStage) as Arc<dyn StageRunner>,
+                    _ => Arc::new(StubStage::new(s, cfg.clone())),
+                })
                 .collect(),
         )
     }

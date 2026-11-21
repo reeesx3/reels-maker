@@ -37,7 +37,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         JobStore::new(jobs_root),
         sidecars.clone(),
         Arc::new(TauriEvents(app.handle().clone())),
-        Pipeline::stubs(&StubConfig::from_env()),
+        Pipeline::standard(&StubConfig::from_env()),
     );
     // Задачи, которые шли при падении приложения, → interrupted.
     let recovered = jobs.recover_on_startup();

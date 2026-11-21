@@ -1,14 +1,22 @@
 //! Метаданные исходника через ffprobe.
 //!
 //! `ffprobe -v error -print_format json -show_format -show_streams <path>` → [`SourceInfo`].
-//! На этапе 2 из этого получится `source.json` задачи.
+//! Первый этап задачи ([`ProbeStage`]) пишет результат в `source.json`.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sidecar::{RunOptions, Sidecar, SidecarError, Sidecars};
+use crate::jobs::fsio::write_output;
+use crate::jobs::model::{JobOptions, Stage};
+use crate::jobs::stages::{StageCtx, StageError, StageFuture, StageRunner};
+use crate::jobs::store::{SOURCE_CHANGED, check_source};
+use crate::sidecar::{CancellationToken, Sidecar, SidecarError, Sidecars, SpawnOptions};
+
+/// Файл с [`SourceInfo`] в папке задачи.
+pub const SOURCE_FILE: &str = "source.json";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -253,13 +261,8 @@ fn ffprobe_error_detail(stderr: &str, path: &Path) -> String {
         .to_owned()
 }
 
-pub async fn probe(sidecars: &Sidecars, path: &Path) -> Result<SourceInfo, ProbeError> {
-    let meta = std::fs::metadata(path)
-        .ok()
-        .filter(|m| m.is_file())
-        .ok_or_else(|| ProbeError::FileNotFound(path.display().to_string()))?;
-
-    let mut args: Vec<std::ffi::OsString> = [
+fn probe_args(path: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
         "-v",
         "error",
         "-print_format",
@@ -271,13 +274,32 @@ pub async fn probe(sidecars: &Sidecars, path: &Path) -> Result<SourceInfo, Probe
     .map(Into::into)
     .collect();
     args.push(path.as_os_str().to_owned());
+    args
+}
 
+pub async fn probe(sidecars: &Sidecars, path: &Path) -> Result<SourceInfo, ProbeError> {
+    probe_with_cancel(sidecars, path, None).await
+}
+
+/// [`probe`] с отменой: по токену ffprobe убивается, ошибка —
+/// `ProbeError::Sidecar(SidecarError::Cancelled)`.
+pub async fn probe_with_cancel(
+    sidecars: &Sidecars,
+    path: &Path,
+    cancel: Option<CancellationToken>,
+) -> Result<SourceInfo, ProbeError> {
+    let meta = std::fs::metadata(path)
+        .ok()
+        .filter(|m| m.is_file())
+        .ok_or_else(|| ProbeError::FileNotFound(path.display().to_string()))?;
+
+    let opts = SpawnOptions {
+        timeout: Some(PROBE_TIMEOUT),
+        cancel,
+    };
     let out = sidecars
-        .run(
-            Sidecar::Ffprobe,
-            &args,
-            &RunOptions::with_timeout(PROBE_TIMEOUT),
-        )
+        .spawn(Sidecar::Ffprobe, probe_args(path), opts)?
+        .wait()
         .await?;
     if !out.success() {
         return Err(ProbeError::NotAVideo(ffprobe_error_detail(
@@ -286,6 +308,86 @@ pub async fn probe(sidecars: &Sidecars, path: &Path) -> Result<SourceInfo, Probe
         )));
     }
     parse_ffprobe_json(&out.stdout_text(), meta.len())
+}
+
+/// Этап `probe`: сверить отпечаток исходника, прочитать метаданные, проверить, что из
+/// видео можно делать ролики, и атомарно записать `source.json`.
+pub struct ProbeStage;
+
+impl StageRunner for ProbeStage {
+    fn stage(&self) -> Stage {
+        Stage::Probe
+    }
+
+    fn outputs(&self) -> Vec<String> {
+        vec![SOURCE_FILE.into()]
+    }
+
+    fn run<'a>(&'a self, ctx: &'a StageCtx) -> StageFuture<'a> {
+        Box::pin(async move {
+            check_source(&ctx.job).map_err(StageError::failed)?;
+            let path = Path::new(&ctx.job.source_path);
+            ctx.log
+                .command(Stage::Probe, Sidecar::Ffprobe.exe_name(), &probe_args(path));
+            ctx.progress.report(10.0, Some("Чтение метаданных"));
+
+            let info = probe_with_cancel(&ctx.sidecars, path, Some(ctx.cancel.clone()))
+                .await
+                .map_err(|e| probe_stage_error(ctx, e))?;
+            ctx.log.write(Some(Stage::Probe), &describe(&info));
+            check_usable(&info, &ctx.job.options)?;
+
+            let json = serde_json::to_vec_pretty(&info).map_err(|e| {
+                StageError::with_detail("Не удалось сохранить сведения о видео", e.to_string())
+            })?;
+            write_output(&ctx.dir.join(SOURCE_FILE), &json).map_err(|e| {
+                StageError::with_detail("Не удалось сохранить сведения о видео", e.to_string())
+            })
+        })
+    }
+}
+
+/// Ошибка ffprobe → понятный текст; подробности — в `job.log`.
+fn probe_stage_error(ctx: &StageCtx, e: ProbeError) -> StageError {
+    match e {
+        ProbeError::FileNotFound(_) => StageError::failed(SOURCE_CHANGED),
+        ProbeError::NotAVideo(detail) => {
+            StageError::with_detail("Файл не похож на видео или повреждён", detail)
+        }
+        ProbeError::NoVideoStream => StageError::failed("В файле нет видеодорожки — это не видео"),
+        ProbeError::BadOutput(detail) => {
+            StageError::with_detail("Не удалось прочитать сведения о видео", detail)
+        }
+        ProbeError::Sidecar(e) => ctx.sidecar_error(e),
+    }
+}
+
+/// Можно ли делать ролики из этого видео.
+pub fn check_usable(info: &SourceInfo, options: &JobOptions) -> Result<(), StageError> {
+    if !info.has_audio {
+        return Err(StageError::failed(
+            "В видео нет звука — нечего распознавать",
+        ));
+    }
+    if info.duration_sec < options.min_sec {
+        return Err(StageError::with_detail(
+            format!("Видео короче {} с", options.min_sec),
+            format!("длительность {:.2} с", info.duration_sec),
+        ));
+    }
+    Ok(())
+}
+
+/// Сводка для `job.log`.
+fn describe(info: &SourceInfo) -> String {
+    let audio = info.audio.as_ref().map_or_else(
+        || "нет".to_owned(),
+        |a| format!("{} {} Гц, каналов: {}", a.codec, a.sample_rate, a.channels),
+    );
+    format!(
+        "{:.2} с, {}×{} (поворот {}°), {:.3} fps, {}, звук: {audio}",
+        info.duration_sec, info.width, info.height, info.rotation, info.fps, info.video_codec
+    )
 }
 
 #[cfg(test)]
@@ -415,6 +517,45 @@ mod tests {
         );
     }
 
+    fn stage_message(r: Result<(), StageError>) -> String {
+        match r {
+            Err(StageError::Failed { message, .. }) => message,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn usable_checks() {
+        let opts = JobOptions::default();
+        let ok = parse_ffprobe_json(NORMAL, 0).unwrap();
+        let mut long = ok.clone();
+        long.duration_sec = 60.0;
+        assert!(check_usable(&long, &opts).is_ok());
+
+        // Нет звука.
+        let mut silent = parse_ffprobe_json(NO_AUDIO, 0).unwrap();
+        silent.duration_sec = 60.0;
+        assert_eq!(
+            stage_message(check_usable(&silent, &opts)),
+            "В видео нет звука — нечего распознавать"
+        );
+
+        // Короче minSec (фикстура — 3 с).
+        assert_eq!(stage_message(check_usable(&ok, &opts)), "Видео короче 15 с");
+        let short_opts = JobOptions {
+            min_sec: 2.5,
+            ..JobOptions::default()
+        };
+        assert!(check_usable(&ok, &short_opts).is_ok());
+    }
+
+    #[test]
+    fn describe_is_readable() {
+        let s = describe(&parse_ffprobe_json(NORMAL, 0).unwrap());
+        assert!(s.contains("1920×1080"), "{s}");
+        assert!(s.contains("aac 48000 Гц"), "{s}");
+    }
+
     #[tokio::test]
     async fn missing_file() {
         let err = probe(
@@ -428,7 +569,7 @@ mod tests {
 
     // --- С настоящими ffmpeg/ffprobe ---
 
-    async fn make_video(
+    pub(crate) async fn make_video(
         dir: &Path,
         name: &str,
         extra_input: &[&str],
@@ -445,7 +586,11 @@ mod tests {
         }
         args.push(path.as_os_str().to_owned());
         let out = crate::test_util::sidecars()
-            .run(Sidecar::Ffmpeg, &args, &RunOptions::default())
+            .run(
+                Sidecar::Ffmpeg,
+                &args,
+                &crate::sidecar::RunOptions::default(),
+            )
             .await
             .unwrap();
         assert!(out.success(), "{}", out.stderr_text());
