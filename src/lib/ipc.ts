@@ -236,6 +236,10 @@ export interface AudioInfo {
   codec: string;
   sampleRate: number;
   channels: number;
+  /** Номер среди аудиодорожек (`-map 0:a:<N>`). */
+  streamIndex: number;
+  /** Начало дорожки, с. */
+  startTime: number | null;
 }
 
 export interface SourceInfo {
@@ -256,6 +260,8 @@ export interface SourceInfo {
   sizeBytes: number;
   hasAudio: boolean;
   audio: AudioInfo | null;
+  /** Начало контейнера, с — ноль шкалы видео. */
+  startTime: number | null;
 }
 
 /** Окно «О программе». */
