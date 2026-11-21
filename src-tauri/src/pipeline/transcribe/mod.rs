@@ -22,6 +22,7 @@
 
 pub mod backend;
 pub mod filter;
+#[cfg(any(debug_assertions, test))]
 pub mod srt;
 pub mod stderr;
 pub mod words;

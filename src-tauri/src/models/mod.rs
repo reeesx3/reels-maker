@@ -40,6 +40,7 @@ pub const MODELS_REVISION: &str = "5359861c739e955e79d9a303bcbc70fb988958b1";
 pub const DEFAULT_BASE_URLS: [&str; 2] = ["https://huggingface.co", "https://hf-mirror.com"];
 
 /// Только debug: подменить источники (`<url1>,<url2>`), например на локальный сервер.
+#[cfg(debug_assertions)]
 pub const BASE_URLS_ENV: &str = "REELS_MODEL_BASE_URLS";
 
 /// Переопределить модель (для отладки; выбор в настройках — этап 10).
@@ -358,7 +359,8 @@ impl ModelManager {
         }
     }
 
-    /// Удалить модель, отметку и недокачанный файл.
+    /// Удалить модель, отметку и недокачанный файл (dev-панель).
+    #[cfg(any(debug_assertions, test))]
     pub async fn delete(&self, spec: &ModelSpec) -> Result<(), ModelError> {
         let _guard = self.lock.lock().await;
         for p in [self.path(spec), self.mark_path(spec), self.part_path(spec)] {

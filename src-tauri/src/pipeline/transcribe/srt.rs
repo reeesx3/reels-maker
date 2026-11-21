@@ -3,6 +3,7 @@
 use super::words::Word;
 
 /// Имя файла рядом с `transcript.json`.
+#[cfg(debug_assertions)]
 pub const WORDS_SRT_FILE: &str = "transcript.words.srt";
 
 /// `65.123` → `00:01:05,123`.

@@ -17,7 +17,7 @@
 //! приложения, ffmpeg, whisper, GPU и драйверов) + модель: при смене любого из них
 //! запись не действует. Сбросить — кнопкой «Перепроверить GPU» в dev-панели.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -240,7 +240,8 @@ impl GpuStateStore {
         Self { path }
     }
 
-    pub fn path(&self) -> Option<&Path> {
+    #[cfg(debug_assertions)]
+    pub fn path(&self) -> Option<&std::path::Path> {
         self.path.as_deref()
     }
 
@@ -266,6 +267,7 @@ impl GpuStateStore {
         write_atomic(path, &json, ".tmp")
     }
 
+    #[cfg(any(debug_assertions, test))]
     pub fn reset(&self) -> std::io::Result<()> {
         match &self.path {
             Some(p) => match std::fs::remove_file(p) {

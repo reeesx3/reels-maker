@@ -16,7 +16,8 @@
 - Оболочка: **Tauri 2** (Rust). Фронтенд: **React + TypeScript + Vite + Tailwind**, состояние — Zustand.
 - Sidecar-бинарники (поставляются в установщике как ресурсы, не `externalBin`):
   - **ffmpeg / ffprobe** — сборка BtbN `win64-gpl-shared`, ветка n8.1, закреплённый autobuild-тег и SHA256 (libass, libx264, h264_nvenc / qsv / amf). Лицензия GPL-3.0-or-later.
-  - **whisper-cli** — whisper.cpp `v1.9.5`, собираем сами: **Vulkan + CPU** (все варианты CPU, бэкенд выбирается при запуске), статический CRT, без OpenMP. **CUDA не используем.** `vulkan-1.dll` не поставляем — её даёт видеодрайвер.
+  - **whisper-cli** — whisper.cpp `v1.9.5`, собираем сами: **Vulkan + CPU** (все варианты CPU, бэкенд выбирается при запуске), статический CRT, без OpenMP. **CUDA не используем.** `vulkan-1.dll` не поставляем — её даёт видеодрайвер. К тегу применяются наши патчи из `scripts/patches/`, в `whisper-cli.exe` встраивается манифест `activeCodePage=UTF-8` (иначе пути с кириллицей роняют загрузку модели). Рядом лежит модель **Silero VAD** (`ggml-silero-v6.2.0.bin`, MIT).
+  - Модели whisper (`ggml-*.bin`) в установщик не входят: скачиваются при первой задаче с Hugging Face (закреплённая ревизия, размер и SHA256 в коде), можно указать файл вручную.
   - Точные версии и хэши — `src-tauri/binaries/VERSIONS.md` (+ машиночитаемый `versions.json`).
 - Транскрипция: whisper.cpp локально (по умолчанию), Groq Whisper large-v3-turbo — опциональный режим «Турбо».
 - Выбор моментов: Gemini Flash-Lite (бесплатный ключ), запасной вариант — Groq LLM.
@@ -32,29 +33,34 @@ reels-maker/
 │  ├─ screens/               # Import, Progress (+ Clips, Settings позже)
 │  ├─ components/            # DropZone, AboutDialog, JobCard (+ Player, ClipCard, Trimmer, SubtitleEditor...)
 │  ├─ hooks/                 # useJob — подписка на job://state и job://progress
-│  ├─ dev/                   # DevPanel — только в dev-сборке (import.meta.env.DEV)
+│  ├─ dev/                   # DevPanel, WhisperDev — только в dev-сборке (import.meta.env.DEV)
 │  ├─ facetrack/             # MediaPipe + сглаживание траектории
 │  ├─ lib/ipc.ts             # единственная точка вызова Tauri (правило ESLint) + все типы контрактов
 │  ├─ lib/                   # format.ts, jobs.ts — вспомогательные функции UI
 │  └─ store/                 # Zustand (app.ts: текущий экран и задача)
 ├─ scripts/
 │  ├─ fetch-ffmpeg.ps1       # скачать закреплённый ffmpeg, проверить SHA256
-│  ├─ build-whisper.ps1      # собрать whisper.cpp (нужны VS Build Tools, CMake, Git, Vulkan SDK)
+│  ├─ build-whisper.ps1      # собрать whisper.cpp (нужны VS Build Tools, CMake, Git, Vulkan SDK) + патчи,
+│  │                         #   манифест UTF-8, Silero VAD; -NoBuild — только шаги после сборки
+│  ├─ patches/               # патчи к whisper.cpp (whisper.cpp-<тег>-*.patch)
+│  ├─ make-tts-fixture.ps1   # эталон таймкодов: синтез речи Windows с точным временем слов
 │  ├─ sandbox-nogpu.ps1      # проверка установщика в Windows Sandbox без GPU
 │  └─ verify-binaries.mjs    # перед `tauri build`: бинарники на месте
 ├─ src-tauri/
 │  ├─ src/
 │  │  ├─ commands/           # Tauri-команды (тонкий слой)
-│  │  ├─ pipeline/           # probe (готов), progress (парсер -progress и ETA), audio, transcribe, highlights, subtitles, render
+│  │  ├─ pipeline/           # probe, audio, transcribe/ (backend, stderr, words, filter, srt) — готовы;
+│  │  │                      #   progress (парсер -progress и ETA); highlights, subtitles, render — заглушки
+│  │  ├─ models/             # модели whisper: таблица, загрузка (Range, повторы, зеркало), SHA256, импорт
 │  │  ├─ jobs/               # задачи: mod (JobManager), model (state.json и переходы), store, stages (трейт этапа,
 │  │  │                      #   StageCtx, заглушки), events, log (job.log), fsio (атомарная запись), clock
-│  │  ├─ hw/                 # железо: gpu (DXGI), encoders (пробное кодирование), model, tools, кэш
+│  │  ├─ hw/                 # железо: gpu (DXGI), vulkan (свой FFI), encoders (пробное кодирование), model, tools, кэш
 │  │  ├─ sidecar.rs          # ЕДИНСТВЕННОЕ место запуска внешних процессов (+ Job Object)
 │  │  ├─ about.rs            # данные окна «О программе»
 │  │  └─ settings.rs         # настройки + ключи в системном хранилище (keyring)
 │  ├─ binaries/              # в git только .gitkeep, VERSIONS.md, versions.json
 │  │  ├─ ffmpeg/             # ffmpeg.exe, ffprobe.exe, их DLL, LICENSE.txt
-│  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, LICENSE.txt
+│  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, ggml-silero-v6.2.0.bin, LICENSE.txt
 │  └─ resources/
 │     ├─ licenses/           # тексты лицензий (входят в установщик)
 │     └─ fonts/              # шрифты под OFL
@@ -63,13 +69,15 @@ reels-maker/
 
 **В установленном приложении** (`bundle.resources`): `<resource_dir>/bin/ffmpeg/`, `<resource_dir>/bin/whisper/`, `<resource_dir>/licenses/`. Каждая программа лежит в своей папке со своими DLL (Windows ищет DLL сначала в папке exe). В `tauri dev` та же раскладка в `target/debug/bin/`.
 
-**Запуск процессов** — только через `sidecar.rs`: аргументы массивом (без shell), `CREATE_NO_WINDOW`, таймаут и/или токен отмены (`CancellationToken`, один токен может убить несколько процессов), `kill_on_drop`, хвост stderr 64 КБ. Каждый процесс сразу после запуска привязывается к Job Object приложения (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): если приложение упало или его сняли через Диспетчер задач, дочерние процессы умирают вместе с ним. Пути с кириллицей и пробелами поддерживаются (покрыто тестом). `tauri-plugin-shell` не используем.
+**Запуск процессов** — только через `sidecar.rs`: аргументы массивом (без shell), `CREATE_NO_WINDOW`, таймаут и/или токен отмены (`CancellationToken`, один токен может убить несколько процессов), `kill_on_drop`, хвост stderr 64 КБ, построчное чтение stdout и stderr (`stderr_lines`, разделители `\n` и `\r`). Окружение наследуется, кроме `GGML_*` и `WHISPER_ARG_DEVICE` (убираются всегда); нужные переменные задаются явно (`SpawnOptions.env`). Каждый процесс сразу после запуска привязывается к Job Object приложения (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): если приложение упало или его сняли через Диспетчер задач, дочерние процессы умирают вместе с ним. Пути с кириллицей и пробелами поддерживаются (покрыто тестом). `tauri-plugin-shell` не используем.
 
 ## Данные приложения
 
-- `<appData>/hw.json` (Roaming) — кэш `HwInfo` (ключ: версия приложения + версия ffmpeg + GPU и драйверы).
+- `<appData>/hw.json` (Roaming) — кэш `HwInfo` (ключ: версия формата + версии приложения, ffmpeg, whisper + GPU и драйверы).
+- `<appData>/whisper-gpu.json` — запомненный сбой GPU в whisper (`{ key, mode: "cpu" | "noCoopmat", reason, atMs }`); ключ — ключ кэша `hw` + модель, при смене ключа запись не действует. Сброс — «Перепроверить GPU» в dev-панели.
+- `<localAppData>/models/` — модели whisper, общие для всех задач: `<file>.bin`, `<file>.bin.verified` (отметка о проверенном SHA256: размер + mtime), `<file>.bin.part` (недокачанный, переживает отмену — для докачки). Не входят в выходы этапов.
 - Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
-  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно) · `transcript.json` · `clips.json` · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` · `out/<clipId>.mp4`
+  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `clips.json` · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` · `out/<clipId>.mp4`
   Пока этап — заглушка, вместо его выходов пишется маркер `stub-<stage>.txt`.
 - Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
 - `job.log` — минимальный лог задачи: время, этап, команда (аргументы), PID, код возврата, длительность, при ошибке — хвост stderr (~50 строк).
@@ -91,15 +99,23 @@ type Stage = "probe" | "audio" | "transcribe" | "highlights" | "facetrack" | "su
   status: "idle" | "running" | "done" | "error" | "cancelled" | "interrupted",
   stage: Stage,                                     // текущий или последний запущенный
   stages: Record<Stage, "pending" | "running" | "done" | "error">,
-  error?: { stage: Stage, message: string },        // по-русски, для пользователя; подробности — в job.log
+  error?: { stage: Stage, message: string,          // по-русски, для пользователя; подробности — в job.log
+            code?: "model_download" | "model_corrupt" | "disk_full" },  // для кнопок в UI
   options: JobOptions
 }
 type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: number /*15*/,
                     maxSec: number /*30*/, subtitleStyle: string /*"default"*/ }
 
 // transcript.json
-{ language: string, duration: number,
-  words: { i: number, w: string, start: number, end: number }[] }   // секунды
+{ language: string,                    // определённый whisper ("auto") или заданный в опциях
+  duration: number,
+  model: string,                       // "large-v3-turbo-q5_0"
+  backend: "vulkan" | "cpu",
+  words: { i: number, w: string, start: number, end: number,
+           p: number }[] }             // p — средняя вероятность токенов слова, 0–1
+// w — слово вместе с прилегающей пунктуацией, без ведущего пробела ("Привет,"); i — подряд с 0;
+// start < end; слова идут по возрастанию времени и лежат в [0, duration]; секунды на шкале
+// видео (те же, что в -ss рендера). Пустой результат — ошибка этапа «Речь не распознана…».
 // clips.json
 { clips: { id: string, startWord: number, endWord: number, start: number, end: number,
            title: string, hook: string, score: number /*0-100*/, reason: string,
@@ -114,27 +130,40 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
   rotation: 0 | 90 | 180 | 270,                                 // из displaymatrix
   displayWidth: number, displayHeight: number,                  // с учётом поворота
   videoCodec: string, pixFmt: string | null, bitrate: number | null, sizeBytes: number,
-  hasAudio: boolean, audio: { codec: string, sampleRate: number, channels: number } | null }
+  hasAudio: boolean,
+  audio: { codec: string, sampleRate: number, channels: number,
+           streamIndex: number,            // номер среди аудиодорожек (-map 0:a:N)
+           startTime: number | null } | null,
+  startTime: number | null }               // начало контейнера — ноль шкалы видео
 
 // HwInfo (get_hw_info, кэш <appData>/hw.json)
 { os: string, osVersion: string /*номер сборки*/, arch: string,
   cpu: { name: string, physicalCores: number, logicalCores: number },
   ramTotalMb: number, ramAvailableMb: number,
   gpus: { name: string, vendor: "nvidia"|"amd"|"intel"|"other", dedicatedVramMb: number,
-          integrated: boolean, driverVersion: string | null }[],   // DXGI, без Basic Render Driver
+          integrated: boolean, driverVersion: string | null,
+          pciVendorId: number, pciDeviceId: number, luid: string | null }[],  // DXGI, без Basic Render Driver
   vulkanAvailable: boolean,                                        // загружается ли vulkan-1.dll
+  vulkanDevices: { index: number, name: string, vendorId: number, deviceId: number,
+                   type: "discrete" | "integrated" | "virtual" | "cpu" | "other",
+                   luid: string | null }[],   // порядок vkEnumeratePhysicalDevices = индекс GGML_VK_VISIBLE_DEVICES
   ffmpeg: { found: boolean, version: string|null, hasLibass: boolean, hasLibx264: boolean, error: string|null },
   whisper: { found: boolean, version: string|null, error: string|null },
   encoders: { name: "h264_nvenc"|"h264_qsv"|"h264_amf"|"libx264", ok: boolean, ms: number, error?: string }[],
   bestEncoder: EncoderName | null,       // первый рабочий в порядке nvenc → qsv → amf → libx264
   recommendedModel: string, modelReason: string,   // правила в hw/model.rs, калибровка на этапе 12
   detectedAt: number, fromCache: boolean, forcedCpu: boolean }
+
+// ModelInfo (list_models, import_model)
+{ id: string, file: string, sizeBytes: number, installed: boolean,
+  recommended: boolean }               // её возьмёт распознавание (по железу или REELS_WHISPER_MODEL)
 ```
 
 **События:**
 
 - `job://progress`: `{ jobId, stage, pct, etaSec?, message? }` — не чаще 10 раз в секунду на задачу, 0 и 100 отправляются всегда. ETA — только после ≥3 % и ≥2 с, сглаженная.
 - `job://state`: полный `JobState` при каждой смене статуса задачи или этапа.
+- Только debug: `model://progress` — `{ modelId, phase: "waiting" | "download" | "verify", done, total }` при загрузке модели из dev-панели.
 
 **IPC-команды:**
 
@@ -143,16 +172,22 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
 - `get_job(jobId) -> JobState` · `list_jobs() -> JobState[]` (новые сверху; повреждённый `state.json` пропускается с записью в лог) · `delete_job(jobId)` (для запущенной задачи — ошибка).
 - `run_pipeline(jobId, fromStage?)` — не блокирует, дальше всё идёт событиями. Без `fromStage` — с первого этапа, который не `done`; с `fromStage` этот этап и следующие сбрасываются в `pending`, их выходы удаляются. Одна задача за раз: для второй — ошибка «Уже идёт обработка "<файл>"». Перед запуском сверяется отпечаток исходника.
 - `cancel_job(jobId)` — можно вызывать повторно; возвращается, когда процессы убиты и состояние записано.
+- `list_models() -> ModelInfo[]` · `import_model(modelId, path) -> ModelInfo` — проверяет размер и SHA256 и копирует файл в папку моделей (через `.part` и rename, исходный не трогает); при несовпадении — ошибка «Это не файл модели <id>».
 - Позже: `update_clip(jobId, clip)` · `save_track(jobId, track)` · `export_clips(jobId, clipIds)` · `get_settings` / `set_settings`
 
 **Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import.
 
-**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса.
+**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`).
 **Отладочные переменные окружения:**
 
 - `REELS_HW_FORCE_CPU=1` (только debug) — GPU и аппаратные энкодеры считаются недоступными, кэш `hw.json` не используется.
 - `REELS_STUB_SEC=<сек>` — длительность этапа-заглушки (по умолчанию 4).
 - `REELS_STUB_FAIL=<stage>` (только debug) — заглушка этого этапа падает на середине.
+- `REELS_WHISPER_MODEL=<id>` — модель whisper вместо рекомендованной (выбор в настройках — этап 10).
+- `REELS_WHISPER_GPU=1` (только debug) — whisper на первой GPU Vulkan, даже встроенной (проверка пути GPU без дискретной карты).
+- `REELS_WHISPER_BREAK_GPU=1` (только debug) — заведомо неверное устройство Vulkan → проверка отката на CPU.
+- `REELS_MODEL_BASE_URLS=<url1>,<url2>` (только debug) — подменить источники моделей (например, на локальный сервер или недоступный адрес).
+- Тесты: `REELS_TEST_MODEL=<id>` (модель интеграционных тестов, по умолчанию `base`), `REELS_TTS_FIXTURE_DIR` (папка эталона `make-tts-fixture.ps1`).
 
 ## Правила работы по этапам
 
@@ -181,3 +216,13 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
   - `sidecar.rs`: `spawn()` с построчным stdout, `CancellationToken`, Windows Job Object. Новые модули `jobs/` (вместо `jobs.rs`), `pipeline/progress.rs`; на фронтенде `screens/Progress`, `components/JobCard`, `hooks/useJob`, `lib/jobs.ts`.
   - Отладка: `REELS_STUB_SEC`, `REELS_STUB_FAIL`.
   - Документы перенесены в репозиторий (`claude/`), источник истины — git.
+- **21.11.2026** — итоги этапа 3 (аудио и локальная транскрипция):
+  - Этапы `audio` (wav 16 кГц моно на шкале видео, `aresample=async=1:first_pts=0`) и `transcribe` (whisper-cli `-ojf -pp -dtw <пресет> -nfa --vad`, откат на CPU, фильтр «галлюцинаций») подключены в `Pipeline::standard`; зависимости (`HwProvider`, `ModelManager`, `GpuStateStore`) передаются через конструктор.
+  - Контракты: `transcript.json` + `model`, `backend`, `words[].p`, правила для `w` и времени; `state.json`: `error.code`; новый `ModelInfo`; `HwInfo.gpus[]` + `pciVendorId`, `pciDeviceId`, `luid`; `HwInfo.vulkanDevices` (кэш `hw.json`, версия формата 2); `source.json` + `startTime`, `audio.streamIndex`, `audio.startTime`.
+  - IPC: `list_models`, `import_model`; debug — `download_model`, `delete_model`, `whisper_gpu_info`, `reset_whisper_gpu`, `get_transcript`, `export_transcript_srt`; debug-событие `model://progress`.
+  - Данные: `<localAppData>/models/`, `<appData>/whisper-gpu.json`, в папке задачи `whisper.json`.
+  - Бинарники: патч whisper.cpp (DTW на коротком последнем окне), манифест UTF-8 в `whisper-cli.exe`, модель Silero VAD в `binaries/whisper/` (запись в `VERSIONS.md` / `versions.json`, лицензия в `resources/licenses/` и «О программе»).
+  - `sidecar.rs`: `SpawnOptions.env` (унаследованные `GGML_*` убираются), `stderr_lines()`.
+  - Новые модули: `models/`, `hw/vulkan.rs`, `pipeline/audio.rs`, `pipeline/transcribe/`; на фронтенде `src/dev/WhisperDev.tsx`; скрипт `make-tts-fixture.ps1`.
+  - Зависимости: `reqwest` (native-tls/Schannel + системный прокси, без HTTP/2), `sha2` 0.10; feature `Win32_Storage_FileSystem` крейта `windows`; у tokio — `fs` (и `net` в dev-dependencies).
+  - Отладка: `REELS_WHISPER_MODEL`, `REELS_WHISPER_GPU`, `REELS_WHISPER_BREAK_GPU`, `REELS_MODEL_BASE_URLS`.
