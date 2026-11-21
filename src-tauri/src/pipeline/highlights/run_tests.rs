@@ -692,3 +692,79 @@ async fn check_key_classifies() {
     assert!(!c.ok);
     assert_eq!(c.message, "Ключ не задан");
 }
+
+/// Настоящие API на синтетическом транскрипте (нужны `REELS_GEMINI_KEY` / `REELS_GROQ_KEY`).
+async fn live(provider: LlmProvider, transcript_file: &str) {
+    let key = std::env::var(provider.env_var())
+        .unwrap_or_else(|_| panic!("нужна переменная {}", provider.env_var()));
+    let store: Arc<dyn KeyStore> = Arc::new(MemKeyStore::with(&[(provider, key.trim())]));
+    let mut cfg = LlmSettings::new(
+        ApiKeys::new(store, HashMap::new()),
+        crate::net::user_agent("test"),
+        Arc::new(Session::default()),
+    );
+    cfg.fail = Vec::new();
+    cfg.gemini_base = providers::GEMINI_BASE_URL.into();
+    cfg.groq_base = providers::GROQ_BASE_URL.into();
+    cfg.force = Some(match provider {
+        LlmProvider::Gemini => Force::Gemini,
+        LlmProvider::Groq => Force::Groq,
+    });
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/pipeline/highlights/fixtures")
+        .join(transcript_file);
+    let tr: Transcript = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let p = HighlightParams::default();
+    let lines = build_lines(&tr.words, &p);
+    let input = Input {
+        words: &tr.words,
+        lines: &lines,
+        duration: tr.duration,
+        span: SPAN,
+        count: 5,
+        language: &tr.language,
+        params: &p,
+    };
+    let report = |e: Event| {
+        if let Event::Log(s) = e {
+            eprintln!("{s}");
+        }
+    };
+    let g = gather(&input, &cfg, &CancellationToken::new(), &report)
+        .await
+        .unwrap_or_else(|_| panic!("отмена"));
+    let expected = match provider {
+        LlmProvider::Gemini => ClipProvider::Gemini,
+        LlmProvider::Groq => ClipProvider::Groq,
+    };
+    assert_eq!(g.chunk_providers, vec![expected], "{:?}", g.fallback_reason);
+    let (out, fell_back) = choose_clips(g.candidates, &tr.words, tr.duration, SPAN, 5, &p);
+    assert!(!fell_back);
+    assert!(out.clips.len() >= 2, "{:?}", out.log);
+    assert!(out.clips.iter().all(|c| c.provider == expected));
+    assert!(check_invariants(&out.clips, &tr.words, tr.duration, SPAN).is_empty());
+    for c in &out.clips {
+        eprintln!(
+            "{} {:.1}–{:.1} score {} {}",
+            c.id, c.start, c.end, c.score, c.title
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "настоящий Gemini API, нужен REELS_GEMINI_KEY"]
+async fn live_gemini_ru() {
+    live(LlmProvider::Gemini, "synthetic_ru.json").await;
+}
+
+#[tokio::test]
+#[ignore = "настоящий Gemini API, нужен REELS_GEMINI_KEY"]
+async fn live_gemini_en() {
+    live(LlmProvider::Gemini, "synthetic_en.json").await;
+}
+
+#[tokio::test]
+#[ignore = "настоящий Groq API, нужен REELS_GROQ_KEY"]
+async fn live_groq_ru() {
+    live(LlmProvider::Groq, "synthetic_ru.json").await;
+}

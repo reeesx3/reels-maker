@@ -14,11 +14,14 @@ use crate::pipeline::transcribe::words::Word;
 /// Закрывающие кавычки и скобки, которые могут стоять после знака конца предложения.
 const CLOSERS: &[char] = &['»', '"', '“', '”', '\'', '’', ')', ']', '}', '>'];
 
-/// Слова-паразиты и связки, которые срезаются в начале клипа.
+/// Слова-паразиты, которые всегда срезаются в начале клипа.
 const FILLERS: &[&str] = &[
-    "ну", "вот", "так", "эм", "э", "ээ", "эээ", "м", "мм", "ммм", "um", "uh", "uhm", "erm", "er",
-    "so", "hmm",
+    "ну", "эм", "э", "ээ", "эээ", "м", "мм", "ммм", "um", "uh", "uhm", "erm", "er", "hmm",
 ];
+
+/// Связки, которые срезаются, только если за ними запятая или другой паразит: «Так,
+/// давайте…», «Ну вот, это…», «So, …» — да; «Вот три правила», «Так мы решили» — нет.
+const WEAK_FILLERS: &[&str] = &["вот", "так", "so", "well"];
 
 fn strip_closers(w: &str) -> &str {
     w.trim_end_matches(|c: char| CLOSERS.contains(&c) || c.is_whitespace())
@@ -45,6 +48,23 @@ pub fn normalize(w: &str) -> String {
 pub fn is_filler(w: &str) -> bool {
     let n = normalize(w);
     FILLERS.contains(&n.as_str())
+}
+
+/// Слово `i` — паразит в начале клипа (с учётом соседа для слабых связок).
+pub fn leading_filler_at(words: &[Word], i: usize) -> bool {
+    let w = &words[i].w;
+    if is_filler(w) {
+        return true;
+    }
+    let n = normalize(w);
+    if !WEAK_FILLERS.contains(&n.as_str()) {
+        return false;
+    }
+    ends_with_comma(w)
+        || strip_closers(w).ends_with(['—', '-', ':'])
+        || words.get(i + 1).is_some_and(|next| {
+            is_filler(&next.w) || WEAK_FILLERS.contains(&normalize(&next.w).as_str())
+        })
 }
 
 /// Пауза после слова `i` (после последнего — бесконечность).
@@ -317,7 +337,7 @@ pub fn snap_clip(
         }
     }
 
-    while s < e && is_filler(&words[s].w) && fits(s + 1, e) {
+    while s < e && leading_filler_at(words, s) && fits(s + 1, e) {
         s += 1;
     }
 
@@ -383,10 +403,22 @@ pub(crate) mod tests {
     #[test]
     fn fillers_are_normalized() {
         assert!(is_filler("Ну,"));
-        assert!(is_filler("so"));
         assert!(is_filler("Эм..."));
         assert!(!is_filler("нужно"));
         assert!(!is_filler("solution"));
+        let w = words_from(
+            "Ну вот, это Вот три правила Так, давайте so we Так вот мы",
+            0.3,
+            0.1,
+            0.0,
+        );
+        assert!(leading_filler_at(&w, 0)); // Ну
+        assert!(leading_filler_at(&w, 1)); // вот,
+        assert!(!leading_filler_at(&w, 3)); // Вот три
+        assert!(leading_filler_at(&w, 6)); // Так,
+        assert!(!leading_filler_at(&w, 8)); // so we
+        assert!(leading_filler_at(&w, 10)); // Так вот
+        assert!(!leading_filler_at(&w, 11)); // вот мы
     }
 
     #[test]
@@ -514,7 +546,7 @@ pub(crate) mod tests {
 
     #[test]
     fn leading_fillers_are_trimmed() {
-        let mut text = String::from("Ну вот так ");
+        let mut text = String::from("Ну вот, так, ");
         for i in 0..40 {
             text.push_str(&format!("w{i} "));
         }

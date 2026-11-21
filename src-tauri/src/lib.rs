@@ -30,6 +30,26 @@ use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
 use settings::ApiKeys;
 use sidecar::Sidecars;
 
+/// Только для `examples/highlights_eval.rs`: выбор моментов без Tauri (оценка
+/// провайдеров, уровней размышления и версий промпта на эталонных видео).
+#[doc(hidden)]
+pub mod highlights_api {
+    pub use crate::net::user_agent;
+    pub use crate::pipeline::highlights::boundaries::{sentence_end_at, sentence_start_at};
+    pub use crate::pipeline::highlights::choose_clips;
+    pub use crate::pipeline::highlights::chunk::build_lines;
+    pub use crate::pipeline::highlights::params::{ClipSpan, HighlightParams};
+    pub use crate::pipeline::highlights::prompt::PROMPT_VERSION;
+    pub use crate::pipeline::highlights::run::{
+        Event, Force, Gathered, Input, LlmSettings, Session, gather,
+    };
+    pub use crate::pipeline::highlights::schema::first_words;
+    pub use crate::pipeline::highlights::select::{Clip, check_invariants};
+    pub use crate::pipeline::transcribe::Transcript;
+    pub use crate::settings::ApiKeys;
+    pub use crate::sidecar::CancellationToken;
+}
+
 /// Сколько ждать остановки задачи при закрытии окна.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 

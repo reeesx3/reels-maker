@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::boundaries::{fits, pad, padded_len, sentence_end_at, sentence_start_at, snap_clip};
 use super::params::{ClipSpan, HighlightParams};
+use super::schema::{first_words, truncate_chars};
 use crate::pipeline::transcribe::words::Word;
 
 pub const CLIPS_FILE: &str = "clips.json";
@@ -329,18 +330,33 @@ pub fn select(
     let clips = chosen
         .into_iter()
         .enumerate()
-        .map(|(i, a)| Clip {
-            id: format!("c{:02}", i + 1),
-            start_word: a.s,
-            end_word: a.e,
-            start: a.start,
-            end: a.end,
-            title: a.cand.title,
-            hook: a.cand.hook,
-            score: a.cand.score,
-            reason: a.cand.reason,
-            provider: a.cand.provider,
-            status: ClipStatus::Candidate,
+        .map(|(i, a)| {
+            // У эвристики заголовок и хук — из текста; после привязки границ берём их
+            // заново по итоговому клипу.
+            let (title, hook) = if a.cand.provider == ClipProvider::Heuristic {
+                let fe = (a.s..=a.e)
+                    .find(|&k| sentence_end_at(words, k))
+                    .unwrap_or(a.e);
+                (
+                    truncate_chars(&first_words(words, a.s, a.e, 6), p.title_max_chars),
+                    truncate_chars(&first_words(words, a.s, fe, 40), p.hook_max_chars),
+                )
+            } else {
+                (a.cand.title, a.cand.hook)
+            };
+            Clip {
+                id: format!("c{:02}", i + 1),
+                start_word: a.s,
+                end_word: a.e,
+                start: a.start,
+                end: a.end,
+                title,
+                hook,
+                score: a.cand.score,
+                reason: a.cand.reason,
+                provider: a.cand.provider,
+                status: ClipStatus::Candidate,
+            }
         })
         .collect();
     SelectOutcome { clips, log }
