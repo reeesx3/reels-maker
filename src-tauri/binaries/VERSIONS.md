@@ -38,16 +38,19 @@ Autobuild-теги BtbN со временем удаляются. CI (этап 1
 
 ```
 -DGGML_VULKAN=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF
--DBUILD_SHARED_LIBS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+-DBUILD_SHARED_LIBS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_OPENMP=OFF
 ```
 
-Собрано на: MSVC 14.44 (VS Build Tools 2022), CMake 3.31, Vulkan SDK — _заполняется после
-первой сборки_. Хэши артефактов сборки не воспроизводимы между машинами, поэтому здесь не
+`GGML_OPENMP=OFF` — чтобы не зависеть от `vcomp140.dll` из VC++ Redistributable (см. README).
+
+В приложении whisper.cpp занимает ~56 МБ без сжатия (из них `ggml-vulkan.dll` — 43,5 МБ).
+
+Собрано на: MSVC 14.44 (VS Build Tools 2022), CMake 3.31, Vulkan SDK 1.4.363.1. Хэши артефактов сборки не воспроизводимы между машинами, поэтому здесь не
 записываются; для CI важны тег, коммит и флаги.
 
 ## Размер установщика (NSIS)
 
-| Дата       | Состав                                   | Размер                 |
-| ---------- | ---------------------------------------- | ---------------------- |
-| 2026-11-21 | приложение + FFmpeg, **без whisper.cpp** | 56,75 МиБ              |
-| —          | полный (с whisper.cpp)                   | _после сборки whisper_ |
+| Дата       | Состав                                    | Размер        |
+| ---------- | ----------------------------------------- | ------------- |
+| 2026-11-21 | приложение + FFmpeg, **без whisper.cpp**  | 56,75 МиБ     |
+| 2026-11-21 | полный: приложение + FFmpeg + whisper.cpp | **63,01 МиБ** |

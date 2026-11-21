@@ -39,12 +39,25 @@ powershell -ExecutionPolicy Bypass -File scripts\build-whisper.ps1
 скрипт нужно запустить. `npm run tauri build` без бинарников не соберётся
 (проверка `scripts/verify-binaries.mjs`).
 
-### Почему статический CRT у whisper.cpp
+### Почему статический CRT и без OpenMP у whisper.cpp
 
-Установщик не ставит VC++ Redistributable (Tauri и сам линкует CRT статически). Поэтому
-whisper.cpp собирается с `-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`, а скрипт проверяет через
-`dumpbin /dependents`, что ни одна DLL не зависит от `vcruntime140*.dll` / `msvcp140*.dll`.
-Сборка FFmpeg от BtbN сделана MinGW и тоже не требует VC++ Redistributable.
+Установщик не ставит VC++ Redistributable (Tauri и сам линкует CRT статически). Обычная сборка
+whisper.cpp зависит от него дважды:
+
+- `vcruntime140*.dll` / `msvcp140*.dll` — убираем статическим CRT
+  (`-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded`);
+- `vcomp140.dll` (OpenMP от MSVC) — статической версии нет, поэтому `-DGGML_OPENMP=OFF`:
+  ggml переключается на собственный пул потоков. Скорость на CPU сверим на этапе 12; если
+  OpenMP окажется заметно быстрее, можно положить `vcomp140.dll` рядом с `whisper-cli.exe`
+  (Microsoft разрешает такое размещение redistributable-файлов).
+
+Скрипт проверяет через `dumpbin /dependents`, что ни одна DLL не зависит от
+`vcruntime`/`msvcp`/`vcomp`/`concrt`. Сборка FFmpeg от BtbN сделана MinGW и тоже не требует
+VC++ Redistributable.
+
+Папка сборки whisper.cpp — `%LOCALAPPDATA%\rmb\wh-<тег>`: вложенный проект `vulkan-shaders-gen`
+создаёт очень глубокие пути, и внутри репозитория MSBuild упирается в лимит 260 символов
+(`error FTK1011`).
 
 `vulkan-1.dll` мы не поставляем: её устанавливает видеодрайвер. Если её нет, whisper.cpp
 работает на CPU.

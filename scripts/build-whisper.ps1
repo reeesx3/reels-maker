@@ -32,7 +32,10 @@ $versions = Get-Content -Raw -Encoding UTF8 (Join-Path $binaries 'versions.json'
 $wh = $versions.whisper
 
 $srcDir = Join-Path $binaries ".download\whisper.cpp-$($wh.version)"
-$buildDir = Join-Path $srcDir 'build'
+# Папка сборки — по короткому пути вне репозитория. Вложенный проект vulkan-shaders-gen
+# (ExternalProject) создаёт очень глубокие папки, и с длинным префиксом MSBuild FileTracker
+# упирается в MAX_PATH (error FTK1011).
+$buildDir = Join-Path $env:LOCALAPPDATA "rmb\wh-$($wh.version)"
 $dest = Join-Path $binaries 'whisper'
 
 # ---------------------------------------------------------------------------
@@ -118,6 +121,9 @@ $configure = @(
   '-DBUILD_SHARED_LIBS=ON',
   '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
   '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+  # OpenMP от MSVC — это vcomp140.dll из VC++ Redistributable, статической версии нет.
+  # Без OpenMP ggml использует собственный пул потоков.
+  '-DGGML_OPENMP=OFF',
   '-DWHISPER_BUILD_TESTS=OFF',
   '-DWHISPER_BUILD_SERVER=OFF',
   '-DWHISPER_SDL2=OFF'
@@ -168,8 +174,14 @@ if ($dumpbin) {
   Write-Warning 'dumpbin не найден — проверка зависимостей от CRT пропущена'
 }
 
+# whisper-cli печатает справку в stderr; в PowerShell 5.1 перенаправленный stderr нативной
+# программы при ErrorActionPreference=Stop считается ошибкой, поэтому временно Continue.
+$ErrorActionPreference = 'Continue'
 & (Join-Path $dest 'whisper-cli.exe') --help *> $null
-if ($LASTEXITCODE -ne 0) { throw "whisper-cli --help завершился с кодом $LASTEXITCODE" }
+$helpExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($helpExit -ne 0) { throw "whisper-cli --help завершился с кодом $helpExit (не хватает DLL?)" }
+Write-Host 'whisper-cli --help: OK'
 
 $sizeMb = [math]::Round(((Get-ChildItem -LiteralPath $dest -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "Готово: $($files.Count) файлов, $sizeMb МБ в $dest"
