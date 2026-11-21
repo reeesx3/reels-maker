@@ -200,23 +200,86 @@ pub fn chunk_by_tokens(
         .iter()
         .map(|l| estimate_tokens(&line_text(words, l), p) + 1)
         .collect();
-    let mut chunks = Vec::new();
-    let mut from = 0;
-    while from < lines.len() {
+    let mut chunks: Vec<Chunk> = token_ranges(&costs, lines, 0, lines.len(), budget, overlap)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (from, to))| Chunk::new(i, lines, from, to))
+        .collect();
+    assign_want(&mut chunks, clip_count, p);
+    chunks
+}
+
+/// Строки `from..to`, порезанные по бюджету токенов с перекрытием.
+fn token_ranges(
+    costs: &[usize],
+    lines: &[Line],
+    start: usize,
+    end: usize,
+    budget: usize,
+    overlap: f64,
+) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = start;
+    while from < end {
         let mut to = from;
         let mut sum = 0;
-        while to < lines.len() && (to == from || sum + costs[to] <= budget) {
+        while to < end && (to == from || sum + costs[to] <= budget) {
             sum += costs[to];
             to += 1;
         }
-        chunks.push(Chunk::new(chunks.len(), lines, from, to));
-        if to >= lines.len() {
+        out.push((from, to));
+        if to >= end {
             break;
         }
         from = overlap_start(lines, from, to, overlap);
     }
-    assign_want(&mut chunks, clip_count, p);
-    chunks
+    out
+}
+
+/// Оценка токенов текста части.
+pub fn chunk_tokens(chunk: &Chunk, words: &[Word], lines: &[Line], p: &HighlightParams) -> usize {
+    lines[chunk.line_from..chunk.line_to]
+        .iter()
+        .map(|l| estimate_tokens(&line_text(words, l), p) + 1)
+        .sum()
+}
+
+/// Порезать часть (например, 20-минутную часть Gemini, которую подхватывает Groq) на
+/// подчасти по бюджету токенов. Номер части сохраняется; `want_of(длительность)` —
+/// сколько кандидатов просить.
+pub fn split_by_tokens(
+    chunk: &Chunk,
+    words: &[Word],
+    lines: &[Line],
+    budget: usize,
+    overlap: f64,
+    p: &HighlightParams,
+    want_of: impl Fn(f64) -> usize,
+) -> Vec<Chunk> {
+    let mut costs = vec![0usize; lines.len()];
+    for (i, cost) in costs
+        .iter_mut()
+        .enumerate()
+        .take(chunk.line_to)
+        .skip(chunk.line_from)
+    {
+        *cost = estimate_tokens(&line_text(words, &lines[i]), p) + 1;
+    }
+    token_ranges(
+        &costs,
+        lines,
+        chunk.line_from,
+        chunk.line_to,
+        budget,
+        overlap,
+    )
+    .into_iter()
+    .map(|(from, to)| {
+        let mut c = Chunk::new(chunk.index, lines, from, to);
+        c.want = want_of(c.duration());
+        c
+    })
+    .collect()
 }
 
 /// Разделить часть пополам (Groq 413 / слишком большой запрос). Половины перекрываются

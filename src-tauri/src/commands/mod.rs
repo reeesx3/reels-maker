@@ -15,11 +15,12 @@ use crate::hw::{HwInfo, HwService};
 use crate::jobs::JobManager;
 use crate::jobs::model::{JobOptions, JobState, Stage};
 use crate::models::{ModelError, ModelInfo, ModelManager, ModelSpec};
+use crate::pipeline::highlights::run::LlmSettings;
 #[cfg(debug_assertions)]
 use crate::pipeline::transcribe::backend::{GpuRecord, GpuStateStore};
 #[cfg(debug_assertions)]
 use crate::pipeline::transcribe::{TRANSCRIPT_FILE, Transcript};
-use crate::settings::{ApiKeyStatus, ApiKeys, LlmProvider};
+use crate::settings::{ApiKeyCheck, ApiKeyStatus, ApiKeys, LlmProvider};
 use crate::sidecar::Sidecars;
 
 type CmdResult<T> = Result<T, String>;
@@ -355,10 +356,12 @@ pub async fn get_api_keys(keys: State<'_, ApiKeys>) -> CmdResult<Vec<ApiKeyStatu
         .map_err(|e| e.to_string())
 }
 
-/// Сохранить ключ в Credential Manager; `key: null` — удалить.
+/// Сохранить ключ в Credential Manager; `key: null` — удалить. Запомненный в этом
+/// сеансе сбой источника (неверный ключ, регион) снимается: новый ключ пробуем заново.
 #[tauri::command]
 pub async fn set_api_key(
     keys: State<'_, ApiKeys>,
+    llm: State<'_, LlmSettings>,
     provider: LlmProvider,
     key: Option<String>,
 ) -> CmdResult<()> {
@@ -366,7 +369,19 @@ pub async fn set_api_key(
     tokio::task::spawn_blocking(move || keys.set(provider, key.as_deref()))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    llm.session.unblock(provider);
+    Ok(())
+}
+
+/// Проверить ключ лёгким запросом (Gemini — `models/<model>`, Groq — `/models`):
+/// различает неверный ключ, регион, квоту и отсутствие сети.
+#[tauri::command]
+pub async fn test_api_key(
+    llm: State<'_, LlmSettings>,
+    provider: LlmProvider,
+) -> CmdResult<ApiKeyCheck> {
+    Ok(crate::pipeline::highlights::run::check_key(llm.inner(), provider).await)
 }
 
 // Этап 10: настройки.

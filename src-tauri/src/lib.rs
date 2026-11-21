@@ -22,6 +22,9 @@ use jobs::events::TauriEvents;
 use jobs::stages::{Pipeline, StubConfig};
 use jobs::store::JobStore;
 use models::ModelManager;
+use pipeline::highlights::HighlightDeps;
+use pipeline::highlights::params::HighlightParams;
+use pipeline::highlights::run::{LlmSettings, Session};
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
 use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
 use settings::ApiKeys;
@@ -53,6 +56,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
     let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
     let api_keys = ApiKeys::system();
+    let llm = LlmSettings::new(
+        api_keys.clone(),
+        net::user_agent(&app_version),
+        Arc::new(Session::default()),
+    );
 
     let jobs = JobManager::new(
         JobStore::new(jobs_root),
@@ -69,6 +77,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 force_gpu,
                 break_gpu,
             },
+            HighlightDeps {
+                llm: llm.clone(),
+                params: HighlightParams::default(),
+            },
         ),
     );
     // Задачи, которые шли при падении приложения, → interrupted.
@@ -83,6 +95,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(gpu_state);
     app.manage(jobs);
     app.manage(api_keys);
+    app.manage(llm);
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -112,6 +125,7 @@ macro_rules! handlers {
             commands::import_model,
             commands::get_api_keys,
             commands::set_api_key,
+            commands::test_api_key,
             $($extra),*
         ]
     };

@@ -12,12 +12,11 @@
 //! `Serialize`, поэтому случайно записать ключ в лог, JSON или текст ошибки нельзя.
 //! Дополнительно [`redact`] вычищает ключи из текстов, пришедших извне (тела ответов API).
 
-// TODO(этап 4): убрать, когда этап highlights начнёт пользоваться модулем.
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+#[cfg(any(test, not(windows)))]
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -145,6 +144,17 @@ pub struct ApiKeyStatus {
     pub from_env: bool,
 }
 
+/// Результат «Проверить» (`ApiKeyCheck` в ipc.ts).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKeyCheck {
+    pub ok: bool,
+    /// `ok`, `invalid_key`, `region`, `quota`, `network`, `other`.
+    pub code: &'static str,
+    /// По-русски.
+    pub message: String,
+}
+
 /// Ошибка хранилища — по-русски, без значения ключа.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyStoreError(pub String);
@@ -165,12 +175,14 @@ pub trait KeyStore: Send + Sync {
     fn delete(&self, provider: LlmProvider) -> Result<(), KeyStoreError>;
 }
 
-/// Ключи в памяти (тесты, `highlights_eval`).
+/// Ключи в памяти (тесты; на других ОС — вместо системного хранилища).
+#[cfg(any(test, not(windows)))]
 #[derive(Default)]
 pub struct MemKeyStore {
     keys: Mutex<HashMap<LlmProvider, SecretKey>>,
 }
 
+#[cfg(any(test, not(windows)))]
 impl MemKeyStore {
     pub fn with(keys: &[(LlmProvider, &str)]) -> Self {
         let s = Self::default();
@@ -181,6 +193,7 @@ impl MemKeyStore {
     }
 }
 
+#[cfg(any(test, not(windows)))]
 impl KeyStore for MemKeyStore {
     fn get(&self, provider: LlmProvider) -> Result<Option<SecretKey>, KeyStoreError> {
         Ok(self
