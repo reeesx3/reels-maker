@@ -740,7 +740,7 @@ impl Run<'_> {
             p,
         ) + estimate_tokens(&user_header(chunk, chunks_total, inp.duration), p)
             + estimate_tokens(&response_schema().to_string(), p)
-            + 50;
+            + 120;
         let budget = p.groq_input_tokens.saturating_sub(overhead).max(500);
         let want_of = |d: f64| want_for(inp.count, d, inp.duration, p);
         let mut queue: Vec<Chunk> = if chunk_tokens(chunk, inp.words, inp.lines, p) <= budget {

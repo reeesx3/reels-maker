@@ -6,7 +6,7 @@ use super::params::ClipSpan;
 use crate::pipeline::transcribe::words::Word;
 
 /// Меняется при любой правке `prompt.txt` или формата сообщения.
-pub const PROMPT_VERSION: &str = "4.1";
+pub const PROMPT_VERSION: &str = "4.2";
 
 const TEMPLATE: &str = include_str!("prompt.txt");
 
@@ -72,6 +72,17 @@ fn sanitize(text: &str) -> String {
 
 /// Заголовок сообщения пользователя (без транскрипта).
 pub fn user_header(chunk: &Chunk, chunks_total: usize, total_dur: f64) -> String {
+    user_header_with_rate(chunk, chunks_total, total_dur, None)
+}
+
+/// Заголовок с подсказкой длины в словах: модели плохо считают длительность по
+/// времени строк и предлагают клипы из одного предложения. `rate` — (слов/с, мин, макс с).
+pub fn user_header_with_rate(
+    chunk: &Chunk,
+    chunks_total: usize,
+    total_dur: f64,
+    rate: Option<(f64, ClipSpan)>,
+) -> String {
     let mut s = String::new();
     if chunks_total > 1 {
         s.push_str(&format!(
@@ -87,7 +98,33 @@ pub fn user_header(chunk: &Chunk, chunks_total: usize, total_dur: f64) -> String
         "Return up to {} clips. Use only word indices from {} to {}.\n",
         chunk.want, chunk.first_word, chunk.last_word
     ));
+    if let Some((wps, span)) = rate.filter(|(w, _)| w.is_finite() && *w > 0.3) {
+        let lo = (wps * span.min_sec).round() as usize;
+        let hi = (wps * span.max_sec).round() as usize;
+        s.push_str(&format!(
+            "The speaker says about {wps:.1} words per second, so a clip of {}-{} seconds is about {lo}-{hi} words (end_word - start_word). A single sentence is almost never long enough.\n",
+            fmt_sec(span.min_sec),
+            fmt_sec(span.max_sec)
+        ));
+    }
     s
+}
+
+/// Скорость речи в части: слов в секунду по времени речи (без пауз длиннее 2 с).
+pub fn speech_rate(words: &[Word], chunk: &Chunk) -> f64 {
+    let ws = &words[chunk.first_word..=chunk.last_word];
+    let mut time = 0.0;
+    for (i, w) in ws.iter().enumerate() {
+        time += w.end - w.start;
+        if let Some(n) = ws.get(i + 1) {
+            time += (n.start - w.end).clamp(0.0, 2.0);
+        }
+    }
+    if time > 0.0 {
+        ws.len() as f64 / time
+    } else {
+        0.0
+    }
 }
 
 /// Общее для всех частей одного видео.
@@ -103,7 +140,13 @@ pub struct PromptCtx<'a> {
 
 /// Промпт для части. `fix` — текст ошибки валидации прошлого ответа (повтор «исправь»).
 pub fn build_prompt(ctx: &PromptCtx<'_>, chunk: &Chunk, fix: Option<&str>) -> Prompt {
-    let mut user = user_header(chunk, ctx.chunks_total, ctx.total_dur);
+    let rate = speech_rate(ctx.words, chunk);
+    let mut user = user_header_with_rate(
+        chunk,
+        ctx.chunks_total,
+        ctx.total_dur,
+        Some((rate, ctx.span)),
+    );
     user.push('\n');
     user.push_str(OPEN);
     user.push('\n');

@@ -190,6 +190,9 @@ pub fn parse_response(
     let mut rejected = Vec::new();
     for (i, (s, e, title, hook, score, reason)) in raw.into_iter().enumerate() {
         let tag = format!("clips[{i}] {s}..{e}");
+        // «Индекс следующей строки» для последней строки части — это последнее слово + 1
+        // (модели так и отвечают): считаем концом части.
+        let e = if e == hi + 1 { hi } else { e };
         if s < lo || s > hi || e < lo || e > hi {
             rejected.push(format!("{tag}: indices outside {lo}..{hi}"));
             continue;
@@ -338,6 +341,9 @@ mod tests {
         // Строки по 10 слов: 150 — начало строки → конец 149.
         let r = parse(&format!(r#"{{"clips":[{}]}}"#, clip(100, 150))).unwrap();
         assert_eq!(r.clips[0].end_word, 149);
+        // Последнее слово + 1 (у последней строки нет «следующей») → конец части.
+        let r = parse(&format!(r#"{{"clips":[{}]}}"#, clip(550, 600))).unwrap();
+        assert_eq!(r.clips[0].end_word, 599);
     }
 
     #[test]

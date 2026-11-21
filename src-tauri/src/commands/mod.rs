@@ -322,6 +322,59 @@ pub async fn export_transcript_srt(
     Ok(path.display().to_string())
 }
 
+/// Только debug: `clips.json` задачи (dev-панель).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn get_clips(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+) -> CmdResult<crate::pipeline::highlights::select::ClipsFile> {
+    use crate::pipeline::highlights::select::CLIPS_FILE;
+    let dir = jobs.job_dir(&job_id)?;
+    let text = std::fs::read_to_string(dir.join(CLIPS_FILE))
+        .map_err(|e| format!("нет {CLIPS_FILE}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("{CLIPS_FILE}: {e}"))
+}
+
+/// Только debug: быстрое превью клипа (360p, без кропа и субтитров) в
+/// `preview/<clipId>.mp4`; возвращает путь.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn export_clip_preview(
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    job_id: String,
+    clip_id: String,
+) -> CmdResult<String> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    crate::pipeline::highlights::preview::export_preview(
+        &sidecars,
+        &dir,
+        std::path::Path::new(&job.source_path),
+        &clip_id,
+    )
+    .await
+    .map(|p| p.display().to_string())
+}
+
+/// Только debug: открыть файл из папки задачи в программе по умолчанию.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn open_path(jobs: State<'_, JobManager>, job_id: String, path: String) -> CmdResult<()> {
+    let dir = jobs
+        .job_dir(&job_id)?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let p = std::path::Path::new(&path)
+        .canonicalize()
+        .map_err(|e| format!("{path}: {e}"))?;
+    if !p.starts_with(&dir) || !p.is_file() {
+        return Err("открывать можно только файлы из папки задачи".into());
+    }
+    crate::sidecar::open_in_shell(&p)
+}
+
 // Этапы 8–9: редактирование клипов и трека кадрирования.
 
 #[tauri::command]

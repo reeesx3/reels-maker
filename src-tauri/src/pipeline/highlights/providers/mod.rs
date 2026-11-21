@@ -21,8 +21,10 @@ use crate::sidecar::CancellationToken;
 /// Модели по умолчанию (только debug: `REELS_GEMINI_MODEL`, `REELS_GROQ_MODEL`).
 pub const GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
 pub const GROQ_MODEL: &str = "openai/gpt-oss-120b";
-/// Уровень размышлений Gemini 3 (сравнение minimal / low — в плане, итоги этапа 4).
-pub const GEMINI_THINKING: &str = "minimal";
+/// Уровень размышлений Gemini 3. Сравнение на реальном транскрипте (21.11.2026, по 3
+/// прогона): low — +~120 токенов размышлений, то же время (~2,6 с), реже клипы мимо
+/// длительности и границ, чем minimal.
+pub const GEMINI_THINKING: &str = "low";
 /// Groq gpt-oss: уровень рассуждений.
 pub const GROQ_REASONING: &str = "low";
 

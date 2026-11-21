@@ -16,6 +16,8 @@ pub mod boundaries;
 pub mod chunk;
 pub mod heuristic;
 pub mod params;
+#[cfg(any(debug_assertions, test))]
+pub mod preview;
 pub mod prompt;
 pub mod providers;
 pub mod run;

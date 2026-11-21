@@ -196,6 +196,9 @@ pub fn run() {
         commands::reset_whisper_gpu,
         commands::get_transcript,
         commands::export_transcript_srt,
+        commands::get_clips,
+        commands::export_clip_preview,
+        commands::open_path,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);
