@@ -328,7 +328,7 @@ export interface ModelInfo {
   sizeBytes: number;
   /** Файл на месте и нужного размера. */
   installed: boolean;
-  /** Рекомендована для этого компьютера (`HwInfo.recommendedModel`). */
+  /** Её возьмёт распознавание: рекомендованная по железу или `REELS_WHISPER_MODEL`. */
   recommended: boolean;
 }
 

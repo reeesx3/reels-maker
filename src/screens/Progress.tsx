@@ -1,8 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
 
+import { TranscriptDev } from "../dev/WhisperDev";
 import { useJob } from "../hooks/useJob";
-import { errorText, formatDateTime } from "../lib/format";
-import { cancelJob, jobDir, runPipeline, STAGES, type Stage, type StageStatus } from "../lib/ipc";
+import { errorText, formatBytes, formatDateTime } from "../lib/format";
+import {
+  cancelJob,
+  importModel,
+  jobDir,
+  listModels,
+  pickModelFile,
+  runPipeline,
+  STAGES,
+  type JobState,
+  type ModelInfo,
+  type Stage,
+  type StageStatus,
+} from "../lib/ipc";
 import {
   fileName,
   formatEta,
@@ -64,6 +77,9 @@ export function Progress() {
   }
 
   const running = job.status === "running";
+  const modelError =
+    job.status === "error" &&
+    (job.error?.code === "model_download" || job.error?.code === "model_corrupt");
   const restartable = restartableStages(job);
   const current =
     progress && progress.stage === job.stage && job.stages[job.stage] === "running"
@@ -124,6 +140,14 @@ export function Progress() {
           {STAGE_LABELS[job.error.stage]}: {job.error.message}
         </p>
       )}
+      {modelError && (
+        <ModelErrorActions
+          job={job}
+          busy={busy}
+          act={(action) => void act(action)}
+          busyLabel={busy ? "Проверка файла модели…" : null}
+        />
+      )}
       {actionError && (
         <p
           role="alert"
@@ -145,7 +169,7 @@ export function Progress() {
           </button>
         ) : (
           <>
-            {job.status !== "done" && (
+            {job.status !== "done" && !modelError && (
               <button
                 type="button"
                 disabled={busy}
@@ -185,7 +209,76 @@ export function Progress() {
       {import.meta.env.DEV && dir && (
         <p className="font-mono text-xs break-all text-amber-300/80 select-text">dev: {dir}</p>
       )}
+      {import.meta.env.DEV && job.stages.transcribe === "done" && (
+        <TranscriptDev key={job.updatedAt} jobId={job.jobId} />
+      )}
     </Shell>
+  );
+}
+
+/**
+ * Модель не скачалась или скачалась битой: «Повторить» и «Указать файл модели…»
+ * (проверка размера и SHA256, копирование в папку моделей, распознавание заново).
+ */
+function ModelErrorActions({
+  job,
+  busy,
+  act,
+  busyLabel,
+}: {
+  job: JobState;
+  busy: boolean;
+  act: (action: () => Promise<void>) => void;
+  busyLabel: string | null;
+}) {
+  const [model, setModel] = useState<ModelInfo | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    listModels()
+      .then((list) => !cancelled && setModel(list.find((m) => m.recommended) ?? null))
+      .catch(() => !cancelled && setModel(null));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const importAndRetry = async () => {
+    if (!model) return;
+    const path = await pickModelFile();
+    if (!path) return;
+    await importModel(model.id, path);
+    await runPipeline(job.jobId, "transcribe");
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap gap-3">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => act(() => runPipeline(job.jobId, "transcribe"))}
+          className="btn-primary disabled:opacity-50"
+        >
+          Повторить
+        </button>
+        <button
+          type="button"
+          disabled={busy || !model}
+          onClick={() => act(importAndRetry)}
+          className="btn-secondary disabled:opacity-50"
+        >
+          {busyLabel ?? "Указать файл модели…"}
+        </button>
+      </div>
+      {model && (
+        <p className="text-xs text-zinc-400">
+          Нужен файл <span className="font-mono text-zinc-300">{model.file}</span> (
+          {formatBytes(model.sizeBytes)}) из репозитория ggerganov/whisper.cpp на Hugging Face. Его
+          можно скачать на другом компьютере и указать здесь — файл будет проверен.
+        </p>
+      )}
+    </div>
   );
 }
 

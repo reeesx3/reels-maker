@@ -5,3 +5,6 @@ package-lock.json
 src-tauri/binaries/ffmpeg/
 src-tauri/binaries/whisper/
 src-tauri/binaries/.download/
+
+# Настоящий вывод whisper-cli — храним как есть
+src-tauri/src/pipeline/transcribe/fixtures/

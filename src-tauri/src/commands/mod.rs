@@ -118,13 +118,22 @@ fn model_spec(model_id: &str) -> CmdResult<&'static ModelSpec> {
         .ok_or_else(|| ModelError::UnknownModel(model_id.into()).to_string())
 }
 
-/// Модели из таблицы: установлена ли, размер, рекомендована ли для этого компьютера.
+/// Модель, которую возьмёт этап `transcribe`: рекомендованная по железу или
+/// `REELS_WHISPER_MODEL`.
+async fn chosen_model(hw: &HwService) -> String {
+    crate::models::choose_model(&hw.get(false).await.recommended_model)
+        .id
+        .to_owned()
+}
+
+/// Модели из таблицы: установлена ли, размер; `recommended` — та, которую возьмёт
+/// распознавание (по железу или `REELS_WHISPER_MODEL`).
 #[tauri::command]
 pub async fn list_models(
     models: State<'_, Arc<ModelManager>>,
     hw: State<'_, Arc<HwService>>,
 ) -> CmdResult<Vec<ModelInfo>> {
-    let recommended = hw.get(false).await.recommended_model;
+    let recommended = chosen_model(&hw).await;
     Ok(models.list(&recommended))
 }
 
@@ -142,7 +151,7 @@ pub async fn import_model(
         .import(spec, std::path::Path::new(&path))
         .await
         .map_err(|e| e.to_string())?;
-    let recommended = hw.get(false).await.recommended_model;
+    let recommended = chosen_model(&hw).await;
     Ok(models.info(spec, &recommended))
 }
 
@@ -195,7 +204,7 @@ pub async fn download_model(
         .ensure(spec, &opts, &on_event)
         .await
         .map_err(|e| e.to_string())?;
-    let recommended = hw.get(false).await.recommended_model;
+    let recommended = chosen_model(&hw).await;
     Ok(models.info(spec, &recommended))
 }
 
