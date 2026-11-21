@@ -2,6 +2,7 @@ mod about;
 mod commands;
 mod hw;
 mod jobs;
+mod models;
 mod pipeline;
 mod settings;
 mod sidecar;
@@ -19,6 +20,9 @@ use jobs::JobManager;
 use jobs::events::TauriEvents;
 use jobs::stages::{Pipeline, StubConfig};
 use jobs::store::JobStore;
+use models::ModelManager;
+use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
+use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
 use sidecar::Sidecars;
 
 /// Сколько ждать остановки задачи при закрытии окна.
@@ -28,16 +32,41 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Job Object создаём до первого дочернего процесса (см. sidecar::kill_on_exit).
     sidecar::kill_on_exit::init();
     let sidecars = Sidecars::from_resource_dir(&app.path().resource_dir()?);
-    let hw_cache = app.path().app_data_dir().ok().map(|d| d.join("hw.json"));
+    let app_data = app.path().app_data_dir().ok();
+    let hw_cache = app_data.as_ref().map(|d| d.join("hw.json"));
     let app_version = app.package_info().version.to_string();
 
-    let jobs_root = app.path().app_local_data_dir()?.join("jobs");
+    let local_data = app.path().app_local_data_dir()?;
+    let jobs_root = local_data.join("jobs");
+    let hw = Arc::new(HwService::new(
+        sidecars.clone(),
+        hw_cache,
+        app_version.clone(),
+    ));
+    let models = Arc::new(ModelManager::new(
+        local_data.join("models"),
+        models::base_urls_from_env(),
+        &app_version,
+    ));
+    let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
+    let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
 
     let jobs = JobManager::new(
         JobStore::new(jobs_root),
         sidecars.clone(),
         Arc::new(TauriEvents(app.handle().clone())),
-        Pipeline::standard(&StubConfig::from_env()),
+        Pipeline::standard(
+            &StubConfig::from_env(),
+            TranscribeDeps {
+                hw: hw.clone(),
+                models: models.clone(),
+                gpu_state: gpu_state.clone(),
+                watchdog: WATCHDOG,
+                use_vad: true,
+                force_gpu,
+                break_gpu,
+            },
+        ),
     );
     // Задачи, которые шли при падении приложения, → interrupted.
     let recovered = jobs.recover_on_startup();
@@ -45,14 +74,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[jobs] прервано при прошлом запуске: {recovered}");
     }
 
-    app.manage(sidecars.clone());
-    app.manage(HwService::new(sidecars, hw_cache, app_version));
+    app.manage(sidecars);
+    app.manage(hw.clone());
+    app.manage(models);
+    app.manage(gpu_state);
     app.manage(jobs);
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
-    let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
-        handle.state::<HwService>().get(false).await;
+        hw.get(false).await;
     });
     Ok(())
 }
@@ -74,6 +104,8 @@ macro_rules! handlers {
             commands::export_clips,
             commands::get_settings,
             commands::set_settings,
+            commands::list_models,
+            commands::import_model,
             $($extra),*
         ]
     };
@@ -115,7 +147,16 @@ pub fn run() {
         .on_window_event(on_window_event);
 
     #[cfg(debug_assertions)]
-    let builder = builder.invoke_handler(handlers![commands::probe_file, commands::job_dir]);
+    let builder = builder.invoke_handler(handlers![
+        commands::probe_file,
+        commands::job_dir,
+        commands::download_model,
+        commands::delete_model,
+        commands::whisper_gpu_info,
+        commands::reset_whisper_gpu,
+        commands::get_transcript,
+        commands::export_transcript_srt,
+    ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);
 

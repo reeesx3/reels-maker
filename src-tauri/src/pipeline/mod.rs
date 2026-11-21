@@ -1,5 +1,5 @@
-//! Стадии пайплайна обработки видео. Пока реализован только probe; остальные этапы —
-//! заглушки в `jobs::stages`.
+//! Стадии пайплайна обработки видео. Реализованы probe, audio и transcribe; остальные
+//! этапы — заглушки в `jobs::stages`.
 
 /// Чтение метаданных исходника (ffprobe) → `source.json`.
 pub mod probe;
@@ -7,11 +7,11 @@ pub mod probe;
 /// Прогресс ffmpeg (`-progress pipe:1`) и ETA.
 pub mod progress;
 
-/// Извлечение аудиодорожки.
-pub mod audio {}
+/// Извлечение аудиодорожки → audio.wav.
+pub mod audio;
 
 /// Распознавание речи → transcript.json.
-pub mod transcribe {}
+pub mod transcribe;
 
 /// Поиск ярких моментов → clips.json.
 pub mod highlights {}

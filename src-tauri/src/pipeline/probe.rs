@@ -42,6 +42,10 @@ pub struct SourceInfo {
     pub size_bytes: u64,
     pub has_audio: bool,
     pub audio: Option<AudioInfo>,
+    /// Начало контейнера, с (`format.start_time`). Это ноль шкалы видео: от него ffmpeg
+    /// считает `-ss`, и от него же идут таймкоды транскрипции.
+    #[serde(default)]
+    pub start_time: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +54,12 @@ pub struct AudioInfo {
     pub codec: String,
     pub sample_rate: u32,
     pub channels: u32,
+    /// Номер дорожки среди аудиодорожек файла (`-map 0:a:<N>`). Берём первую.
+    #[serde(default)]
+    pub stream_index: u32,
+    /// Начало аудиодорожки, с. Позже начала контейнера — в начале wav нужна тишина.
+    #[serde(default)]
+    pub start_time: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -93,6 +103,7 @@ struct RawProbe {
 #[derive(Debug, Deserialize)]
 struct RawFormat {
     duration: Option<String>,
+    start_time: Option<String>,
     size: Option<String>,
     bit_rate: Option<String>,
 }
@@ -107,6 +118,7 @@ struct RawStream {
     avg_frame_rate: Option<String>,
     r_frame_rate: Option<String>,
     duration: Option<String>,
+    start_time: Option<String>,
     sample_rate: Option<String>,
     channels: Option<u32>,
     #[serde(default)]
@@ -144,6 +156,12 @@ pub fn parse_rate(s: &str) -> Option<f64> {
     };
     let v = num / den;
     (v.is_finite() && v > 0.0).then_some(v)
+}
+
+/// `"0.023220"` → 0.02322; пусто или мусор → `None`.
+fn parse_secs(s: Option<&str>) -> Option<f64> {
+    s.and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
 }
 
 /// Привести угол к 0/90/180/270.
@@ -223,6 +241,8 @@ pub fn parse_ffprobe_json(json: &str, file_size: u64) -> Result<SourceInfo, Prob
             .and_then(|r| r.parse().ok())
             .unwrap_or(0),
         channels: a.channels.unwrap_or(0),
+        stream_index: 0,
+        start_time: parse_secs(a.start_time.as_deref()),
     });
 
     Ok(SourceInfo {
@@ -244,6 +264,7 @@ pub fn parse_ffprobe_json(json: &str, file_size: u64) -> Result<SourceInfo, Prob
             .unwrap_or(file_size),
         has_audio: audio.is_some(),
         audio,
+        start_time: parse_secs(format.and_then(|f| f.start_time.as_deref())),
     })
 }
 
@@ -296,6 +317,7 @@ pub async fn probe_with_cancel(
     let opts = SpawnOptions {
         timeout: Some(PROBE_TIMEOUT),
         cancel,
+        ..Default::default()
     };
     let out = sidecars
         .spawn(Sidecar::Ffprobe, probe_args(path), opts)?
@@ -382,11 +404,25 @@ pub fn check_usable(info: &SourceInfo, options: &JobOptions) -> Result<(), Stage
 fn describe(info: &SourceInfo) -> String {
     let audio = info.audio.as_ref().map_or_else(
         || "нет".to_owned(),
-        |a| format!("{} {} Гц, каналов: {}", a.codec, a.sample_rate, a.channels),
+        |a| {
+            format!(
+                "{} {} Гц, каналов: {}, начало {:.3} с",
+                a.codec,
+                a.sample_rate,
+                a.channels,
+                a.start_time.unwrap_or(0.0)
+            )
+        },
     );
     format!(
-        "{:.2} с, {}×{} (поворот {}°), {:.3} fps, {}, звук: {audio}",
-        info.duration_sec, info.width, info.height, info.rotation, info.fps, info.video_codec
+        "{:.2} с, {}×{} (поворот {}°), {:.3} fps, {}, начало {:.3} с, звук: {audio}",
+        info.duration_sec,
+        info.width,
+        info.height,
+        info.rotation,
+        info.fps,
+        info.video_codec,
+        info.start_time.unwrap_or(0.0)
     )
 }
 
@@ -437,9 +473,12 @@ mod tests {
             Some(AudioInfo {
                 codec: "aac".into(),
                 sample_rate: 48_000,
-                channels: 2
+                channels: 2,
+                stream_index: 0,
+                start_time: Some(0.0),
             })
         );
+        assert_eq!(s.start_time, Some(0.0));
     }
 
     #[test]

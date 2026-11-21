@@ -38,7 +38,7 @@ impl Env {
             JobStore::new(self.tmp.path().join("Задачи с пробелом").join("jobs")),
             sidecars(),
             self.events.clone(),
-            Pipeline::standard(&stub),
+            Pipeline::probe_and_stubs(&stub),
         )
     }
 }

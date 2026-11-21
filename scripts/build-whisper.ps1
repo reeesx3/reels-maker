@@ -18,11 +18,24 @@
       тоже линкует CRT статически. Проверяется через dumpbin /dependents.
   vulkan-1.dll не поставляем — её даёт видеодрайвер.
 
+  Рядом с whisper-cli кладётся модель Silero VAD (ggml, ~0,9 МБ, MIT): она скачивается
+  по закреплённой ревизии из versions.json (whisperVad) и проверяется по SHA256.
+
+  В whisper-cli.exe встраивается манифест с activeCodePage=UTF-8. Без него whisper-cli
+  получает аргументы в кодовой странице системы (cp1251), а загрузчик модели
+  переводит путь как UTF-8 и падает (0xC0000409) на любом пути с кириллицей — например,
+  если имя пользователя Windows русское. С манифестом (Windows 10 1903+) аргументы,
+  fopen и загрузчик модели одинаково работают в UTF-8.
+
 .PARAMETER Clean
   Удалить папку сборки и собрать с нуля.
+
+.PARAMETER NoBuild
+  Без сборки: только шаги после неё для уже лежащих бинарников — манифест UTF-8 и
+  модель Silero VAD.
 #>
 [CmdletBinding()]
-param([switch]$Clean)
+param([switch]$Clean, [switch]$NoBuild)
 
 $ErrorActionPreference = 'Stop'
 
@@ -37,6 +50,78 @@ $srcDir = Join-Path $binaries ".download\whisper.cpp-$($wh.version)"
 # упирается в MAX_PATH (error FTK1011).
 $buildDir = Join-Path $env:LOCALAPPDATA "rmb\wh-$($wh.version)"
 $dest = Join-Path $binaries 'whisper'
+
+# ---------------------------------------------------------------------------
+# Модель Silero VAD
+# ---------------------------------------------------------------------------
+
+function Install-VadModel {
+  $vad = $versions.whisperVad
+  $cacheDir = Join-Path $binaries '.download'
+  New-Item -ItemType Directory -Force $cacheDir | Out-Null
+  $cached = Join-Path $cacheDir $vad.file
+  $ok = $false
+  if (Test-Path -LiteralPath $cached) {
+    $ok = (Get-FileHash -Algorithm SHA256 -LiteralPath $cached).Hash.ToLower() -eq $vad.sha256
+  }
+  if (-not $ok) {
+    Write-Host "Скачивание $($vad.file) ($($vad.size) байт)..."
+    $part = "$cached.part"
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -UseBasicParsing -Uri $vad.url -OutFile $part
+    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $part).Hash.ToLower()
+    if ($hash -ne $vad.sha256) {
+      Remove-Item -LiteralPath $part -Force
+      throw "SHA256 модели VAD не совпал: $hash, ожидался $($vad.sha256)"
+    }
+    Move-Item -LiteralPath $part -Destination $cached -Force
+  }
+  New-Item -ItemType Directory -Force $dest | Out-Null
+  Copy-Item -LiteralPath $cached -Destination (Join-Path $dest $vad.file) -Force
+  Write-Host "Silero VAD: $($vad.file) (SHA256 проверен)"
+}
+
+# ---------------------------------------------------------------------------
+# Манифест UTF-8 для whisper-cli.exe
+# ---------------------------------------------------------------------------
+
+function Set-Utf8Manifest {
+  $exe = Join-Path $dest 'whisper-cli.exe'
+  $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+  if (-not $mt) { throw 'Не найден mt.exe (Windows SDK из VS Build Tools)' }
+  $manifest = Join-Path $env:TEMP 'reels-whisper-utf8.manifest'
+  $xml = @'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+'@
+  [IO.File]::WriteAllText($manifest, $xml, (New-Object Text.UTF8Encoding $false))
+  # -updateresource дополняет манифест линкера (asInvoker), а не заменяет его.
+  & $mt -nologo -manifest $manifest "-updateresource:$exe;#1"
+  if ($LASTEXITCODE -ne 0) { throw "mt.exe завершился с кодом $LASTEXITCODE" }
+  $check = Join-Path $env:TEMP 'reels-whisper-check.manifest'
+  & $mt -nologo "-inputresource:$exe;#1" "-out:$check"
+  if (-not (Select-String -LiteralPath $check -Pattern 'activeCodePage' -Quiet)) {
+    throw 'Манифест UTF-8 не встроился в whisper-cli.exe'
+  }
+  Remove-Item -LiteralPath $manifest, $check -Force
+  Write-Host 'whisper-cli.exe: манифест activeCodePage=UTF-8 встроен'
+}
+
+if ($NoBuild) {
+  if (-not (Test-Path -LiteralPath (Join-Path $dest 'whisper-cli.exe'))) {
+    throw "Нет $dest\whisper-cli.exe — сначала соберите без -NoBuild"
+  }
+  Set-Utf8Manifest
+  Install-VadModel
+  exit 0
+}
 
 # ---------------------------------------------------------------------------
 # Проверка инструментов
@@ -105,6 +190,21 @@ if ($head -ne $wh.commit) {
 }
 Write-Host "whisper.cpp $($wh.version) ($head)"
 
+# Свои патчи к закреплённому тегу: scripts/patches/whisper.cpp-<тег>-*.patch.
+# Повторный запуск безопасен: уже применённый патч пропускается.
+$patches = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'patches') -Filter "whisper.cpp-$($wh.version)-*.patch" -ErrorAction SilentlyContinue | Sort-Object Name)
+foreach ($patch in $patches) {
+  $ErrorActionPreference = 'Continue'
+  & $git -C $srcDir apply --ignore-whitespace --reverse --check $patch.FullName *> $null
+  $applied = $LASTEXITCODE -eq 0
+  if (-not $applied) { & $git -C $srcDir apply --ignore-whitespace $patch.FullName }
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  if ($applied) { Write-Host "Патч уже применён: $($patch.Name)"; continue }
+  if ($code -ne 0) { throw "Не удалось применить $($patch.Name) (код $code)" }
+  Write-Host "Патч применён: $($patch.Name)"
+}
+
 # ---------------------------------------------------------------------------
 # Сборка
 # ---------------------------------------------------------------------------
@@ -153,6 +253,8 @@ foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination $dest }
 Copy-Item -LiteralPath (Join-Path $srcDir 'LICENSE') -Destination (Join-Path $dest 'LICENSE.txt')
 # Штамп версии: whisper-cli не умеет печатать свою версию, приложение читает этот файл.
 Set-Content -LiteralPath (Join-Path $dest 'version.txt') -Value "$($wh.version) $head" -Encoding ASCII
+Set-Utf8Manifest
+Install-VadModel
 
 # ---------------------------------------------------------------------------
 # Проверки

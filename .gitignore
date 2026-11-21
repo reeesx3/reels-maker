@@ -30,3 +30,6 @@ src-tauri/binaries/**
 !src-tauri/binaries/versions.json
 !src-tauri/binaries/VERSIONS.md
 src-tauri/binaries/.download/
+
+# Реальные видео для ручной проверки (этап 3)
+test-videos/

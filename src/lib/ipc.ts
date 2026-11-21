@@ -17,18 +17,28 @@ export type { UnlistenFn };
 
 /** transcript.json */
 export interface TranscriptWord {
-  /** Порядковый номер слова. */
+  /** Порядковый номер слова, подряд с 0. */
   i: number;
+  /** Слово с прилегающей пунктуацией, без ведущего пробела: `"Привет,"`. */
   w: string;
-  /** Секунды от начала исходника. */
+  /** Секунды на шкале видео (те же, что в `-ss` рендера); `start < end`. */
   start: number;
   end: number;
+  /** Средняя вероятность токенов слова, 0–1. */
+  p: number;
 }
 
+export type WhisperBackend = "vulkan" | "cpu";
+
 export interface Transcript {
+  /** Код языка: определённый whisper (`"auto"`) или заданный в опциях. */
   language: string;
   /** Длительность в секундах. */
   duration: number;
+  /** Модель whisper, например `"large-v3-turbo-q5_0"`. */
+  model: string;
+  backend: WhisperBackend;
+  /** По возрастанию времени, всё в `[0, duration]`. */
   words: TranscriptWord[];
 }
 
@@ -117,10 +127,14 @@ export interface SourceFingerprint {
   mtimeMs: number;
 }
 
+/** Код ошибки: по нему UI показывает нужные кнопки. */
+export type FailureCode = "model_download" | "model_corrupt" | "disk_full";
+
 export interface StageFailure {
   stage: Stage;
   /** По-русски, для пользователя. Подробности — в `job.log` папки задачи. */
   message: string;
+  code?: FailureCode;
 }
 
 /** `<localAppData>/jobs/<jobId>/state.json`. */
@@ -167,6 +181,23 @@ export interface GpuInfo {
   integrated: boolean;
   /** Версия драйвера, например `"32.0.15.6094"`. */
   driverVersion: string | null;
+  /** PCI vendor ID (`0x10DE` — NVIDIA) и device ID. */
+  pciVendorId: number;
+  pciDeviceId: number;
+  /** LUID адаптера (16 hex-цифр), совпадает с `deviceLUID` в Vulkan. */
+  luid: string | null;
+}
+
+export type VulkanDeviceType = "discrete" | "integrated" | "virtual" | "cpu" | "other";
+
+/** Устройство Vulkan; `index` — значение для `GGML_VK_VISIBLE_DEVICES`. */
+export interface VulkanDevice {
+  index: number;
+  name: string;
+  vendorId: number;
+  deviceId: number;
+  type: VulkanDeviceType;
+  luid: string | null;
 }
 
 export interface CpuInfo {
@@ -214,6 +245,8 @@ export interface HwInfo {
   gpus: GpuInfo[];
   /** Загружается ли `vulkan-1.dll`. */
   vulkanAvailable: boolean;
+  /** Устройства Vulkan в порядке `vkEnumeratePhysicalDevices` (кэшируются с энкодерами). */
+  vulkanDevices: VulkanDevice[];
   ffmpeg: FfmpegInfo;
   whisper: WhisperInfo;
   /** Результаты проверки в порядке nvenc → qsv → amf → libx264 (только подходящие кандидаты). */
@@ -236,6 +269,10 @@ export interface AudioInfo {
   codec: string;
   sampleRate: number;
   channels: number;
+  /** Номер среди аудиодорожек (`-map 0:a:<N>`). */
+  streamIndex: number;
+  /** Начало дорожки, с. */
+  startTime: number | null;
 }
 
 export interface SourceInfo {
@@ -256,6 +293,8 @@ export interface SourceInfo {
   sizeBytes: number;
   hasAudio: boolean;
   audio: AudioInfo | null;
+  /** Начало контейнера, с — ноль шкалы видео. */
+  startTime: number | null;
 }
 
 /** Окно «О программе». */
@@ -280,6 +319,49 @@ export interface AboutInfo {
   components: AboutComponent[];
   licenses: LicenseText[];
   licensesError: string | null;
+}
+
+/** Модель whisper (`list_models`). */
+export interface ModelInfo {
+  id: string;
+  file: string;
+  sizeBytes: number;
+  /** Файл на месте и нужного размера. */
+  installed: boolean;
+  /** Её возьмёт распознавание: рекомендованная по железу или `REELS_WHISPER_MODEL`. */
+  recommended: boolean;
+}
+
+/** DEV-ONLY: событие `model://progress` при загрузке из dev-панели. */
+export interface ModelProgress {
+  modelId: string;
+  phase: "waiting" | "download" | "verify";
+  done: number;
+  total: number;
+}
+
+export const MODEL_PROGRESS_EVENT = "model://progress";
+
+export type GpuMode = "cpu" | "noCoopmat";
+
+/** Запись `<appData>/whisper-gpu.json`: сбой GPU, запомненный для следующих задач. */
+export interface GpuRecord {
+  key: string;
+  mode: GpuMode;
+  reason: string;
+  atMs: number;
+}
+
+/** DEV-ONLY: что выберет whisper и что записано в `whisper-gpu.json`. */
+export interface WhisperGpuInfo {
+  model: string;
+  /** `"Vulkan: <устройство> (по LUID)"` или `"CPU: <причина>"`. */
+  choice: string;
+  deviceIndex: number | null;
+  statePath: string | null;
+  record: GpuRecord | null;
+  /** Запись относится к текущему железу и модели. */
+  recordApplies: boolean;
 }
 
 /** TODO(этап 10): описать поля настроек. */
@@ -341,6 +423,39 @@ export const saveTrack = (jobId: string, track: Track): Promise<void> =>
 export const exportClips = (jobId: string, clipIds: string[]): Promise<void> =>
   invoke<void>("export_clips", { jobId, clipIds });
 
+/** Модели whisper из таблицы приложения. */
+export const listModels = (): Promise<ModelInfo[]> => invoke<ModelInfo[]>("list_models");
+
+/**
+ * «Указать файл модели…»: проверяет размер и SHA256 и копирует файл в папку моделей
+ * (исходный не трогает). Чужой файл → ошибка «Это не файл модели <id>».
+ */
+export const importModel = (modelId: string, path: string): Promise<ModelInfo> =>
+  invoke<ModelInfo>("import_model", { modelId, path });
+
+/** DEV-ONLY: скачать модель; прогресс — `onModelProgress`. */
+export const downloadModel = (modelId: string): Promise<ModelInfo> =>
+  invoke<ModelInfo>("download_model", { modelId });
+
+/** DEV-ONLY: удалить модель (файл, отметку о хэше, `.part`). */
+export const deleteModel = (modelId: string): Promise<void> =>
+  invoke<void>("delete_model", { modelId });
+
+/** DEV-ONLY: выбор устройства whisper и `whisper-gpu.json`. */
+export const whisperGpuInfo = (): Promise<WhisperGpuInfo> =>
+  invoke<WhisperGpuInfo>("whisper_gpu_info");
+
+/** DEV-ONLY: «Перепроверить GPU» — удалить `whisper-gpu.json`. */
+export const resetWhisperGpu = (): Promise<void> => invoke<void>("reset_whisper_gpu");
+
+/** DEV-ONLY: `transcript.json` задачи. */
+export const getTranscript = (jobId: string): Promise<Transcript> =>
+  invoke<Transcript>("get_transcript", { jobId });
+
+/** DEV-ONLY: SRT «одно слово — одна реплика» рядом с `transcript.json`; возвращает путь. */
+export const exportTranscriptSrt = (jobId: string): Promise<string> =>
+  invoke<string>("export_transcript_srt", { jobId });
+
 export const getSettings = (): Promise<Settings> => invoke<Settings>("get_settings");
 
 export const setSettings = (settings: Settings): Promise<void> =>
@@ -355,6 +470,10 @@ export const onProgress = (cb: (event: ProgressEvent) => void): Promise<Unlisten
 
 export const onJobState = (cb: (state: JobState) => void): Promise<UnlistenFn> =>
   listen<JobState>(JOB_STATE_EVENT, (e) => cb(e.payload));
+
+/** DEV-ONLY: прогресс загрузки модели из dev-панели. */
+export const onModelProgress = (cb: (event: ModelProgress) => void): Promise<UnlistenFn> =>
+  listen<ModelProgress>(MODEL_PROGRESS_EVENT, (e) => cb(e.payload));
 
 // ---------------------------------------------------------------------------
 // Ввод файла
@@ -403,4 +522,13 @@ export const pickVideoFile = (): Promise<string | null> =>
     directory: false,
     title: "Выберите видео",
     filters: [{ name: "Видео", extensions: [...VIDEO_EXTENSIONS] }],
+  });
+
+/** Диалог выбора файла модели whisper (`*.bin`). `null`, если пользователь отменил выбор. */
+export const pickModelFile = (): Promise<string | null> =>
+  open({
+    multiple: false,
+    directory: false,
+    title: "Укажите файл модели распознавания речи",
+    filters: [{ name: "Модель whisper", extensions: ["bin"] }],
   });

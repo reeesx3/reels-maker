@@ -1,0 +1,113 @@
+ggml_vulkan: Found 1 Vulkan devices:
+ggml_vulkan: 0 = AMD Radeon 780M Graphics (AMD proprietary driver) | uma: 1 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 64 | shared memory: 32768 | int dot: 1 | matrix cores: none
+load_backend: loaded Vulkan backend from C:\app\ggml-vulkan.dll
+load_backend: loaded CPU backend from C:\app\ggml-cpu-cascadelake.dll
+whisper_init_from_file_with_params_no_state: loading model from 'C:\app\ggml-base.bin'
+whisper_init_with_params_no_state: use gpu    = 1
+whisper_init_with_params_no_state: flash attn = 0
+whisper_init_with_params_no_state: gpu_device = 0
+whisper_init_with_params_no_state: dtw        = 1
+whisper_init_with_params_no_state: devices    = 2
+whisper_init_with_params_no_state: backends   = 2
+whisper_model_load: loading model
+whisper_model_load: n_vocab       = 51865
+whisper_model_load: n_audio_ctx   = 1500
+whisper_model_load: n_audio_state = 512
+whisper_model_load: n_audio_head  = 8
+whisper_model_load: n_audio_layer = 6
+whisper_model_load: n_text_ctx    = 448
+whisper_model_load: n_text_state  = 512
+whisper_model_load: n_text_head   = 8
+whisper_model_load: n_text_layer  = 6
+whisper_model_load: n_mels        = 80
+whisper_model_load: ftype         = 1
+whisper_model_load: qntvr         = 0
+whisper_model_load: type          = 2 (base)
+whisper_model_load: adding 1608 extra tokens
+whisper_model_load: n_langs       = 99
+whisper_model_load:      Vulkan0 total size =   147.37 MB
+whisper_model_load: model size    =  147.37 MB
+whisper_backend_init_gpu: device 0: Vulkan0 (type: 2)
+whisper_backend_init_gpu: found GPU device 0: Vulkan0 (type: 2, cnt: 0)
+whisper_backend_init_gpu: using Vulkan0 backend
+whisper_init_state: kv self size  =    6.29 MB
+whisper_init_state: kv cross size =   18.87 MB
+whisper_init_state: kv pad  size  =    3.15 MB
+whisper_init_state: alignment heads masks size = 256 B
+whisper_init_state: compute buffer (conv)   =   17.24 MB
+whisper_init_state: compute buffer (encode) =   88.95 MB
+whisper_init_state: compute buffer (cross)  =   16.95 MB
+whisper_init_state: compute buffer (decode) =  117.87 MB
+read_audio_data: reading audio data from 'en.wav' ...
+read_audio_data: trying to decode with miniaudio
+
+system_info: n_threads = 4 / 16 | WHISPER : VITISAI = 0 | COREML = 0 | OPENVINO = 0 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | AVX512 = 1 | AVX512_VNNI = 1 | REPACK = 1 | 
+
+main: processing 'en.wav' (339120 samples, 21.2 sec), 4 threads, 1 processors, 5 beams + best of 5, lang = auto, task = transcribe, timestamps = 1 ...
+
+whisper_full: VAD is enabled, processing speech segments only
+whisper_vad: VAD is enabled, processing speech segments only
+whisper_vad_init_from_file_with_params: loading VAD model from 'ggml-silero-v6.2.0.bin'
+whisper_vad_init_with_params: model type: silero-16k
+whisper_vad_init_with_params: model version: 6.2.0
+whisper_vad_init_with_params: n_encoder_layers = 4
+whisper_vad_init_with_params: encoder_in_channels[0] = 129
+whisper_vad_init_with_params: encoder_in_channels[1] = 128
+whisper_vad_init_with_params: encoder_in_channels[2] = 64
+whisper_vad_init_with_params: encoder_in_channels[3] = 64
+whisper_vad_init_with_params: encoder_out_channels[0] = 128
+whisper_vad_init_with_params: encoder_out_channels[1] = 64
+whisper_vad_init_with_params: encoder_out_channels[2] = 64
+whisper_vad_init_with_params: encoder_out_channels[3] = 128
+whisper_vad_init_with_params: lstm_input_size = 128
+whisper_vad_init_with_params: lstm_hidden_size = 128
+whisper_vad_init_with_params: final_conv_in = 128
+whisper_vad_init_with_params: final_conv_out = 1
+whisper_vad_init_with_params:          CPU total size =     0.88 MB
+whisper_vad_init_with_params: model size    =    0.88 MB
+whisper_backend_init_gpu: no GPU found
+whisper_vad_init_context: compute buffer (VAD)   =    1.60 MB
+whisper_vad_segments_from_samples: detecting speech timestamps in 339120 samples
+whisper_vad_detect_speech_no_reset: detecting speech in 339120 samples
+whisper_vad_detect_speech_no_reset: n_chunks: 663
+whisper_vad_detect_speech_no_reset: props size: 663
+whisper_vad_detect_speech_no_reset: chunk_len: 176 < n_window: 512
+whisper_vad_detect_speech_no_reset: vad time = 181.33 ms processing 339120 samples
+whisper_vad_segments_from_probs: detecting speech timestamps using 663 probabilities
+whisper_vad_segments_from_probs: Merged 0 adjacent segments, now have 6 segments
+whisper_vad_segments_from_probs: Final speech segments after filtering: 6
+whisper_vad_segments_from_probs: VAD segment 0: start = 0.10, end = 2.65 (duration: 2.55)
+whisper_vad_segments_from_probs: VAD segment 1: start = 3.43, end = 6.01 (duration: 2.58)
+whisper_vad_segments_from_probs: VAD segment 2: start = 9.76, end = 10.97 (duration: 1.21)
+whisper_vad_segments_from_probs: VAD segment 3: start = 11.27, end = 14.46 (duration: 3.19)
+whisper_vad_segments_from_probs: VAD segment 4: start = 14.75, end = 15.68 (duration: 0.93)
+whisper_vad_segments_from_probs: VAD segment 5: start = 15.97, end = 17.53 (duration: 1.56)
+whisper_vad: detected 6 speech segments
+whisper_vad: Including segment 0: 0.10 - 2.75 (duration: 2.65)
+whisper_vad: Including segment 1: 3.43 - 6.11 (duration: 2.68)
+whisper_vad: Including segment 2: 9.76 - 11.07 (duration: 1.31)
+whisper_vad: Including segment 3: 11.27 - 14.56 (duration: 3.29)
+whisper_vad: Including segment 4: 14.75 - 15.78 (duration: 1.03)
+whisper_vad: Including segment 5: 15.97 - 17.53 (duration: 1.56)
+whisper_vad: total duration of speech segments: 12.52 seconds
+whisper_vad: vad_segment_info: orig_start: 0.10, orig_end: 2.65, vad_start: 0.00, vad_end: 2.55
+whisper_vad: vad_segment_info: orig_start: 3.43, orig_end: 6.01, vad_start: 2.75, vad_end: 5.33
+whisper_vad: vad_segment_info: orig_start: 9.76, orig_end: 10.97, vad_start: 5.53, vad_end: 6.74
+whisper_vad: vad_segment_info: orig_start: 11.27, orig_end: 14.46, vad_start: 6.94, vad_end: 10.13
+whisper_vad: vad_segment_info: orig_start: 14.75, orig_end: 15.68, vad_start: 10.33, vad_end: 11.26
+whisper_vad: vad_segment_info: orig_start: 15.97, orig_end: 17.53, vad_start: 11.46, vad_end: 13.02
+whisper_vad: Created time mapping table with 17 points
+whisper_vad: Reduced audio from 339120 to 208320 samples (38.6% reduction)
+whisper_full_with_state: auto-detected language: en (p = 0.997857)
+whisper_print_progress_callback: progress = 100%
+output_json: saving output to 'en-vk-vad.json'
+
+whisper_print_timings:     load time =   156.92 ms
+whisper_print_timings:     fallbacks =   0 p /   0 h
+whisper_print_timings:      mel time =     6.56 ms
+whisper_print_timings:   sample time =    89.36 ms /   247 runs (     0.36 ms per run)
+whisper_print_timings:   encode time =   790.64 ms /     2 runs (   395.32 ms per run)
+whisper_print_timings:   decode time =   529.11 ms /     1 runs (   529.11 ms per run)
+whisper_print_timings:   batchd time =  1245.91 ms /   245 runs (     5.09 ms per run)
+whisper_print_timings:   prompt time =   289.35 ms /    46 runs (     6.29 ms per run)
+whisper_print_timings:    total time =  3373.92 ms

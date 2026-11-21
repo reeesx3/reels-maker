@@ -106,3 +106,60 @@ pub fn wait_process_gone(pid: u32, limit: std::time::Duration) -> bool {
     }
     !process_alive(pid)
 }
+
+/// Контекст одного этапа для тестов: задача по `source`, папка `dir`, события в память.
+pub fn stage_ctx(
+    dir: &Path,
+    stage: crate::jobs::model::Stage,
+    source: &Path,
+    options: crate::jobs::model::JobOptions,
+) -> (
+    crate::jobs::stages::StageCtx,
+    std::sync::Arc<crate::jobs::events::MemEvents>,
+) {
+    use std::sync::Arc;
+
+    use crate::jobs::events::{MemEvents, Progress};
+    use crate::jobs::log::JobLog;
+    use crate::jobs::model::{JobState, SourceFingerprint};
+    use crate::jobs::stages::StageCtx;
+    use crate::sidecar::CancellationToken;
+
+    std::fs::create_dir_all(dir).expect("job dir");
+    let fp = crate::jobs::store::fingerprint(source).unwrap_or(SourceFingerprint {
+        size_bytes: 0,
+        mtime_ms: 0,
+    });
+    let job = JobState::new(
+        "20261121-000000-test".into(),
+        source.to_string_lossy().into_owned(),
+        fp,
+        options,
+        0,
+    );
+    let events = Arc::new(MemEvents::default());
+    let ctx = StageCtx {
+        stage,
+        dir: dir.to_path_buf(),
+        progress: Progress::new(job.job_id.clone(), stage, events.clone()),
+        job,
+        sidecars: sidecars(),
+        cancel: CancellationToken::new(),
+        log: Arc::new(JobLog::open(dir)),
+    };
+    (ctx, events)
+}
+
+/// Выполнить `probe` в папке задачи (нужен `source.json` для следующих этапов).
+pub async fn run_probe(dir: &Path, source: &Path) {
+    use crate::jobs::model::{JobOptions, Stage};
+    use crate::jobs::stages::StageRunner;
+    let opts = JobOptions {
+        min_sec: 1.0,
+        ..JobOptions::default()
+    };
+    let (ctx, _) = stage_ctx(dir, Stage::Probe, source, opts);
+    if let Err(e) = crate::pipeline::probe::ProbeStage.run(&ctx).await {
+        panic!("probe: {e:?}");
+    }
+}

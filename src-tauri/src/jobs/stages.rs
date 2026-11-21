@@ -23,9 +23,11 @@ use std::sync::Arc;
 use super::events::Progress;
 use super::fsio::write_output;
 use super::log::JobLog;
-use super::model::{JobState, Stage};
+use super::model::{FailureCode, JobState, Stage};
+use crate::pipeline::audio::AudioStage;
 use crate::pipeline::probe::ProbeStage;
 use crate::pipeline::progress::ProgressParser;
+use crate::pipeline::transcribe::{TranscribeDeps, TranscribeStage};
 use crate::sidecar::{CancellationToken, Output, Sidecar, SidecarError, Sidecars, SpawnOptions};
 
 /// Ошибка этапа.
@@ -38,6 +40,8 @@ pub enum StageError {
     Failed {
         message: String,
         detail: Option<String>,
+        /// Код для UI (кнопки «Указать файл модели…» и т. п.).
+        code: Option<FailureCode>,
     },
 }
 
@@ -46,6 +50,7 @@ impl StageError {
         Self::Failed {
             message: message.into(),
             detail: None,
+            code: None,
         }
     }
 
@@ -53,6 +58,21 @@ impl StageError {
         Self::Failed {
             message: message.into(),
             detail: Some(detail.into()),
+            code: None,
+        }
+    }
+
+    /// Добавить код ошибки (для `Cancelled` ничего не меняет).
+    pub fn with_code(self, code: FailureCode) -> Self {
+        match self {
+            Self::Failed {
+                message, detail, ..
+            } => Self::Failed {
+                message,
+                detail,
+                code: Some(code),
+            },
+            other => other,
         }
     }
 }
@@ -110,6 +130,7 @@ impl StageCtx {
                 SpawnOptions {
                     timeout: None,
                     cancel: Some(self.cancel.clone()),
+                    ..Default::default()
                 },
             )
             .map_err(|e| self.sidecar_error(e))?;
@@ -304,8 +325,28 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Пайплайн этапа 2: настоящий probe, остальные этапы — заглушки.
-    pub fn standard(cfg: &StubConfig) -> Self {
+    /// Пайплайн приложения: настоящие probe, audio и transcribe, остальные этапы —
+    /// заглушки.
+    pub fn standard(cfg: &StubConfig, transcribe: TranscribeDeps) -> Self {
+        let mut transcribe = Some(transcribe);
+        Self::new(
+            Stage::ALL
+                .into_iter()
+                .map(|s| match s {
+                    Stage::Probe => Arc::new(ProbeStage) as Arc<dyn StageRunner>,
+                    Stage::Audio => Arc::new(AudioStage),
+                    Stage::Transcribe => Arc::new(TranscribeStage::new(
+                        transcribe.take().expect("один этап transcribe"),
+                    )),
+                    _ => Arc::new(StubStage::new(s, cfg.clone())),
+                })
+                .collect(),
+        )
+    }
+
+    /// Настоящий probe, все остальные этапы — заглушки (тесты механики задач).
+    #[cfg(test)]
+    pub fn probe_and_stubs(cfg: &StubConfig) -> Self {
         Self::new(
             Stage::ALL
                 .into_iter()
