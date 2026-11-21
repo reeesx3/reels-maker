@@ -1,0 +1,188 @@
+﻿#Requires -Version 5.1
+<#
+.SYNOPSIS
+  Собирает whisper.cpp (Vulkan + CPU) из закреплённого тега и раскладывает результат
+  в src-tauri/binaries/whisper/.
+
+.DESCRIPTION
+  Тег и коммит берутся из src-tauri/binaries/versions.json.
+  Исходники клонируются в src-tauri/binaries/.download/ (в git не попадают).
+
+  Одна сборка на все машины:
+    - GGML_VULKAN + GGML_BACKEND_DL: бэкенды — отдельные DLL, выбираются при запуске.
+      Нет Vulkan-драйвера — ggml-vulkan.dll не загрузится и работает CPU.
+    - GGML_CPU_ALL_VARIANTS: несколько вариантов CPU-бэкенда (SSE4.2/AVX2/AVX-512...),
+      подходящий выбирается при запуске. GGML_NATIVE=OFF — не привязываемся к CPU сборщика.
+    - CUDA не собираем: её DLL весят сотни МБ, а Vulkan покрывает NVIDIA/AMD/Intel.
+    - Статический CRT (/MT): установщик не ставит VC++ Redistributable, а сам Tauri
+      тоже линкует CRT статически. Проверяется через dumpbin /dependents.
+  vulkan-1.dll не поставляем — её даёт видеодрайвер.
+
+.PARAMETER Clean
+  Удалить папку сборки и собрать с нуля.
+#>
+[CmdletBinding()]
+param([switch]$Clean)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $PSScriptRoot
+$binaries = Join-Path $root 'src-tauri\binaries'
+$versions = Get-Content -Raw -Encoding UTF8 (Join-Path $binaries 'versions.json') | ConvertFrom-Json
+$wh = $versions.whisper
+
+$srcDir = Join-Path $binaries ".download\whisper.cpp-$($wh.version)"
+# Папка сборки — по короткому пути вне репозитория. Вложенный проект vulkan-shaders-gen
+# (ExternalProject) создаёт очень глубокие папки, и с длинным префиксом MSBuild FileTracker
+# упирается в MAX_PATH (error FTK1011).
+$buildDir = Join-Path $env:LOCALAPPDATA "rmb\wh-$($wh.version)"
+$dest = Join-Path $binaries 'whisper'
+
+# ---------------------------------------------------------------------------
+# Проверка инструментов
+# ---------------------------------------------------------------------------
+
+$missing = New-Object System.Collections.Generic.List[string]
+
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vsPath = $null
+if (Test-Path -LiteralPath $vswhere) {
+  $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
+if (-not $vsPath) {
+  $missing.Add("Visual Studio Build Tools 2022 с нагрузкой «Разработка классических приложений на C++»:`n    https://visualstudio.microsoft.com/visual-cpp-build-tools/")
+}
+
+$cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
+if (-not $cmake -and $vsPath) {
+  $bundled = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+  if (Test-Path -LiteralPath $bundled) { $cmake = $bundled }
+}
+if (-not $cmake) {
+  $missing.Add("CMake 3.21+ (или компонент «C++ CMake tools for Windows» в VS Build Tools):`n    https://cmake.org/download/")
+}
+
+$git = (Get-Command git -ErrorAction SilentlyContinue).Source
+if (-not $git) {
+  $missing.Add("Git:`n    https://git-scm.com/download/win")
+}
+
+$vulkanSdk = $env:VULKAN_SDK
+if (-not $vulkanSdk) { $vulkanSdk = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine') }
+if (-not $vulkanSdk -or -not (Test-Path -LiteralPath (Join-Path $vulkanSdk 'Bin\glslc.exe'))) {
+  $missing.Add("Vulkan SDK (переменная VULKAN_SDK и glslc.exe). После установки перезапустите терминал:`n    https://vulkan.lunarg.com/sdk/home#windows")
+}
+
+$dumpbin = $null
+if ($vsPath) {
+  $dumpbin = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe') -ErrorAction SilentlyContinue |
+    Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+
+if ($missing.Count -gt 0) {
+  Write-Host "Не хватает инструментов для сборки whisper.cpp:" -ForegroundColor Red
+  foreach ($m in $missing) { Write-Host "  - $m" }
+  exit 1
+}
+$env:VULKAN_SDK = $vulkanSdk
+
+Write-Host "MSVC:       $vsPath"
+Write-Host "CMake:      $cmake"
+Write-Host "Vulkan SDK: $vulkanSdk"
+
+# ---------------------------------------------------------------------------
+# Исходники
+# ---------------------------------------------------------------------------
+
+if (-not (Test-Path -LiteralPath (Join-Path $srcDir '.git'))) {
+  New-Item -ItemType Directory -Force (Split-Path -Parent $srcDir) | Out-Null
+  & $git -c advice.detachedHead=false clone --depth 1 --branch $wh.version $wh.repo $srcDir
+  if ($LASTEXITCODE -ne 0) { throw "git clone завершился с кодом $LASTEXITCODE" }
+}
+$head = (& $git -C $srcDir rev-parse HEAD).Trim()
+if ($head -ne $wh.commit) {
+  throw "Тег $($wh.version) указывает на $head, а в versions.json записан $($wh.commit). Тег перевесили? Проверьте вручную."
+}
+Write-Host "whisper.cpp $($wh.version) ($head)"
+
+# ---------------------------------------------------------------------------
+# Сборка
+# ---------------------------------------------------------------------------
+
+if ($Clean -and (Test-Path -LiteralPath $buildDir)) { Remove-Item -Recurse -Force $buildDir }
+
+$configure = @(
+  '-S', $srcDir, '-B', $buildDir,
+  '-G', 'Visual Studio 17 2022', '-A', 'x64',
+  '-DGGML_VULKAN=ON',
+  '-DGGML_BACKEND_DL=ON',
+  '-DGGML_CPU_ALL_VARIANTS=ON',
+  '-DGGML_NATIVE=OFF',
+  '-DBUILD_SHARED_LIBS=ON',
+  '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
+  '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+  # OpenMP от MSVC — это vcomp140.dll из VC++ Redistributable, статической версии нет.
+  # Без OpenMP ggml использует собственный пул потоков.
+  '-DGGML_OPENMP=OFF',
+  '-DWHISPER_BUILD_TESTS=OFF',
+  '-DWHISPER_BUILD_SERVER=OFF',
+  '-DWHISPER_SDL2=OFF'
+)
+& $cmake @configure
+if ($LASTEXITCODE -ne 0) { throw "cmake configure завершился с кодом $LASTEXITCODE" }
+
+& $cmake --build $buildDir --config Release --target whisper-cli --parallel
+if ($LASTEXITCODE -ne 0) { throw "cmake --build завершился с кодом $LASTEXITCODE" }
+
+$outDir = Join-Path $buildDir 'bin\Release'
+if (-not (Test-Path -LiteralPath (Join-Path $outDir 'whisper-cli.exe'))) {
+  throw "Не найден $outDir\whisper-cli.exe"
+}
+
+# ---------------------------------------------------------------------------
+# Раскладка
+# ---------------------------------------------------------------------------
+
+New-Item -ItemType Directory -Force $dest | Out-Null
+Get-ChildItem -LiteralPath $dest -Force | Where-Object Name -ne '.gitkeep' | Remove-Item -Recurse -Force
+
+$files = @(Get-Item -LiteralPath (Join-Path $outDir 'whisper-cli.exe'))
+$files += Get-ChildItem -LiteralPath $outDir -Filter '*.dll' |
+  Where-Object { $_.Name -like 'ggml*.dll' -or $_.Name -eq 'whisper.dll' }
+foreach ($f in $files) { Copy-Item -LiteralPath $f.FullName -Destination $dest }
+Copy-Item -LiteralPath (Join-Path $srcDir 'LICENSE') -Destination (Join-Path $dest 'LICENSE.txt')
+# Штамп версии: whisper-cli не умеет печатать свою версию, приложение читает этот файл.
+Set-Content -LiteralPath (Join-Path $dest 'version.txt') -Value "$($wh.version) $head" -Encoding ASCII
+
+# ---------------------------------------------------------------------------
+# Проверки
+# ---------------------------------------------------------------------------
+
+if ($dumpbin) {
+  $crt = @()
+  foreach ($f in Get-ChildItem -LiteralPath $dest -Include '*.exe', '*.dll' -Recurse) {
+    $deps = & $dumpbin /nologo /dependents $f.FullName | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+    $bad = $deps | Where-Object { $_ -match '^(vcruntime|msvcp|concrt|vcomp)\d' }
+    if ($bad) { $crt += "$($f.Name): $($bad -join ', ')" }
+    if ($deps -contains 'vulkan-1.dll') { Write-Host "  $($f.Name) зависит от vulkan-1.dll (даёт драйвер)" }
+  }
+  if ($crt.Count -gt 0) {
+    throw "Найдены зависимости от VC++ Redistributable, а установщик его не ставит:`n  $($crt -join "`n  ")"
+  }
+  Write-Host 'dumpbin: зависимостей от VC++ Redistributable нет'
+} else {
+  Write-Warning 'dumpbin не найден — проверка зависимостей от CRT пропущена'
+}
+
+# whisper-cli печатает справку в stderr; в PowerShell 5.1 перенаправленный stderr нативной
+# программы при ErrorActionPreference=Stop считается ошибкой, поэтому временно Continue.
+$ErrorActionPreference = 'Continue'
+& (Join-Path $dest 'whisper-cli.exe') --help *> $null
+$helpExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($helpExit -ne 0) { throw "whisper-cli --help завершился с кодом $helpExit (не хватает DLL?)" }
+Write-Host 'whisper-cli --help: OK'
+
+$sizeMb = [math]::Round(((Get-ChildItem -LiteralPath $dest -File | Measure-Object Length -Sum).Sum / 1MB), 1)
+Write-Host "Готово: $($files.Count) файлов, $sizeMb МБ в $dest"
+Get-ChildItem -LiteralPath $dest -File | Sort-Object Name | ForEach-Object { '  {0,-28} {1,8:N1} МБ' -f $_.Name, ($_.Length / 1MB) }

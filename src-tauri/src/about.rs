@@ -1,0 +1,183 @@
+//! Данные для окна «О программе»: версии, лицензии и ссылки на исходники сторонних программ.
+//!
+//! Закреплённые версии берутся из `binaries/versions.json` (встраивается при сборке, тот же
+//! файл читают скрипты получения бинарников), тексты лицензий — из ресурсов установленной
+//! программы (`<resource_dir>/licenses/`), чтобы было видно, что они действительно в установщике.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::sidecar::{Sidecar, Sidecars};
+
+const VERSIONS_JSON: &str = include_str!("../binaries/versions.json");
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Versions {
+    ffmpeg: FfmpegVersions,
+    whisper: WhisperVersions,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FfmpegVersions {
+    version: String,
+    branch: String,
+    source_url: String,
+    build_tag: String,
+    build_scripts_url: String,
+    license: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WhisperVersions {
+    version: String,
+    commit: String,
+    source_url: String,
+    license: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Component {
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    pub source_url: String,
+    /// Как получен бинарник (сборка BtbN / собран из исходников).
+    pub build: String,
+    pub build_url: Option<String>,
+    /// Бинарник есть в папке программы.
+    pub found: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseText {
+    pub file: String,
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AboutInfo {
+    pub app_version: String,
+    pub components: Vec<Component>,
+    pub licenses: Vec<LicenseText>,
+    /// Файлов лицензий не нашлось (например, не скопировались ресурсы).
+    pub licenses_error: Option<String>,
+}
+
+/// Файлы в `resources/licenses/` в порядке показа.
+const LICENSE_FILES: [(&str, &str); 4] = [
+    ("NOTICE.txt", "Сторонние программы"),
+    ("GPL-3.0.txt", "GNU GPL версии 3 (FFmpeg)"),
+    ("GPL-2.0.txt", "GNU GPL версии 2 (x264)"),
+    ("whisper.cpp-MIT.txt", "MIT (whisper.cpp)"),
+];
+
+fn versions() -> Versions {
+    serde_json::from_str(VERSIONS_JSON).expect("binaries/versions.json проверяется тестом")
+}
+
+fn components(sidecars: &Sidecars) -> Vec<Component> {
+    let v = versions();
+    let ffmpeg_found = sidecars.path(Sidecar::Ffmpeg).is_ok();
+    vec![
+        Component {
+            name: "FFmpeg".into(),
+            version: format!("{} ({})", v.ffmpeg.version, v.ffmpeg.branch),
+            license: v.ffmpeg.license.clone(),
+            source_url: v.ffmpeg.source_url,
+            build: format!("BtbN FFmpeg-Builds, {}", v.ffmpeg.build_tag),
+            build_url: Some(v.ffmpeg.build_scripts_url.clone()),
+            found: ffmpeg_found,
+        },
+        Component {
+            name: "x264 (в составе FFmpeg)".into(),
+            version: "версия закреплена в скриптах сборки BtbN".into(),
+            license: "GPL-2.0-or-later".into(),
+            source_url: v.ffmpeg.build_scripts_url,
+            build: "статически внутри avcodec".into(),
+            build_url: None,
+            found: ffmpeg_found,
+        },
+        Component {
+            name: "whisper.cpp".into(),
+            version: format!("{} ({})", v.whisper.version, &v.whisper.commit[..10]),
+            license: v.whisper.license,
+            source_url: v.whisper.source_url,
+            build: "собран из исходников: Vulkan + CPU".into(),
+            build_url: None,
+            found: sidecars.path(Sidecar::WhisperCli).is_ok(),
+        },
+    ]
+}
+
+fn read_licenses(dir: &Path) -> (Vec<LicenseText>, Option<String>) {
+    let mut out = Vec::new();
+    let mut missing = Vec::new();
+    for (file, title) in LICENSE_FILES {
+        match std::fs::read_to_string(dir.join(file)) {
+            Ok(text) => out.push(LicenseText {
+                file: file.into(),
+                title: title.into(),
+                text,
+            }),
+            Err(_) => missing.push(file),
+        }
+    }
+    let error = (!missing.is_empty()).then(|| {
+        format!(
+            "не найдены файлы лицензий в {}: {}",
+            dir.display(),
+            missing.join(", ")
+        )
+    });
+    (out, error)
+}
+
+pub fn about(app_version: String, resource_dir: &Path, sidecars: &Sidecars) -> AboutInfo {
+    let (licenses, licenses_error) = read_licenses(&resource_dir.join("licenses"));
+    AboutInfo {
+        app_version,
+        components: components(sidecars),
+        licenses,
+        licenses_error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_json_parses() {
+        let v = versions();
+        assert!(v.ffmpeg.version.starts_with('n'));
+        assert!(v.whisper.version.starts_with('v'));
+        assert_eq!(v.whisper.commit.len(), 40);
+    }
+
+    #[test]
+    fn license_files_exist_in_repo() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/licenses");
+        let (texts, error) = read_licenses(&dir);
+        assert_eq!(error, None);
+        assert_eq!(texts.len(), LICENSE_FILES.len());
+        assert!(texts[1].text.contains("Version 3"));
+        assert!(texts[2].text.contains("Version 2"));
+        assert!(texts[3].text.contains("MIT License"));
+    }
+
+    #[test]
+    fn missing_licenses_reported() {
+        let tmp = crate::test_util::TempDir::new("about");
+        let (texts, error) = read_licenses(tmp.path());
+        assert!(texts.is_empty());
+        assert!(error.unwrap().contains("NOTICE.txt"));
+    }
+}

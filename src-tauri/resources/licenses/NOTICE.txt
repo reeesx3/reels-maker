@@ -1,0 +1,21 @@
+Reels Maker — сторонние программы
+==================================
+
+ffmpeg и whisper.cpp — отдельные программы. Reels Maker не встраивает их код,
+а запускает их как внешние процессы (ffmpeg.exe, ffprobe.exe, whisper-cli.exe
+из папки bin установленной программы).
+
+FFmpeg (ffmpeg.exe, ffprobe.exe и библиотеки av*.dll, sw*.dll)
+  Версия:      n8.1.3-39-g660b5aa7db (ветка release/8.1)
+  Сборка:      BtbN FFmpeg-Builds, win64-gpl-shared, autobuild-2026-11-20-12-40
+  Лицензия:    GNU GPL версии 3 или новее (GPL-3.0.txt)
+  Исходники:   https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/660b5aa7db
+  Скрипты сборки (версии всех библиотек внутри сборки):
+               https://github.com/BtbN/FFmpeg-Builds/tree/7f2a6b1050d302144de8366afa37a75e46f326aa
+  Сборка включает x264 (GNU GPL версии 2 или новее, GPL-2.0.txt) и другие
+  библиотеки, совместимые с GPL; их список и версии — в скриптах сборки по ссылке выше.
+
+whisper.cpp (whisper-cli.exe, whisper.dll, ggml*.dll)
+  Версия:      v1.9.5 (d1be6fde11ac6e0407606b4e42fe72d34add8037)
+  Лицензия:    MIT (whisper.cpp-MIT.txt)
+  Исходники:   https://github.com/ggml-org/whisper.cpp/tree/v1.9.5

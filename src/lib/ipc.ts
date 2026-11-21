@@ -128,11 +128,130 @@ export interface ProgressEvent {
 
 export const PROGRESS_EVENT = "job://progress";
 
+/** Сведения о железе (`get_hw_info`), кэшируются в `<appData>/hw.json`. */
+export type GpuVendor = "nvidia" | "amd" | "intel" | "other";
+
+export interface GpuInfo {
+  name: string;
+  vendor: GpuVendor;
+  dedicatedVramMb: number;
+  /** Встроенная (общая с CPU память, D3D12 UMA). */
+  integrated: boolean;
+  /** Версия драйвера, например `"32.0.15.6094"`. */
+  driverVersion: string | null;
+}
+
+export interface CpuInfo {
+  name: string;
+  physicalCores: number;
+  logicalCores: number;
+}
+
+export interface FfmpegInfo {
+  found: boolean;
+  version: string | null;
+  hasLibass: boolean;
+  hasLibx264: boolean;
+  error: string | null;
+}
+
+export interface WhisperInfo {
+  /** Бинарник найден и `whisper-cli --help` отработал. */
+  found: boolean;
+  /** Тег сборки, например `"v1.9.5"`. */
+  version: string | null;
+  error: string | null;
+}
+
+export type EncoderName = "h264_nvenc" | "h264_qsv" | "h264_amf" | "libx264";
+
+export interface EncoderProbe {
+  name: EncoderName;
+  ok: boolean;
+  /** Время пробного кодирования 30 кадров, мс. */
+  ms: number;
+  error?: string;
+}
+
 export interface HwInfo {
   /** `std::env::consts::OS`, например `"windows"`. */
   os: string;
+  /** Номер сборки Windows, например `"26100"`. */
+  osVersion: string;
   /** `std::env::consts::ARCH`, например `"x86_64"`. */
   arch: string;
+  cpu: CpuInfo;
+  ramTotalMb: number;
+  ramAvailableMb: number;
+  gpus: GpuInfo[];
+  /** Загружается ли `vulkan-1.dll`. */
+  vulkanAvailable: boolean;
+  ffmpeg: FfmpegInfo;
+  whisper: WhisperInfo;
+  /** Результаты проверки в порядке nvenc → qsv → amf → libx264 (только подходящие кандидаты). */
+  encoders: EncoderProbe[];
+  /** Первый рабочий энкодер; `null`, если не работает ни один (нет ffmpeg). */
+  bestEncoder: EncoderName | null;
+  /** Модель whisper, например `"large-v3-turbo-q5_0"`, `"small"`, `"base"`. */
+  recommendedModel: string;
+  modelReason: string;
+  /** Когда проверялись энкодеры, мс Unix-времени. */
+  detectedAt: number;
+  /** Энкодеры взяты из кэша. */
+  fromCache: boolean;
+  /** Включён `REELS_HW_FORCE_CPU=1` (только debug). */
+  forcedCpu: boolean;
+}
+
+/** Метаданные исходника (ffprobe). На этапе 2 — `source.json`. */
+export interface AudioInfo {
+  codec: string;
+  sampleRate: number;
+  channels: number;
+}
+
+export interface SourceInfo {
+  durationSec: number;
+  /** Размер кадра как закодирован (до поворота). */
+  width: number;
+  height: number;
+  fps: number;
+  /** Поворот при показе по часовой: 0, 90, 180, 270. */
+  rotation: 0 | 90 | 180 | 270;
+  /** Размер на экране с учётом поворота. */
+  displayWidth: number;
+  displayHeight: number;
+  videoCodec: string;
+  pixFmt: string | null;
+  /** Бит/с. */
+  bitrate: number | null;
+  sizeBytes: number;
+  hasAudio: boolean;
+  audio: AudioInfo | null;
+}
+
+/** Окно «О программе». */
+export interface AboutComponent {
+  name: string;
+  version: string;
+  license: string;
+  sourceUrl: string;
+  build: string;
+  buildUrl: string | null;
+  found: boolean;
+}
+
+export interface LicenseText {
+  file: string;
+  title: string;
+  text: string;
+}
+
+export interface AboutInfo {
+  appVersion: string;
+  components: AboutComponent[];
+  licenses: LicenseText[];
+  licensesError: string | null;
 }
 
 /** TODO(этап 10): описать поля настроек. */
@@ -142,7 +261,22 @@ export type Settings = Record<string, unknown>;
 // Команды
 // ---------------------------------------------------------------------------
 
-export const getHwInfo = (): Promise<HwInfo> => invoke<HwInfo>("get_hw_info");
+/**
+ * Сведения о железе. По умолчанию — из кэша (или ждёт фонового определения, запущенного
+ * при старте); `refresh: true` перепроверяет всё, включая энкодеры (несколько секунд).
+ */
+export const getHwInfo = (refresh = false): Promise<HwInfo> =>
+  invoke<HwInfo>("get_hw_info", { refresh });
+
+export const getAbout = (): Promise<AboutInfo> => invoke<AboutInfo>("get_about");
+
+/**
+ * DEV-ONLY: команда зарегистрирована только в debug-сборке (`cfg(debug_assertions)`),
+ * в release вызов вернёт ошибку. Используется dev-панелью; в пайплайне probe
+ * запускается на этапе 2.
+ */
+export const probeFile = (path: string): Promise<SourceInfo> =>
+  invoke<SourceInfo>("probe_file", { path });
 
 export const createJob = (path: string, options: JobOptions): Promise<JobState> =>
   invoke<JobState>("create_job", { path, options });

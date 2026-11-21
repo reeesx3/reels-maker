@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
 
+import { AboutDialog } from "../components/AboutDialog";
 import { DropZone } from "../components/DropZone";
+import { DevPanel } from "../dev/DevPanel";
+import { errorText } from "../lib/format";
 import { VIDEO_EXTENSIONS, getHwInfo, pickVideoFile, type HwInfo } from "../lib/ipc";
 import { useAppStore } from "../store/app";
 
@@ -9,9 +12,14 @@ const EXTENSIONS_LABEL = VIDEO_EXTENSIONS.map((ext) => ext.toUpperCase()).join("
 
 const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
-const formatHw = ({ os, arch }: HwInfo): string => `${os === "windows" ? "Windows" : os} · ${arch}`;
-
-const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+const formatHw = ({ os, osVersion, arch, bestEncoder }: HwInfo): string =>
+  [
+    `${os === "windows" ? "Windows" : os} ${osVersion}`.trim(),
+    arch,
+    bestEncoder && `энкодер ${bestEncoder}`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
 export function Import() {
   const sourcePath = useAppStore((s) => s.sourcePath);
@@ -23,6 +31,7 @@ export function Import() {
   const resetSource = useAppStore((s) => s.resetSource);
 
   const [hwError, setHwError] = useState<string | null>(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
 
   useEffect(() => {
     getHwInfo()
@@ -55,14 +64,23 @@ export function Import() {
 
   return (
     <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
-      <header className="px-8 pt-6">
-        <h1 className="text-lg font-semibold tracking-tight">Reels Maker</h1>
-        <p className="text-sm text-zinc-400">
-          Вертикальные ролики 9:16 с субтитрами из горизонтального видео
-        </p>
+      <header className="flex items-start gap-4 px-8 pt-6">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight">Reels Maker</h1>
+          <p className="text-sm text-zinc-400">
+            Вертикальные ролики 9:16 с субтитрами из горизонтального видео
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAboutOpen(true)}
+          className="ml-auto cursor-pointer text-sm text-zinc-400 hover:text-zinc-200"
+        >
+          О программе
+        </button>
       </header>
 
-      <main className="flex flex-1 flex-col items-center justify-center gap-4 px-8 py-6">
+      <main className="flex min-h-0 flex-1 flex-col items-center gap-4 overflow-y-auto px-8 py-6 [overflow-anchor:none] [&>:first-child]:mt-auto [&>:last-child]:mb-auto">
         <DropZone onDrop={handleDrop}>
           {sourcePath ? (
             <div className="flex w-full flex-col items-center gap-4">
@@ -111,11 +129,15 @@ export function Import() {
             {error}
           </p>
         )}
+
+        {import.meta.env.DEV && <DevPanel sourcePath={sourcePath} />}
       </main>
 
       <footer className="px-8 pb-3 text-xs text-zinc-500">
         {hwInfo ? formatHw(hwInfo) : hwError ? `Нет связи с ядром приложения: ${hwError}` : "…"}
       </footer>
+
+      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
     </div>
   );
 }

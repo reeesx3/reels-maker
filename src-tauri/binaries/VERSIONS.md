@@ -1,0 +1,56 @@
+# Версии sidecar-бинарников
+
+Сами бинарники в git не лежат. Их получают скрипты из `scripts/` (см. README, раздел
+«Подготовка бинарников»). Машиночитаемая копия этих данных — [`versions.json`](versions.json):
+её читают скрипты, а приложение встраивает при сборке (окно «О программе»).
+При обновлении версии меняйте оба файла.
+
+## FFmpeg
+
+| Поле              | Значение                                                                                                                          |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Сборка            | BtbN FFmpeg-Builds, `win64-gpl-shared`, ветка `n8.1`                                                                              |
+| Версия            | `n8.1.3-39-g660b5aa7db` (ветка `release/8.1`, тег `n8.1.3` + 39 коммитов)                                                         |
+| Исходники FFmpeg  | <https://git.ffmpeg.org/gitweb/ffmpeg.git/commit/660b5aa7db>                                                                      |
+| Autobuild-тег     | `autobuild-2026-11-20-12-40`                                                                                                      |
+| Сборочные скрипты | [`7f2a6b1050d302144de8366afa37a75e46f326aa`](https://github.com/BtbN/FFmpeg-Builds/tree/7f2a6b1050d302144de8366afa37a75e46f326aa) |
+| Архив             | `ffmpeg-n8.1.3-39-g660b5aa7db-win64-gpl-shared-8.1.zip` (90,9 МБ)                                                                 |
+| SHA256 архива     | `08d62c2d6550231d0d618d5fbe78429f11744a50a0c61b380c0b2b0991f3824c`                                                                |
+| Лицензия          | GPL-3.0-or-later (`--enable-gpl --enable-version3`)                                                                               |
+| В приложении      | `ffmpeg.exe`, `ffprobe.exe`, 7 DLL из `bin/`, `LICENSE.txt`: ~193 МБ без сжатия                                                   |
+
+Нужные для проекта возможности сборки: `libass`, `libx264`, `h264_nvenc`, `h264_qsv`, `h264_amf`.
+
+Autobuild-теги BtbN со временем удаляются. CI (этап 11) должен хранить у себя копию архива
+и сверять её с SHA256 выше.
+
+## whisper.cpp
+
+| Поле      | Значение                                                                 |
+| --------- | ------------------------------------------------------------------------ |
+| Тег       | `v1.9.5`                                                                 |
+| Коммит    | `d1be6fde11ac6e0407606b4e42fe72d34add8037`                               |
+| Исходники | <https://github.com/ggml-org/whisper.cpp/tree/v1.9.5>                    |
+| Лицензия  | MIT                                                                      |
+| Сборка    | своя, `scripts/build-whisper.ps1`: Vulkan + CPU (все варианты), без CUDA |
+
+Флаги CMake:
+
+```
+-DGGML_VULKAN=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_NATIVE=OFF
+-DBUILD_SHARED_LIBS=ON -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_OPENMP=OFF
+```
+
+`GGML_OPENMP=OFF` — чтобы не зависеть от `vcomp140.dll` из VC++ Redistributable (см. README).
+
+В приложении whisper.cpp занимает ~56 МБ без сжатия (из них `ggml-vulkan.dll` — 43,5 МБ).
+
+Собрано на: MSVC 14.44 (VS Build Tools 2022), CMake 3.31, Vulkan SDK 1.4.363.1. Хэши артефактов сборки не воспроизводимы между машинами, поэтому здесь не
+записываются; для CI важны тег, коммит и флаги.
+
+## Размер установщика (NSIS)
+
+| Дата       | Состав                                    | Размер        |
+| ---------- | ----------------------------------------- | ------------- |
+| 2026-11-21 | приложение + FFmpeg, **без whisper.cpp**  | 56,75 МиБ     |
+| 2026-11-21 | полный: приложение + FFmpeg + whisper.cpp | **63,01 МиБ** |
