@@ -86,33 +86,48 @@ pub fn phrase_start_at(words: &[Word], j: usize, p: &HighlightParams) -> bool {
 pub fn pad(words: &[Word], s: usize, e: usize, duration: f64, p: &HighlightParams) -> (f64, f64) {
     let ws = &words[s];
     let mut start = ws.start - p.pad_start;
+    // Нижняя граница начала: конец предыдущего слова (или 0).
+    let mut start_lo = 0.0_f64;
     if s > 0 {
         let prev_end = words[s - 1].end;
         let gap = ws.start - prev_end;
         if gap < 0.0 {
             start = ws.start;
-        } else if gap < p.tight_gap {
-            start = (prev_end + ws.start) / 2.0;
         } else {
-            start = start.max(prev_end);
+            start_lo = prev_end;
+            if gap < p.tight_gap {
+                start = (prev_end + ws.start) / 2.0;
+            } else {
+                start = start.max(prev_end);
+            }
         }
     }
+    let start_lo = start_lo.min(ws.start);
     let start = start.max(0.0).min(ws.start);
 
     let we = &words[e];
     let mut end = we.end + p.pad_end;
+    // Верхняя граница конца: начало следующего слова и конец видео.
+    let mut end_hi = duration.max(we.end);
     if let Some(next) = words.get(e + 1) {
         let gap = next.start - we.end;
         if gap < 0.0 {
             end = we.end;
-        } else if gap < p.tight_gap {
-            end = (we.end + next.start) / 2.0;
         } else {
-            end = end.min(next.start);
+            end_hi = end_hi.min(next.start);
+            if gap < p.tight_gap {
+                end = (we.end + next.start) / 2.0;
+            } else {
+                end = end.min(next.start);
+            }
         }
     }
-    let end = end.min(duration.max(we.end)).max(we.end);
-    (round3(start), round3(end))
+    let end = end.min(end_hi).max(we.end);
+    // Округление до тысячных не должно вывести за границы.
+    (
+        round3(start).clamp(start_lo, ws.start),
+        round3(end).clamp(we.end, end_hi),
+    )
 }
 
 /// До тысячных: в JSON не тянутся хвосты вроде `12.299999999`.
