@@ -104,6 +104,8 @@ macro_rules! handlers {
             commands::export_clips,
             commands::get_settings,
             commands::set_settings,
+            commands::list_models,
+            commands::import_model,
             $($extra),*
         ]
     };
@@ -145,7 +147,16 @@ pub fn run() {
         .on_window_event(on_window_event);
 
     #[cfg(debug_assertions)]
-    let builder = builder.invoke_handler(handlers![commands::probe_file, commands::job_dir]);
+    let builder = builder.invoke_handler(handlers![
+        commands::probe_file,
+        commands::job_dir,
+        commands::download_model,
+        commands::delete_model,
+        commands::whisper_gpu_info,
+        commands::reset_whisper_gpu,
+        commands::get_transcript,
+        commands::export_transcript_srt,
+    ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);
 

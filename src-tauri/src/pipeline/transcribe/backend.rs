@@ -603,7 +603,10 @@ mod tests {
             "NVIDIA GeForce RTX 4060 Laptop GPU",
             "nvidia geforce rtx 4060 laptop gpu"
         ));
-        assert!(names_match("Intel(R) Arc(TM) Graphics", "Intel Arc Graphics") == false);
+        assert!(!names_match(
+            "Intel(R) Arc(TM) Graphics",
+            "Intel Arc Graphics"
+        ));
         assert!(names_match(
             "AMD Radeon RX 7600S",
             "AMD Radeon RX 7600S (RADV NAVI33)"

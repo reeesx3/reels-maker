@@ -280,6 +280,7 @@ impl ModelManager {
         }
     }
 
+    #[cfg(test)]
     pub fn dir(&self) -> &Path {
         &self.dir
     }

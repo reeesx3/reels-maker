@@ -14,6 +14,11 @@ use crate::about::AboutInfo;
 use crate::hw::{HwInfo, HwService};
 use crate::jobs::JobManager;
 use crate::jobs::model::{JobOptions, JobState, Stage};
+use crate::models::{ModelError, ModelInfo, ModelManager, ModelSpec};
+#[cfg(debug_assertions)]
+use crate::pipeline::transcribe::backend::{GpuRecord, GpuStateStore};
+#[cfg(debug_assertions)]
+use crate::pipeline::transcribe::{TRANSCRIPT_FILE, Transcript};
 use crate::sidecar::Sidecars;
 
 type CmdResult<T> = Result<T, String>;
@@ -104,6 +109,206 @@ pub async fn cancel_job(jobs: State<'_, JobManager>, job_id: String) -> CmdResul
 #[tauri::command]
 pub async fn job_dir(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<String> {
     jobs.job_dir(&job_id).map(|p| p.display().to_string())
+}
+
+// Этап 3: модели whisper.
+
+fn model_spec(model_id: &str) -> CmdResult<&'static ModelSpec> {
+    crate::models::spec(model_id)
+        .ok_or_else(|| ModelError::UnknownModel(model_id.into()).to_string())
+}
+
+/// Модели из таблицы: установлена ли, размер, рекомендована ли для этого компьютера.
+#[tauri::command]
+pub async fn list_models(
+    models: State<'_, Arc<ModelManager>>,
+    hw: State<'_, Arc<HwService>>,
+) -> CmdResult<Vec<ModelInfo>> {
+    let recommended = hw.get(false).await.recommended_model;
+    Ok(models.list(&recommended))
+}
+
+/// «Указать файл модели…»: проверить размер и SHA256 и скопировать в папку моделей.
+/// Исходный файл не трогается. Чужой файл → «Это не файл модели <id>».
+#[tauri::command]
+pub async fn import_model(
+    models: State<'_, Arc<ModelManager>>,
+    hw: State<'_, Arc<HwService>>,
+    model_id: String,
+    path: String,
+) -> CmdResult<ModelInfo> {
+    let spec = model_spec(&model_id)?;
+    models
+        .import(spec, std::path::Path::new(&path))
+        .await
+        .map_err(|e| e.to_string())?;
+    let recommended = hw.get(false).await.recommended_model;
+    Ok(models.info(spec, &recommended))
+}
+
+/// Событие `model://progress` (только debug: загрузка из dev-панели).
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProgress {
+    model_id: String,
+    /// `"waiting"`, `"download"`, `"verify"`.
+    phase: &'static str,
+    done: u64,
+    total: u64,
+}
+
+/// Только debug: скачать модель (dev-панель). Прогресс — событие `model://progress`.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn download_model(
+    app: AppHandle,
+    models: State<'_, Arc<ModelManager>>,
+    hw: State<'_, Arc<HwService>>,
+    model_id: String,
+) -> CmdResult<ModelInfo> {
+    use crate::models::{DownloadEvent, DownloadOptions, EnsureEvent};
+    use tauri::Emitter;
+
+    let spec = model_spec(&model_id)?;
+    let emit = |phase: &'static str, done: u64, total: u64| {
+        let _ = app.emit(
+            "model://progress",
+            ModelProgress {
+                model_id: model_id.clone(),
+                phase,
+                done,
+                total,
+            },
+        );
+    };
+    let on_event = |e: EnsureEvent| match e {
+        EnsureEvent::Waiting => emit("waiting", 0, spec.size),
+        EnsureEvent::Download(DownloadEvent::Progress { done, total }) => {
+            emit("download", done, total)
+        }
+        EnsureEvent::Verifying { done, total } => emit("verify", done, total),
+        EnsureEvent::Download(_) => {}
+    };
+    let opts = DownloadOptions::new(crate::sidecar::CancellationToken::new());
+    models
+        .ensure(spec, &opts, &on_event)
+        .await
+        .map_err(|e| e.to_string())?;
+    let recommended = hw.get(false).await.recommended_model;
+    Ok(models.info(spec, &recommended))
+}
+
+/// Только debug: удалить модель (файл, отметку о хэше, недокачанный `.part`).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn delete_model(models: State<'_, Arc<ModelManager>>, model_id: String) -> CmdResult<()> {
+    let spec = model_spec(&model_id)?;
+    models.delete(spec).await.map_err(|e| e.to_string())
+}
+
+/// Состояние выбора GPU для dev-панели.
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WhisperGpuInfo {
+    /// Модель, для которой считается выбор.
+    model: String,
+    /// Что выберет этап сейчас: `"Vulkan: <устройство> (по LUID)"` или `"CPU: <причина>"`.
+    choice: String,
+    /// Индекс выбранного устройства Vulkan.
+    device_index: Option<u32>,
+    /// Файл `whisper-gpu.json`.
+    state_path: Option<String>,
+    /// Запись как есть.
+    record: Option<GpuRecord>,
+    /// Запись относится к текущему железу и модели (иначе не действует).
+    record_applies: bool,
+}
+
+/// Только debug: какое устройство выберет whisper и что записано в `whisper-gpu.json`.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn whisper_gpu_info(
+    hw: State<'_, Arc<HwService>>,
+    gpu_state: State<'_, GpuStateStore>,
+) -> CmdResult<WhisperGpuInfo> {
+    use crate::pipeline::transcribe::TranscribeDeps;
+    use crate::pipeline::transcribe::backend::{self, Backend};
+
+    let info = hw.get(false).await;
+    let spec = crate::models::choose_model(&info.recommended_model);
+    let key = backend::record_key(&hw.cache_key(&info), spec.id);
+    let record = gpu_state.raw();
+    let applies = record.as_ref().is_some_and(|r| r.key == key);
+    let (force_gpu, _) = TranscribeDeps::debug_flags_from_env();
+    let plan = backend::choose(&info, record.as_ref().filter(|_| applies), force_gpu);
+    let (choice, device_index) = match &plan {
+        Backend::Gpu {
+            device,
+            matched,
+            no_coopmat,
+        } => (
+            format!(
+                "Vulkan: {} (по {}){}",
+                device.name,
+                matched.label(),
+                if *no_coopmat {
+                    ", без матричных ядер"
+                } else {
+                    ""
+                }
+            ),
+            Some(device.index),
+        ),
+        Backend::Cpu { reason } => (format!("CPU: {reason}"), None),
+    };
+    Ok(WhisperGpuInfo {
+        model: spec.id.to_owned(),
+        choice,
+        device_index,
+        state_path: gpu_state.path().map(|p| p.display().to_string()),
+        record,
+        record_applies: applies,
+    })
+}
+
+/// Только debug: «Перепроверить GPU» — удалить `whisper-gpu.json`.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn reset_whisper_gpu(gpu_state: State<'_, GpuStateStore>) -> CmdResult<()> {
+    gpu_state.reset().map_err(|e| e.to_string())
+}
+
+#[cfg(debug_assertions)]
+fn read_transcript(jobs: &JobManager, job_id: &str) -> CmdResult<(std::path::PathBuf, Transcript)> {
+    let dir = jobs.job_dir(job_id)?;
+    let text = std::fs::read_to_string(dir.join(TRANSCRIPT_FILE))
+        .map_err(|e| format!("нет {TRANSCRIPT_FILE}: {e}"))?;
+    let t = serde_json::from_str(&text).map_err(|e| format!("{TRANSCRIPT_FILE}: {e}"))?;
+    Ok((dir, t))
+}
+
+/// Только debug: `transcript.json` задачи (dev-панель показывает первые слова).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn get_transcript(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<Transcript> {
+    read_transcript(&jobs, &job_id).map(|(_, t)| t)
+}
+
+/// Только debug: SRT «одно слово — одна реплика» рядом с `transcript.json`; возвращает путь.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn export_transcript_srt(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+) -> CmdResult<String> {
+    use crate::pipeline::transcribe::srt::{WORDS_SRT_FILE, words_to_srt};
+    let (dir, t) = read_transcript(&jobs, &job_id)?;
+    let path = dir.join(WORDS_SRT_FILE);
+    crate::jobs::fsio::write_atomic(&path, words_to_srt(&t.words).as_bytes(), ".tmp")
+        .map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
 }
 
 // Этапы 8–9: редактирование клипов и трека кадрирования.

@@ -22,6 +22,7 @@
 
 pub mod backend;
 pub mod filter;
+pub mod srt;
 pub mod stderr;
 pub mod words;
 

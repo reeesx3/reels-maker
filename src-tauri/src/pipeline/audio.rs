@@ -318,8 +318,10 @@ mod tests {
         let bytes = std::fs::read(path).unwrap();
         let data = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
         let first = bytes[data..]
-            .chunks_exact(2)
-            .position(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() > 500)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .position(|c| i16::from_le_bytes(*c).unsigned_abs() > 500)
             .unwrap();
         first as f64 / f64::from(SAMPLE_RATE)
     }
