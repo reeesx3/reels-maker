@@ -12,20 +12,35 @@
 //! Правила запуска:
 //! - аргументы передаются только массивом, без склейки в строку и без shell;
 //! - `CREATE_NO_WINDOW`: в release-сборке (GUI-подсистема) иначе мелькали бы консоли;
-//! - у каждого запуска есть таймаут; по таймауту процесс убивается (`kill_on_drop`);
-//! - stdin закрыт, stdout/stderr захватываются целиком.
+//! - у каждого запуска есть таймаут и/или токен отмены; по ним процесс убивается,
+//!   а `kill_on_drop` страхует, если [`SidecarProcess`] просто уронили;
+//! - каждый процесс сразу после запуска попадает в Job Object приложения
+//!   (см. [`kill_on_exit`]): если приложение упало или его сняли через Диспетчер задач,
+//!   Windows убивает и все дочерние процессы;
+//! - stdin закрыт; stdout либо читается построчно ([`SidecarProcess::stdout_lines`]),
+//!   либо собирается целиком в [`SidecarProcess::wait`]; от stderr хранится только хвост
+//!   ([`STDERR_TAIL_BYTES`]) — у ffmpeg и whisper он бывает большим.
 //!
-//! TODO(этап 2): отмена и потоковый вывод. План API:
-//! `Sidecars::spawn(sidecar, args, opts) -> SidecarProcess` с методами
-//! `kill()`, `stdout_lines()` / `stderr_lines()` (поток строк для прогресса ffmpeg/whisper)
-//! и `wait() -> Output`. Тогда `run()` станет обёрткой над `spawn().wait()`, а
-//! `RunOptions` получит токен отмены.
+//! Один [`CancellationToken`] можно отдать нескольким процессам сразу (на этапе 6 рендер
+//! клипов пойдёт параллельно): `cancel()` убивает их все.
+//!
+//! TODO(этап 4): whisper-cli пишет прогресс (`-pp`) в stderr — понадобится
+//! `stderr_lines()`, который отдаёт строки и одновременно пополняет хвост.
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::process::{Child, ChildStdout};
+use tokio::task::JoinHandle;
+pub use tokio_util::sync::CancellationToken;
+
+/// Сколько байт хвоста stderr хранить.
+pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 
 /// Внешняя программа, которую запускает приложение.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +96,8 @@ pub enum SidecarError {
     },
     /// Процесс не уложился в таймаут и был убит.
     Timeout { program: String, after: Duration },
+    /// Сработал токен отмены, процесс убит.
+    Cancelled { program: String },
     /// Ошибка ввода-вывода при ожидании процесса.
     Io {
         program: String,
@@ -106,6 +123,7 @@ impl fmt::Display for SidecarError {
                 "{program} не завершился за {:.1} с и был остановлен",
                 after.as_secs_f64()
             ),
+            Self::Cancelled { program } => write!(f, "{program} остановлен: отмена"),
             Self::Io { program, source } => write!(f, "ошибка при ожидании {program}: {source}"),
         }
     }
@@ -113,7 +131,7 @@ impl fmt::Display for SidecarError {
 
 impl std::error::Error for SidecarError {}
 
-/// Параметры запуска.
+/// Параметры [`Sidecars::run`]: запуск с ожиданием, без отмены.
 #[derive(Debug, Clone)]
 pub struct RunOptions {
     pub timeout: Duration,
@@ -133,12 +151,23 @@ impl RunOptions {
     }
 }
 
+/// Параметры [`Sidecars::spawn`].
+#[derive(Debug, Clone, Default)]
+pub struct SpawnOptions {
+    /// `None` — без ограничения (длинные этапы полагаются на отмену).
+    pub timeout: Option<Duration>,
+    /// Отмена: процесс убивается, `wait()` возвращает [`SidecarError::Cancelled`].
+    pub cancel: Option<CancellationToken>,
+}
+
 /// Результат завершившегося процесса. Ненулевой код возврата — не ошибка запуска:
 /// решает вызывающий код (например, проверке энкодеров нужен stderr упавшего ffmpeg).
 #[derive(Debug)]
 pub struct Output {
     pub status: ExitStatus,
+    /// Пусто, если stdout читали через [`SidecarProcess::stdout_lines`].
     pub stdout: Vec<u8>,
+    /// Хвост stderr, не больше [`STDERR_TAIL_BYTES`].
     pub stderr: Vec<u8>,
     pub elapsed: Duration,
 }
@@ -205,6 +234,21 @@ impl Sidecars {
         let exe = self.path(sidecar)?;
         run_program(&exe, args, opts).await
     }
+
+    /// Запустить программу, не дожидаясь завершения.
+    pub fn spawn<I, S>(
+        &self,
+        sidecar: Sidecar,
+        args: I,
+        opts: SpawnOptions,
+    ) -> Result<SidecarProcess, SidecarError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let exe = self.path(sidecar)?;
+        spawn_program(&exe, args, opts)
+    }
 }
 
 /// `\\?\C:\...` → `C:\...`. Tauri отдаёт resource_dir в «verbatim»-форме; она работает,
@@ -217,13 +261,30 @@ pub fn strip_verbatim(path: &Path) -> PathBuf {
     }
 }
 
-/// Запустить произвольный exe по правилам модуля. Отдельно от [`Sidecars`], чтобы
-/// раннер можно было проверить тестами на системных программах.
+/// Запустить произвольный exe по правилам модуля и дождаться завершения. Отдельно от
+/// [`Sidecars`], чтобы раннер можно было проверить тестами на системных программах.
 pub async fn run_program<I, S>(
     exe: &Path,
     args: I,
     opts: &RunOptions,
 ) -> Result<Output, SidecarError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let opts = SpawnOptions {
+        timeout: Some(opts.timeout),
+        cancel: None,
+    };
+    spawn_program(exe, args, opts)?.wait().await
+}
+
+/// Запустить произвольный exe по правилам модуля.
+pub fn spawn_program<I, S>(
+    exe: &Path,
+    args: I,
+    opts: SpawnOptions,
+) -> Result<SidecarProcess, SidecarError>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -243,31 +304,324 @@ where
     cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
 
     let started = Instant::now();
-    let child = cmd.spawn().map_err(|source| SidecarError::Spawn {
+    let mut child = cmd.spawn().map_err(|source| SidecarError::Spawn {
         program: program.clone(),
         source,
     })?;
+    kill_on_exit::assign(&child);
 
-    // При таймауте future с `child` уничтожается, и kill_on_drop убивает процесс.
-    match tokio::time::timeout(opts.timeout, child.wait_with_output()).await {
-        Ok(Ok(out)) => Ok(Output {
-            status: out.status,
-            stdout: out.stdout,
-            stderr: out.stderr,
-            elapsed: started.elapsed(),
-        }),
-        Ok(Err(source)) => Err(SidecarError::Io { program, source }),
-        Err(_) => Err(SidecarError::Timeout {
-            program,
-            after: opts.timeout,
-        }),
+    let pid = child.id().unwrap_or(0);
+    let stdout = child.stdout.take();
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|err| tokio::spawn(read_tail(err, STDERR_TAIL_BYTES)));
+
+    Ok(SidecarProcess {
+        program,
+        child,
+        pid,
+        started,
+        deadline: opts.timeout.map(|t| started + t),
+        timeout: opts.timeout,
+        cancel: opts.cancel,
+        stdout,
+        stdout_taken: false,
+        stderr_task,
+    })
+}
+
+/// Запущенный процесс. При drop процесс убивается (`kill_on_drop`).
+#[derive(Debug)]
+pub struct SidecarProcess {
+    program: String,
+    child: Child,
+    pid: u32,
+    started: Instant,
+    deadline: Option<Instant>,
+    timeout: Option<Duration>,
+    cancel: Option<CancellationToken>,
+    stdout: Option<ChildStdout>,
+    stdout_taken: bool,
+    stderr_task: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl SidecarProcess {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Построчное чтение stdout (один раз; потом stdout в [`Output`] будет пустым).
+    /// Поток заканчивается, когда процесс закрыл stdout, сработала отмена или вышел
+    /// таймаут; причину и код возврата сообщит [`wait`](Self::wait).
+    pub fn stdout_lines(&mut self) -> Option<StdoutLines> {
+        let out = self.stdout.take()?;
+        self.stdout_taken = true;
+        Some(StdoutLines {
+            reader: BufReader::new(out),
+            buf: Vec::new(),
+            deadline: self.deadline,
+            cancel: self.cancel.clone(),
+        })
+    }
+
+    /// Убить процесс и дождаться, пока он исчезнет. Повторный вызов безопасен.
+    pub async fn kill(&mut self) -> std::io::Result<()> {
+        self.child.kill().await
+    }
+
+    /// Дождаться завершения. По таймауту или отмене процесс убивается.
+    pub async fn wait(mut self) -> Result<Output, SidecarError> {
+        // stdout читаем параллельно с ожиданием, иначе процесс встанет на полном пайпе.
+        let stdout_task = self.stdout.take().map(|out| tokio::spawn(read_all(out)));
+
+        let stopped = tokio::select! {
+            res = self.child.wait() => Ok(res),
+            _ = until(self.deadline) => Err(SidecarError::Timeout {
+                program: self.program.clone(),
+                after: self.timeout.unwrap_or_default(),
+            }),
+            _ = cancelled(self.cancel.as_ref()) => Err(SidecarError::Cancelled {
+                program: self.program.clone(),
+            }),
+        };
+
+        let status = match stopped {
+            Ok(Ok(status)) => status,
+            Ok(Err(source)) => {
+                self.abort_readers(stdout_task);
+                return Err(SidecarError::Io {
+                    program: self.program,
+                    source,
+                });
+            }
+            Err(err) => {
+                // Ошибку kill игнорируем: процесс мог успеть завершиться сам.
+                let _ = self.child.kill().await;
+                self.abort_readers(stdout_task);
+                return Err(err);
+            }
+        };
+
+        let stdout = match stdout_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let stderr = match self.stderr_task.take() {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        debug_assert!(!self.stdout_taken || stdout.is_empty());
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+            elapsed: self.started.elapsed(),
+        })
+    }
+
+    fn abort_readers(&mut self, stdout_task: Option<JoinHandle<Vec<u8>>>) {
+        if let Some(task) = stdout_task {
+            task.abort();
+        }
+        if let Some(task) = self.stderr_task.take() {
+            task.abort();
+        }
+    }
+}
+
+/// Строки stdout запущенного процесса, см. [`SidecarProcess::stdout_lines`].
+#[derive(Debug)]
+pub struct StdoutLines {
+    reader: BufReader<ChildStdout>,
+    buf: Vec<u8>,
+    deadline: Option<Instant>,
+    cancel: Option<CancellationToken>,
+}
+
+impl StdoutLines {
+    /// Следующая строка без `\r\n`; `None` — конец (EOF, отмена или таймаут).
+    /// Невалидный UTF-8 заменяется на `�`, а не роняет чтение.
+    pub async fn next_line(&mut self) -> Option<String> {
+        self.buf.clear();
+        let read = tokio::select! {
+            r = self.reader.read_until(b'\n', &mut self.buf) => r,
+            _ = until(self.deadline) => return None,
+            _ = cancelled(self.cancel.as_ref()) => return None,
+        };
+        match read {
+            Ok(0) | Err(_) => None,
+            Ok(_) => {
+                while matches!(self.buf.last(), Some(b'\n' | b'\r')) {
+                    self.buf.pop();
+                }
+                Some(String::from_utf8_lossy(&self.buf).into_owned())
+            }
+        }
+    }
+}
+
+async fn until(deadline: Option<Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(d.into()).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn cancelled(token: Option<&CancellationToken>) {
+    match token {
+        Some(t) => t.cancelled().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn read_all(mut r: impl AsyncRead + Unpin) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = r.read_to_end(&mut buf).await;
+    buf
+}
+
+/// Читать поток до конца, сохраняя последние `cap` байт.
+async fn read_tail(mut r: impl AsyncRead + Unpin, cap: usize) -> Vec<u8> {
+    let mut tail = TailBuffer::new(cap);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match r.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => tail.push(&chunk[..n]),
+        }
+    }
+    tail.into_vec()
+}
+
+/// Кольцевой буфер: хранит последние `cap` байт.
+#[derive(Debug)]
+struct TailBuffer {
+    buf: VecDeque<u8>,
+    cap: usize,
+}
+
+impl TailBuffer {
+    fn new(cap: usize) -> Self {
+        Self {
+            buf: VecDeque::with_capacity(cap.min(8192)),
+            cap,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        let data = &data[data.len().saturating_sub(self.cap)..];
+        let overflow = (self.buf.len() + data.len()).saturating_sub(self.cap);
+        self.buf.drain(..overflow);
+        self.buf.extend(data);
+    }
+
+    fn into_vec(self) -> Vec<u8> {
+        self.buf.into()
+    }
+}
+
+/// Привязка дочерних процессов к Job Object приложения.
+///
+/// Job Object создаётся один раз (лениво или явно через [`init`](kill_on_exit::init) при
+/// старте) с флагом `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Его хендл не закрывается до
+/// выхода из процесса; когда приложение завершается любым способом — в том числе падает
+/// или снимается через Диспетчер задач, — ОС закрывает хендл и убивает все процессы в
+/// задании. Поэтому ffmpeg и whisper-cli не остаются висеть и не дописывают файлы.
+///
+/// Процесс назначается в задание сразу после `spawn`. Между запуском и назначением есть
+/// короткое окно, в которое процесс ещё не в задании. Это допустимо: ffmpeg, ffprobe и
+/// whisper-cli не порождают своих дочерних процессов, а если приложение упадёт ровно в
+/// это окно, процесс останется сиротой только до своего завершения. Закрыть окно можно
+/// было бы запуском с `CREATE_SUSPENDED` и `ResumeThread`, но std/tokio не отдают хендл
+/// главного потока.
+///
+/// Если создать задание или назначить процесс не удалось (например, политика окружения),
+/// это не ошибка запуска: пишем в stderr и работаем дальше без страховки.
+pub mod kill_on_exit {
+    #[cfg(windows)]
+    mod imp {
+        use std::sync::OnceLock;
+
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
+        };
+        use windows::core::PCWSTR;
+
+        struct Job(HANDLE);
+        // SAFETY: хендл задания — объект ядра; функции Win32 с ним потокобезопасны.
+        unsafe impl Send for Job {}
+        unsafe impl Sync for Job {}
+
+        static JOB: OnceLock<Option<Job>> = OnceLock::new();
+
+        fn job() -> Option<&'static Job> {
+            JOB.get_or_init(|| match create() {
+                Ok(job) => Some(job),
+                Err(e) => {
+                    eprintln!("[sidecar] Job Object не создан: {e}");
+                    None
+                }
+            })
+            .as_ref()
+        }
+
+        fn create() -> windows::core::Result<Job> {
+            // SAFETY: обычные вызовы Win32; структура живёт до конца вызова.
+            unsafe {
+                let handle = CreateJobObjectW(None, PCWSTR::null())?;
+                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const info).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )?;
+                Ok(Job(handle))
+            }
+        }
+
+        pub fn init() -> bool {
+            job().is_some()
+        }
+
+        pub fn assign(child: &tokio::process::Child) {
+            let (Some(job), Some(raw)) = (job(), child.raw_handle()) else {
+                return;
+            };
+            // SAFETY: хендл процесса валиден, пока жив `child`.
+            if let Err(e) = unsafe { AssignProcessToJobObject(job.0, HANDLE(raw)) } {
+                eprintln!("[sidecar] процесс не привязан к Job Object: {e}");
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    mod imp {
+        pub fn init() -> bool {
+            false
+        }
+        pub fn assign(_child: &tokio::process::Child) {}
+    }
+
+    /// Создать задание заранее (при старте приложения). `false` — страховки нет.
+    pub fn init() -> bool {
+        imp::init()
+    }
+
+    pub(super) fn assign(child: &tokio::process::Child) {
+        imp::assign(child);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::TempDir;
+    use crate::test_util::{TempDir, process_alive};
 
     fn system32(exe: &str) -> PathBuf {
         let windir = std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into());
@@ -307,6 +661,17 @@ mod tests {
             s.dir(Sidecar::WhisperCli),
             Path::new("C:\\app\\bin\\whisper")
         );
+    }
+
+    #[test]
+    fn tail_buffer_keeps_last_bytes() {
+        let mut t = TailBuffer::new(5);
+        t.push(b"abc");
+        assert_eq!(t.buf.iter().copied().collect::<Vec<_>>(), b"abc");
+        t.push(b"defg");
+        assert_eq!(t.buf.iter().copied().collect::<Vec<_>>(), b"cdefg");
+        t.push(b"0123456789");
+        assert_eq!(t.into_vec(), b"56789");
     }
 
     /// Путь с кириллицей и пробелами доходит до дочернего процесса без искажений.
@@ -359,6 +724,85 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, SidecarError::Spawn { .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn stdout_lines_stream() {
+        let mut proc = spawn_program(
+            &system32("PING.EXE"),
+            ["-n", "2", "127.0.0.1"],
+            SpawnOptions::default(),
+        )
+        .unwrap();
+        assert!(proc.pid() > 0);
+        let mut lines = proc.stdout_lines().unwrap();
+        let mut count = 0;
+        while let Some(line) = lines.next_line().await {
+            assert!(!line.ends_with('\r'));
+            count += 1;
+        }
+        let out = proc.wait().await.unwrap();
+        assert!(out.success());
+        assert!(out.stdout.is_empty());
+        assert!(count >= 3, "строк: {count}");
+    }
+
+    /// Один токен убивает несколько процессов; процессы исчезают быстро.
+    #[tokio::test]
+    async fn one_token_cancels_many() {
+        let token = CancellationToken::new();
+        let spawn = || {
+            spawn_program(
+                &system32("PING.EXE"),
+                ["-n", "30", "127.0.0.1"],
+                SpawnOptions {
+                    timeout: None,
+                    cancel: Some(token.child_token()),
+                },
+            )
+            .unwrap()
+        };
+        let (a, mut b) = (spawn(), spawn());
+        let pids = [a.pid(), b.pid()];
+        let mut lines = b.stdout_lines().unwrap();
+
+        let canceller = {
+            let token = token.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                token.cancel();
+            })
+        };
+        // Чтение строк прекращается по отмене, даже если процесс ещё пишет.
+        while lines.next_line().await.is_some() {}
+        let started = Instant::now();
+        let (ra, rb) = tokio::join!(a.wait(), b.wait());
+        canceller.await.unwrap();
+        assert!(matches!(ra, Err(SidecarError::Cancelled { .. })), "{ra:?}");
+        assert!(matches!(rb, Err(SidecarError::Cancelled { .. })), "{rb:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        for pid in pids {
+            assert!(!process_alive(pid), "процесс {pid} жив");
+        }
+    }
+
+    #[tokio::test]
+    async fn kill_is_idempotent() {
+        let mut proc = spawn_program(
+            &system32("PING.EXE"),
+            ["-n", "30", "127.0.0.1"],
+            SpawnOptions::default(),
+        )
+        .unwrap();
+        let pid = proc.pid();
+        proc.kill().await.unwrap();
+        let _ = proc.kill().await;
+        assert!(!process_alive(pid));
+    }
+
+    #[test]
+    fn job_object_is_created() {
+        assert!(kill_on_exit::init());
     }
 
     /// Настоящий ffprobe из src-tauri/binaries: запускается без ошибок про DLL.

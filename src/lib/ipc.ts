@@ -91,6 +91,8 @@ export const STAGES: readonly Stage[] = [
 
 export type StageStatus = "pending" | "running" | "done" | "error";
 
+export type JobStatus = "idle" | "running" | "done" | "error" | "cancelled" | "interrupted";
+
 export interface JobOptions {
   /** `"auto"` или код языка (`"ru"`, `"en"`, …). */
   language: "auto" | (string & {});
@@ -108,11 +110,34 @@ export const DEFAULT_JOB_OPTIONS: JobOptions = {
   subtitleStyle: "default",
 };
 
+/** Отпечаток исходника: по нему видно, что файл переместили или изменили. */
+export interface SourceFingerprint {
+  sizeBytes: number;
+  /** mtime, мс Unix-времени. */
+  mtimeMs: number;
+}
+
+export interface StageFailure {
+  stage: Stage;
+  /** По-русски, для пользователя. Подробности — в `job.log` папки задачи. */
+  message: string;
+}
+
+/** `<localAppData>/jobs/<jobId>/state.json`. */
 export interface JobState {
+  schemaVersion: 1;
+  /** `"20261121-153012-a1b2"`: время UTC + короткий суффикс. */
   jobId: string;
   sourcePath: string;
+  source: SourceFingerprint;
+  /** Мс Unix-времени. */
+  createdAt: number;
+  updatedAt: number;
+  status: JobStatus;
+  /** Текущий или последний запущенный этап. */
   stage: Stage;
   stages: Record<Stage, StageStatus>;
+  error?: StageFailure;
   options: JobOptions;
 }
 
@@ -127,6 +152,9 @@ export interface ProgressEvent {
 }
 
 export const PROGRESS_EVENT = "job://progress";
+
+/** Событие `job://state`: полный `JobState` при каждой смене статуса задачи или этапа. */
+export const JOB_STATE_EVENT = "job://state";
 
 /** Сведения о железе (`get_hw_info`), кэшируются в `<appData>/hw.json`. */
 export type GpuVendor = "nvidia" | "amd" | "intel" | "other";
@@ -203,7 +231,7 @@ export interface HwInfo {
   forcedCpu: boolean;
 }
 
-/** Метаданные исходника (ffprobe). На этапе 2 — `source.json`. */
+/** Метаданные исходника (ffprobe), `source.json` задачи. */
 export interface AudioInfo {
   codec: string;
   sampleRate: number;
@@ -272,21 +300,37 @@ export const getAbout = (): Promise<AboutInfo> => invoke<AboutInfo>("get_about")
 
 /**
  * DEV-ONLY: команда зарегистрирована только в debug-сборке (`cfg(debug_assertions)`),
- * в release вызов вернёт ошибку. Используется dev-панелью; в пайплайне probe
- * запускается на этапе 2.
+ * в release вызов вернёт ошибку. Используется dev-панелью; в пайплайне probe — первый
+ * этап задачи.
  */
 export const probeFile = (path: string): Promise<SourceInfo> =>
   invoke<SourceInfo>("probe_file", { path });
 
+/** Проверяет, что файл есть, создаёт папку задачи и `state.json` (`idle`). Ничего не запускает. */
 export const createJob = (path: string, options: JobOptions): Promise<JobState> =>
   invoke<JobState>("create_job", { path, options });
 
 export const getJob = (jobId: string): Promise<JobState> => invoke<JobState>("get_job", { jobId });
 
+/** Все задачи, новые сверху. Повреждённые `state.json` пропускаются. */
+export const listJobs = (): Promise<JobState[]> => invoke<JobState[]>("list_jobs");
+
+/** Удалить папку задачи. Для идущей задачи — ошибка. */
+export const deleteJob = (jobId: string): Promise<void> => invoke<void>("delete_job", { jobId });
+
+/**
+ * Запустить обработку; возвращается сразу после старта, дальше — события `job://state` и
+ * `job://progress`. С `fromStage` этот этап и следующие сбрасываются; без — с первого
+ * не `done`. Одновременно идёт одна задача: для другой вернётся ошибка.
+ */
 export const runPipeline = (jobId: string, fromStage?: Stage): Promise<void> =>
   invoke<void>("run_pipeline", { jobId, fromStage: fromStage ?? null });
 
+/** Возвращается, когда процессы убиты и состояние записано. Повторный вызов безопасен. */
 export const cancelJob = (jobId: string): Promise<void> => invoke<void>("cancel_job", { jobId });
+
+/** DEV-ONLY (как `probeFile`): путь к папке задачи. */
+export const jobDir = (jobId: string): Promise<string> => invoke<string>("job_dir", { jobId });
 
 export const updateClip = (jobId: string, clip: Clip): Promise<void> =>
   invoke<void>("update_clip", { jobId, clip });
@@ -308,6 +352,9 @@ export const setSettings = (settings: Settings): Promise<void> =>
 
 export const onProgress = (cb: (event: ProgressEvent) => void): Promise<UnlistenFn> =>
   listen<ProgressEvent>(PROGRESS_EVENT, (e) => cb(e.payload));
+
+export const onJobState = (cb: (state: JobState) => void): Promise<UnlistenFn> =>
+  listen<JobState>(JOB_STATE_EVENT, (e) => cb(e.payload));
 
 // ---------------------------------------------------------------------------
 // Ввод файла

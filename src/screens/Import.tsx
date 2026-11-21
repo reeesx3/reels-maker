@@ -1,16 +1,29 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { AboutDialog } from "../components/AboutDialog";
 import { DropZone } from "../components/DropZone";
+import { JobCard } from "../components/JobCard";
 import { DevPanel } from "../dev/DevPanel";
 import { errorText } from "../lib/format";
-import { VIDEO_EXTENSIONS, getHwInfo, pickVideoFile, type HwInfo } from "../lib/ipc";
+import {
+  createJob,
+  DEFAULT_JOB_OPTIONS,
+  deleteJob,
+  getHwInfo,
+  listJobs,
+  onJobState,
+  pickVideoFile,
+  runPipeline,
+  VIDEO_EXTENSIONS,
+  type HwInfo,
+  type JobState,
+  type UnlistenFn,
+} from "../lib/ipc";
+import { fileName } from "../lib/jobs";
 import { useAppStore } from "../store/app";
 
 const VIDEO_PATH_RE = new RegExp(`\\.(${VIDEO_EXTENSIONS.join("|")})$`, "i");
 const EXTENSIONS_LABEL = VIDEO_EXTENSIONS.map((ext) => ext.toUpperCase()).join(", ");
-
-const fileName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
 const formatHw = ({ os, osVersion, arch, bestEncoder }: HwInfo): string =>
   [
@@ -29,15 +42,77 @@ export function Import() {
   const setError = useAppStore((s) => s.setError);
   const setHwInfo = useAppStore((s) => s.setHwInfo);
   const resetSource = useAppStore((s) => s.resetSource);
+  const openJob = useAppStore((s) => s.openJob);
 
   const [hwError, setHwError] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [jobs, setJobs] = useState<JobState[]>([]);
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     getHwInfo()
       .then(setHwInfo)
       .catch((err: unknown) => setHwError(errorText(err)));
   }, [setHwInfo]);
+
+  const refreshJobs = useCallback(() => {
+    listJobs()
+      .then(setJobs)
+      .catch((err: unknown) => console.error("Не удалось прочитать задачи", err));
+  }, []);
+
+  // Список задач перечитывается при каждой смене состояния любой задачи.
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: UnlistenFn | undefined;
+    refreshJobs();
+    onJobState(() => refreshJobs())
+      .then((fn) => (disposed ? fn() : (unlisten = fn)))
+      .catch((err: unknown) => console.error("Не удалось подписаться на задачи", err));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [refreshJobs]);
+
+  const unfinished = jobs.filter((j) => j.status !== "done");
+
+  /** Запустить задачу и открыть экран прогресса. */
+  const run = async (action: () => Promise<string>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      openJob(await action());
+    } catch (err) {
+      setError(errorText(err));
+      refreshJobs();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStart = (path: string) =>
+    run(async () => {
+      const job = await createJob(path, DEFAULT_JOB_OPTIONS);
+      await runPipeline(job.jobId);
+      resetSource();
+      return job.jobId;
+    });
+
+  const handleContinue = (jobId: string) =>
+    run(async () => {
+      await runPipeline(jobId);
+      return jobId;
+    });
+
+  const handleDelete = async (jobId: string) => {
+    try {
+      await deleteJob(jobId);
+    } catch (err) {
+      setError(errorText(err));
+    }
+    refreshJobs();
+  };
 
   const acceptPath = (path: string) => {
     if (VIDEO_PATH_RE.test(path)) {
@@ -90,6 +165,14 @@ export function Import() {
                 {sourcePath}
               </p>
               <div className="flex gap-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleStart(sourcePath)}
+                  className="btn-primary disabled:opacity-50"
+                >
+                  Начать
+                </button>
                 <button type="button" onClick={resetSource} className="btn-secondary">
                   Сбросить
                 </button>
@@ -128,6 +211,24 @@ export function Import() {
           >
             {error}
           </p>
+        )}
+
+        {unfinished.length > 0 && (
+          <section className="flex w-full max-w-3xl flex-col gap-3">
+            <h2 className="text-sm tracking-wide text-zinc-400 uppercase">Незавершённые задачи</h2>
+            <ul className="flex flex-col gap-2">
+              {unfinished.map((job) => (
+                <JobCard
+                  key={job.jobId}
+                  job={job}
+                  busy={busy}
+                  onOpen={() => openJob(job.jobId)}
+                  onContinue={() => void handleContinue(job.jobId)}
+                  onDelete={() => void handleDelete(job.jobId)}
+                />
+              ))}
+            </ul>
+          </section>
         )}
 
         {import.meta.env.DEV && <DevPanel sourcePath={sourcePath} />}

@@ -1,9 +1,11 @@
-//! Стадии пайплайна обработки видео. Пока пустые модули.
+//! Стадии пайплайна обработки видео. Пока реализован только probe; остальные этапы —
+//! заглушки в `jobs::stages`.
 
-/// Чтение метаданных исходника (ffprobe).
-/// До этапа 2 вызывается только из debug-команды `probe_file`.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+/// Чтение метаданных исходника (ffprobe) → `source.json`.
 pub mod probe;
+
+/// Прогресс ffmpeg (`-progress pipe:1`) и ETA.
+pub mod progress;
 
 /// Извлечение аудиодорожки.
 pub mod audio {}
