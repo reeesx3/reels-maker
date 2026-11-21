@@ -258,6 +258,22 @@ pub async fn detect(
     info
 }
 
+/// Источник сведений о железе для этапов (тесты подставляют свой).
+pub trait HwProvider: Send + Sync {
+    /// Сведения о железе и ключ кэша для них.
+    fn hw(&self) -> std::pin::Pin<Box<dyn Future<Output = (HwInfo, String)> + Send + '_>>;
+}
+
+impl HwProvider for HwService {
+    fn hw(&self) -> std::pin::Pin<Box<dyn Future<Output = (HwInfo, String)> + Send + '_>> {
+        Box::pin(async move {
+            let info = self.get(false).await;
+            let key = self.cache_key(&info);
+            (info, key)
+        })
+    }
+}
+
 /// Состояние Tauri: последнее определение и замок, чтобы два вызова не проверяли
 /// энкодеры одновременно (второй ждёт первого и получает его результат).
 pub struct HwService {

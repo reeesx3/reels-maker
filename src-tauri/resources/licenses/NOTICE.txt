@@ -19,3 +19,13 @@ whisper.cpp (whisper-cli.exe, whisper.dll, ggml*.dll)
   Версия:      v1.9.5 (d1be6fde11ac6e0407606b4e42fe72d34add8037)
   Лицензия:    MIT (whisper.cpp-MIT.txt)
   Исходники:   https://github.com/ggml-org/whisper.cpp/tree/v1.9.5
+
+Silero VAD (bin\whisper\ggml-silero-v6.2.0.bin) — модель определения речи
+  Версия:      v6.2.0, в формате ggml для whisper.cpp
+  Файл:        https://huggingface.co/ggml-org/whisper-vad (ревизия 9ffd54a1e1ee413ddf265af9913beaf518d1639b)
+  Лицензия:    MIT (silero-vad-MIT.txt)
+  Исходники:   https://github.com/snakers4/silero-vad
+
+Модели распознавания речи whisper (ggml-*.bin) в установщик не входят:
+приложение скачивает их при первой задаче с https://huggingface.co/ggerganov/whisper.cpp
+(лицензия MIT) и проверяет SHA256.

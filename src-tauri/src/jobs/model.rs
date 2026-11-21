@@ -152,12 +152,26 @@ pub struct SourceFingerprint {
     pub mtime_ms: u64,
 }
 
+/// Код ошибки этапа: по нему UI показывает нужную кнопку.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureCode {
+    /// Модель не скачалась (нет сети) — «Повторить» / «Указать файл модели…».
+    ModelDownload,
+    /// Модель скачалась битой — те же кнопки.
+    ModelCorrupt,
+    /// Не хватает места на диске.
+    DiskFull,
+}
+
 /// `error` в `state.json`: текст по-русски, для пользователя.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StageFailure {
     pub stage: Stage,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<FailureCode>,
 }
 
 /// Параметры задачи (UI выбора — этап 9).
@@ -278,11 +292,15 @@ impl JobState {
         }
     }
 
-    pub fn stage_failed(&mut self, stage: Stage, message: String) {
+    pub fn stage_failed(&mut self, stage: Stage, message: String, code: Option<FailureCode>) {
         self.stage = stage;
         self.stages.set(stage, StageStatus::Error);
         self.status = JobStatus::Error;
-        self.error = Some(StageFailure { stage, message });
+        self.error = Some(StageFailure {
+            stage,
+            message,
+            code,
+        });
     }
 
     /// Отмена или закрытие окна: идущий этап → `pending`, готовые остаются `done`.
@@ -349,10 +367,25 @@ mod tests {
         assert_eq!(v["options"]["clipCount"], 5);
         assert!(v.get("error").is_none());
 
-        j.stage_failed(Stage::Audio, "текст".into());
+        j.stage_failed(Stage::Audio, "текст".into(), None);
         let v = serde_json::to_value(&j).unwrap();
         assert_eq!(v["error"]["stage"], "audio");
         assert_eq!(v["error"]["message"], "текст");
+        assert!(v["error"].get("code").is_none());
+        let back: JobState = serde_json::from_value(v).unwrap();
+        assert_eq!(back, j);
+
+        j.stage_failed(
+            Stage::Transcribe,
+            "нет сети".into(),
+            Some(FailureCode::ModelDownload),
+        );
+        let v = serde_json::to_value(&j).unwrap();
+        assert_eq!(v["error"]["code"], "model_download");
+        assert_eq!(
+            serde_json::to_value(FailureCode::DiskFull).unwrap(),
+            "disk_full"
+        );
         let back: JobState = serde_json::from_value(v).unwrap();
         assert_eq!(back, j);
     }
@@ -394,7 +427,7 @@ mod tests {
         j.stage_started(Stage::Audio);
         j.stage_done(Stage::Audio);
         j.stage_started(Stage::Transcribe);
-        j.stage_failed(Stage::Transcribe, "ошибка".into());
+        j.stage_failed(Stage::Transcribe, "ошибка".into(), None);
         assert_eq!(j.status, JobStatus::Error);
         assert_eq!(statuses(&j), [D, D, E, P, P, P, P]);
 

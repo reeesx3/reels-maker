@@ -138,7 +138,7 @@ impl JobManager {
                 Some(stage),
                 &format!("исходник не прошёл проверку: {}", state.source_path),
             );
-            state.stage_failed(stage, message.clone());
+            state.stage_failed(stage, message.clone(), None);
             self.save(&mut state);
             return Err(message);
         }
@@ -286,7 +286,11 @@ impl JobManager {
                     self.clear_outputs(&dir, stage);
                     break;
                 }
-                Err(StageError::Failed { message, detail }) => {
+                Err(StageError::Failed {
+                    message,
+                    detail,
+                    code,
+                }) => {
                     self.clear_outputs(&dir, stage);
                     let mut text = format!("ошибка через {secs:.1} с: {message}");
                     if let Some(d) = detail {
@@ -294,7 +298,7 @@ impl JobManager {
                         text.push_str(&d);
                     }
                     log.write(Some(stage), &text);
-                    state.stage_failed(stage, message);
+                    state.stage_failed(stage, message, code);
                     self.save(&mut state);
                     return;
                 }

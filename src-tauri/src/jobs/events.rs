@@ -86,6 +86,15 @@ impl Progress {
         }
     }
 
+    /// Начать новую фазу этапа (например, загрузка модели → распознавание): процент
+    /// дальше идёт с нуля, ETA считается заново.
+    pub fn new_phase(&self) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.eta = EtaEstimator::new(Instant::now());
+            inner.last_emit = None;
+        }
+    }
+
     /// Сообщить процент (0–100) и необязательный текст.
     pub fn report(&self, pct: f64, message: Option<&str>) {
         self.report_at(pct, message, Instant::now());

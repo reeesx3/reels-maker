@@ -17,6 +17,18 @@ const VERSIONS_JSON: &str = include_str!("../binaries/versions.json");
 struct Versions {
     ffmpeg: FfmpegVersions,
     whisper: WhisperVersions,
+    whisper_vad: VadVersions,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VadVersions {
+    name: String,
+    file: String,
+    revision: String,
+    url: String,
+    source_url: String,
+    license: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,11 +84,12 @@ pub struct AboutInfo {
 }
 
 /// Файлы в `resources/licenses/` в порядке показа.
-const LICENSE_FILES: [(&str, &str); 4] = [
+const LICENSE_FILES: [(&str, &str); 5] = [
     ("NOTICE.txt", "Сторонние программы"),
     ("GPL-3.0.txt", "GNU GPL версии 3 (FFmpeg)"),
     ("GPL-2.0.txt", "GNU GPL версии 2 (x264)"),
     ("whisper.cpp-MIT.txt", "MIT (whisper.cpp)"),
+    ("silero-vad-MIT.txt", "MIT (Silero VAD)"),
 ];
 
 fn versions() -> Versions {
@@ -113,6 +126,18 @@ fn components(sidecars: &Sidecars) -> Vec<Component> {
             build: "собран из исходников: Vulkan + CPU".into(),
             build_url: None,
             found: sidecars.path(Sidecar::WhisperCli).is_ok(),
+        },
+        Component {
+            name: v.whisper_vad.name,
+            version: format!("ревизия {}", &v.whisper_vad.revision[..10]),
+            license: v.whisper_vad.license,
+            source_url: v.whisper_vad.source_url,
+            build: "модель ggml из ggml-org/whisper-vad".into(),
+            build_url: Some(v.whisper_vad.url),
+            found: sidecars
+                .dir(Sidecar::WhisperCli)
+                .join(&v.whisper_vad.file)
+                .is_file(),
         },
     ]
 }
@@ -160,6 +185,11 @@ mod tests {
         assert!(v.ffmpeg.version.starts_with('n'));
         assert!(v.whisper.version.starts_with('v'));
         assert_eq!(v.whisper.commit.len(), 40);
+        assert_eq!(
+            v.whisper_vad.file,
+            crate::pipeline::transcribe::VAD_MODEL_FILE
+        );
+        assert_eq!(v.whisper_vad.revision.len(), 40);
     }
 
     #[test]
@@ -171,6 +201,7 @@ mod tests {
         assert!(texts[1].text.contains("Version 3"));
         assert!(texts[2].text.contains("Version 2"));
         assert!(texts[3].text.contains("MIT License"));
+        assert!(texts[4].text.contains("Silero Team"));
     }
 
     #[test]

@@ -19,5 +19,22 @@
     "repo": "https://github.com/ggml-org/whisper.cpp.git",
     "sourceUrl": "https://github.com/ggml-org/whisper.cpp/tree/v1.9.5",
     "license": "MIT"
+  },
+  "whisperVad": {
+    "name": "Silero VAD v6.2.0 (ggml)",
+    "file": "ggml-silero-v6.2.0.bin",
+    "repo": "ggml-org/whisper-vad",
+    "revision": "9ffd54a1e1ee413ddf265af9913beaf518d1639b",
+    "url": "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin",
+    "size": 885098,
+    "sha256": "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
+    "sourceUrl": "https://github.com/snakers4/silero-vad",
+    "license": "MIT"
+  },
+  "whisperModels": {
+    "repo": "ggerganov/whisper.cpp",
+    "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
+    "treeUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1",
+    "license": "MIT"
   }
 }

@@ -5,6 +5,8 @@
 //! Аргументы-объекты ещё не реализованных команд пока `serde_json::Value`: настоящие
 //! структуры появятся вместе с реализацией команды на соответствующем этапе.
 
+use std::sync::Arc;
+
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 
@@ -23,7 +25,10 @@ fn not_implemented<T>(stage: &str) -> CmdResult<T> {
 /// Сведения о железе. По умолчанию — кэш или результат идущего фонового определения;
 /// `refresh: true` — проверить заново (секунды: пробное кодирование энкодерами).
 #[tauri::command]
-pub async fn get_hw_info(hw: State<'_, HwService>, refresh: Option<bool>) -> CmdResult<HwInfo> {
+pub async fn get_hw_info(
+    hw: State<'_, Arc<HwService>>,
+    refresh: Option<bool>,
+) -> CmdResult<HwInfo> {
     Ok(hw.get(refresh.unwrap_or(false)).await)
 }
 
