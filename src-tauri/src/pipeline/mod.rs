@@ -6,8 +6,6 @@
 pub mod probe;
 
 /// Прогресс ffmpeg (`-progress pipe:1`) и ETA.
-// TODO(этап 2, шаг 3): убрать allow, когда раннер задач начнёт пользоваться модулем.
-#[allow(dead_code)]
 pub mod progress;
 
 /// Извлечение аудиодорожки.

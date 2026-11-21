@@ -351,11 +351,6 @@ impl SidecarProcess {
         self.pid
     }
 
-    /// Имя exe (для логов).
-    pub fn program(&self) -> &str {
-        &self.program
-    }
-
     /// Построчное чтение stdout (один раз; потом stdout в [`Output`] будет пустым).
     /// Поток заканчивается, когда процесс закрыл stdout, сработала отмена или вышел
     /// таймаут; причину и код возврата сообщит [`wait`](Self::wait).
