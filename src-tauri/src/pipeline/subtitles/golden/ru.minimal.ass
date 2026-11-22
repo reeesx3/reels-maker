@@ -1,0 +1,53 @@
+[Script Info]
+; Reels Maker: субтитры клипа, стиль minimal
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Word,Inter SemiBold,72,&H00D2D2D2,&H00FFFFFF,&H40000000,&H90000000,0,0,0,0,100,100,0,0,1,3,2,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.15,0:00:00.85,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}Привет!
+Dialogue: 0,0:00:01.09,0:00:02.36,Word,,0,0,0,,{\an5\pos(381.1,1150)\blur6\1c&HFFFFFF&\t(550,551,\1c&HD2D2D2&)}Сегодня
+Dialogue: 0,0:00:01.09,0:00:02.36,Word,,0,0,0,,{\an5\pos(676.5,1150)\blur6\t(550,551,\1c&HFFFFFF&)}расскажу
+Dialogue: 0,0:00:02.36,0:00:03.45,Word,,0,0,0,,{\an5\pos(330.9,1150)\blur6\1c&HFFFFFF&\t(320,321,\1c&HD2D2D2&)}как
+Dialogue: 0,0:00:02.36,0:00:03.45,Word,,0,0,0,,{\an5\pos(600,1150)\blur6\t(320,321,\1c&HFFFFFF&)}монтировать
+Dialogue: 0,0:00:03.45,0:00:04.26,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}вертикальные
+Dialogue: 0,0:00:04.26,0:00:06.05,Word,,0,0,0,,{\an5\pos(320.2,1150)\blur6\1c&HFFFFFF&\t(500,501,\1c&HD2D2D2&)}ролики
+Dialogue: 0,0:00:04.26,0:00:06.05,Word,,0,0,0,,{\an5\pos(479.4,1150)\blur6\t(500,501,\1c&HFFFFFF&)\t(770,771,\1c&HD2D2D2&)}за
+Dialogue: 0,0:00:04.26,0:00:06.05,Word,,0,0,0,,{\an5\pos(596.6,1150)\blur6\t(770,771,\1c&HFFFFFF&)\t(1150,1151,\1c&HD2D2D2&)}пять
+Dialogue: 0,0:00:04.26,0:00:06.05,Word,,0,0,0,,{\an5\pos(775.6,1150)\blur6\t(1150,1151,\1c&HFFFFFF&)}минут
+Dialogue: 0,0:00:06.29,0:00:07.98,Word,,0,0,0,,{\an5\pos(336.2,1150)\blur6\1c&HFFFFFF&\t(380,381,\1c&HD2D2D2&)}Ёжик
+Dialogue: 0,0:00:06.29,0:00:07.98,Word,,0,0,0,,{\an5\pos(449.4,1150)\blur6\t(380,381,\1c&HFFFFFF&)\t(600,601,\1c&HD2D2D2&)}в
+Dialogue: 0,0:00:06.29,0:00:07.98,Word,,0,0,0,,{\an5\pos(594.1,1150)\blur6\t(600,601,\1c&HFFFFFF&)\t(1370,1371,\1c&HD2D2D2&)}тумане
+Dialogue: 0,0:00:06.29,0:00:07.98,Word,,0,0,0,,{\an5\pos(772.8,1150)\blur6\t(1370,1371,\1c&HFFFFFF&)}это
+Dialogue: 0,0:00:07.98,0:00:09.40,Word,,0,0,0,,{\an5\pos(405.7,1150)\blur6\1c&HFFFFFF&\t(720,721,\1c&HD2D2D2&)}классика
+Dialogue: 0,0:00:07.98,0:00:09.40,Word,,0,0,0,,{\an5\pos(690.3,1150)\blur6\t(720,721,\1c&HFFFFFF&)}правда?
+Dialogue: 0,0:00:09.64,0:00:11.40,Word,,0,0,0,,{\an5\pos(365.3,1150)\blur6\1c&HFFFFFF&\t(830,831,\1c&HD2D2D2&)}Главное
+Dialogue: 0,0:00:09.64,0:00:11.40,Word,,0,0,0,,{\an5\pos(543.8,1150)\blur6\t(830,831,\1c&HFFFFFF&)\t(1100,1101,\1c&HD2D2D2&)}не
+Dialogue: 0,0:00:09.64,0:00:11.40,Word,,0,0,0,,{\an5\pos(718.5,1150)\blur6\t(1100,1101,\1c&HFFFFFF&)}бояться
+Dialogue: 0,0:00:11.40,0:00:12.34,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\fscx87.1\1c&HFFFFFF&}достопримечательности
+Dialogue: 0,0:00:12.34,0:00:13.50,Word,,0,0,0,,{\an5\pos(413.9,1150)\blur6\1c&HFFFFFF&\t(550,551,\1c&HD2D2D2&)}снимаем
+Dialogue: 0,0:00:12.34,0:00:13.50,Word,,0,0,0,,{\an5\pos(687.4,1150)\blur6\t(550,551,\1c&HFFFFFF&)}широко
+Dialogue: 0,0:00:13.50,0:00:14.85,Word,,0,0,0,,{\an5\pos(313.3,1150)\blur6\1c&HFFFFFF&\t(210,211,\1c&HD2D2D2&)}а
+Dialogue: 0,0:00:13.50,0:00:14.85,Word,,0,0,0,,{\an5\pos(447.1,1150)\blur6\t(210,211,\1c&HFFFFFF&)\t(650,651,\1c&HD2D2D2&)}людей
+Dialogue: 0,0:00:13.50,0:00:14.85,Word,,0,0,0,,{\an5\pos(673.8,1150)\blur6\t(650,651,\1c&HFFFFFF&)}крупно
+Dialogue: 0,0:00:15.09,0:00:15.96,Word,,0,0,0,,{\an5\pos(462.7,1150)\blur6\1c&HFFFFFF&\t(600,601,\1c&HD2D2D2&)}Экономия
+Dialogue: 0,0:00:15.09,0:00:15.96,Word,,0,0,0,,{\an5\pos(704.2,1150)\blur6\t(600,601,\1c&HFFFFFF&)}50%
+Dialogue: 0,0:00:15.96,0:00:16.62,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}времени
+Dialogue: 0,0:00:16.62,0:00:17.43,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}«серьёзно»!
+Dialogue: 0,0:00:17.67,0:00:18.91,Word,,0,0,0,,{\an5\pos(329.1,1150)\blur6\1c&HFFFFFF&\t(220,221,\1c&HD2D2D2&)}А
+Dialogue: 0,0:00:17.67,0:00:18.91,Word,,0,0,0,,{\an5\pos(418.4,1150)\blur6\t(220,221,\1c&HFFFFFF&)\t(540,541,\1c&HD2D2D2&)}что
+Dialogue: 0,0:00:17.67,0:00:18.91,Word,,0,0,0,,{\an5\pos(629.3,1150)\blur6\t(540,541,\1c&HFFFFFF&)}дальше?!
+Dialogue: 0,0:00:19.15,0:00:19.53,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}Йога
+Dialogue: 0,0:00:19.53,0:00:20.78,Word,,0,0,0,,{\an5\pos(312.3,1150)\blur6\1c&HFFFFFF&\t(330,331,\1c&HD2D2D2&)}для
+Dialogue: 0,0:00:19.53,0:00:20.78,Word,,0,0,0,,{\an5\pos(576.7,1150)\blur6\t(330,331,\1c&HFFFFFF&)\t(1040,1041,\1c&HD2D2D2&)}монтажёров
+Dialogue: 0,0:00:19.53,0:00:20.78,Word,,0,0,0,,{\an5\pos(804.4,1150)\blur6\t(1040,1041,\1c&HFFFFFF&)}и
+Dialogue: 0,0:00:20.78,0:00:22.08,Word,,0,0,0,,{\an5\pos(423.8,1150)\blur6\1c&HFFFFFF&\t(600,601,\1c&HD2D2D2&)}\{фигурные\}
+Dialogue: 0,0:00:20.78,0:00:22.08,Word,,0,0,0,,{\an5\pos(728.7,1150)\blur6\t(600,601,\1c&HFFFFFF&)}скобки

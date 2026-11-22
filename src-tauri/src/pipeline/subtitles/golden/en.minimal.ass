@@ -1,0 +1,54 @@
+[Script Info]
+; Reels Maker: субтитры клипа, стиль minimal
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Word,Inter SemiBold,72,&H00D2D2D2,&H00FFFFFF,&H40000000,&H90000000,0,0,0,0,100,100,0,0,1,3,2,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.15,0:00:01.07,Word,,0,0,0,,{\an5\pos(444.7,1150)\blur6\1c&HFFFFFF&\t(270,271,\1c&HD2D2D2&)}Hi
+Dialogue: 0,0:00:00.15,0:00:01.07,Word,,0,0,0,,{\an5\pos(578.4,1150)\blur6\t(270,271,\1c&HFFFFFF&)}there!
+Dialogue: 0,0:00:01.31,0:00:02.77,Word,,0,0,0,,{\an5\pos(347.6,1150)\blur6\1c&HFFFFFF&\t(430,431,\1c&HD2D2D2&)}Today
+Dialogue: 0,0:00:01.31,0:00:02.77,Word,,0,0,0,,{\an5\pos(490.7,1150)\blur6\t(430,431,\1c&HFFFFFF&)\t(760,761,\1c&HD2D2D2&)}I'll
+Dialogue: 0,0:00:01.31,0:00:02.77,Word,,0,0,0,,{\an5\pos(620.2,1150)\blur6\t(760,761,\1c&HFFFFFF&)\t(1130,1131,\1c&HD2D2D2&)}show
+Dialogue: 0,0:00:01.31,0:00:02.77,Word,,0,0,0,,{\an5\pos(770.6,1150)\blur6\t(1130,1131,\1c&HFFFFFF&)}you
+Dialogue: 0,0:00:02.77,0:00:04.29,Word,,0,0,0,,{\an5\pos(330,1150)\blur6\1c&HFFFFFF&\t(330,331,\1c&HD2D2D2&)}how
+Dialogue: 0,0:00:02.77,0:00:04.29,Word,,0,0,0,,{\an5\pos(437.6,1150)\blur6\t(330,331,\1c&HFFFFFF&)\t(600,601,\1c&HD2D2D2&)}to
+Dialogue: 0,0:00:02.77,0:00:04.29,Word,,0,0,0,,{\an5\pos(529.5,1150)\blur6\t(600,601,\1c&HFFFFFF&)\t(920,921,\1c&HD2D2D2&)}cut
+Dialogue: 0,0:00:02.77,0:00:04.29,Word,,0,0,0,,{\an5\pos(702.5,1150)\blur6\t(920,921,\1c&HFFFFFF&)}vertical
+Dialogue: 0,0:00:04.29,0:00:06.19,Word,,0,0,0,,{\an5\pos(315.8,1150)\blur6\1c&HFFFFFF&\t(490,491,\1c&HD2D2D2&)}videos
+Dialogue: 0,0:00:04.29,0:00:06.19,Word,,0,0,0,,{\an5\pos(456.3,1150)\blur6\t(490,491,\1c&HFFFFFF&)\t(760,761,\1c&HD2D2D2&)}in
+Dialogue: 0,0:00:04.29,0:00:06.19,Word,,0,0,0,,{\an5\pos(554.1,1150)\blur6\t(760,761,\1c&HFFFFFF&)\t(1140,1141,\1c&HD2D2D2&)}five
+Dialogue: 0,0:00:04.29,0:00:06.19,Word,,0,0,0,,{\an5\pos(744,1150)\blur6\t(1140,1141,\1c&HFFFFFF&)}minutes
+Dialogue: 0,0:00:06.43,0:00:07.56,Word,,0,0,0,,{\an5\pos(421.9,1150)\blur6\1c&HFFFFFF&\t(270,271,\1c&HD2D2D2&)}Is
+Dialogue: 0,0:00:06.43,0:00:07.56,Word,,0,0,0,,{\an5\pos(481,1150)\blur6\t(270,271,\1c&HFFFFFF&)\t(540,541,\1c&HD2D2D2&)}it
+Dialogue: 0,0:00:06.43,0:00:07.56,Word,,0,0,0,,{\an5\pos(599.2,1150)\blur6\t(540,541,\1c&HFFFFFF&)}hard?
+Dialogue: 0,0:00:07.80,0:00:08.82,Word,,0,0,0,,{\an5\pos(450.5,1150)\blur6\1c&HFFFFFF&\t(320,321,\1c&HD2D2D2&)}Not
+Dialogue: 0,0:00:07.80,0:00:08.82,Word,,0,0,0,,{\an5\pos(600.2,1150)\blur6\t(320,321,\1c&HFFFFFF&)}really
+Dialogue: 0,0:00:08.89,0:00:10.20,Word,,0,0,0,,{\an5\pos(356,1150)\blur6\1c&HFFFFFF&\t(380,381,\1c&HD2D2D2&)}just
+Dialogue: 0,0:00:08.89,0:00:10.20,Word,,0,0,0,,{\an5\pos(516.4,1150)\blur6\t(380,381,\1c&HFFFFFF&)\t(870,871,\1c&HD2D2D2&)}follow
+Dialogue: 0,0:00:08.89,0:00:10.20,Word,,0,0,0,,{\an5\pos(700.4,1150)\blur6\t(870,871,\1c&HFFFFFF&)}three
+Dialogue: 0,0:00:10.20,0:00:11.83,Word,,0,0,0,,{\an5\pos(371.5,1150)\blur6\1c&HFFFFFF&\t(490,491,\1c&HD2D2D2&)}simple
+Dialogue: 0,0:00:10.20,0:00:11.83,Word,,0,0,0,,{\an5\pos(566,1150)\blur6\t(490,491,\1c&HFFFFFF&)\t(1040,1041,\1c&HD2D2D2&)}steps
+Dialogue: 0,0:00:10.20,0:00:11.83,Word,,0,0,0,,{\an5\pos(734.4,1150)\blur6\t(1040,1041,\1c&HFFFFFF&)}okay
+Dialogue: 0,0:00:12.07,0:00:13.94,Word,,0,0,0,,{\an5\pos(285.8,1150)\blur6\1c&HFFFFFF&\t(560,561,\1c&HD2D2D2&)}First
+Dialogue: 0,0:00:12.07,0:00:13.94,Word,,0,0,0,,{\an5\pos(429.1,1150)\blur6\t(560,561,\1c&HFFFFFF&)\t(940,941,\1c&HD2D2D2&)}pick
+Dialogue: 0,0:00:12.07,0:00:13.94,Word,,0,0,0,,{\an5\pos(554.3,1150)\blur6\t(940,941,\1c&HFFFFFF&)\t(1260,1261,\1c&HD2D2D2&)}the
+Dialogue: 0,0:00:12.07,0:00:13.94,Word,,0,0,0,,{\an5\pos(738.5,1150)\blur6\t(1260,1261,\1c&HFFFFFF&)}moment
+Dialogue: 0,0:00:13.94,0:00:15.32,Word,,0,0,0,,{\an5\pos(447.6,1150)\blur6\1c&HFFFFFF&\t(610,611,\1c&HD2D2D2&)}second
+Dialogue: 0,0:00:13.94,0:00:15.32,Word,,0,0,0,,{\an5\pos(630.5,1150)\blur6\t(610,611,\1c&HFFFFFF&)\t(990,991,\1c&HD2D2D2&)}trim
+Dialogue: 0,0:00:13.94,0:00:15.32,Word,,0,0,0,,{\an5\pos(722.9,1150)\blur6\t(990,991,\1c&HFFFFFF&)}it
+Dialogue: 0,0:00:15.32,0:00:16.58,Word,,0,0,0,,{\an5\pos(436.2,1150)\blur6\1c&HFFFFFF&\t(560,561,\1c&HD2D2D2&)}third
+Dialogue: 0,0:00:15.32,0:00:16.58,Word,,0,0,0,,{\an5\pos(616.4,1150)\blur6\t(560,561,\1c&HFFFFFF&)}export
+Dialogue: 0,0:00:16.82,0:00:17.25,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}That's
+Dialogue: 0,0:00:17.25,0:00:18.83,Word,,0,0,0,,{\an5\pos(296.9,1150)\blur6\1c&HFFFFFF&\t(330,331,\1c&HD2D2D2&)}100%
+Dialogue: 0,0:00:17.25,0:00:18.83,Word,,0,0,0,,{\an5\pos(496.7,1150)\blur6\t(330,331,\1c&HFFFFFF&)\t(930,931,\1c&HD2D2D2&)}doable
+Dialogue: 0,0:00:17.25,0:00:18.83,Word,,0,0,0,,{\an5\pos(739.8,1150)\blur6\t(930,931,\1c&HFFFFFF&)}"right"?!
+Dialogue: 0,0:00:19.07,0:00:19.61,Word,,0,0,0,,{\an5\pos(540,1150)\blur6\1c&HFFFFFF&}Wow
