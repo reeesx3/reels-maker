@@ -3,8 +3,12 @@
 //! ```text
 //! cargo run --example highlights_eval -- <папка задачи | transcript.json>
 //!     [--provider gemini|groq|heuristic] [--count N] [--min S] [--max S]
-//!     [--thinking minimal|low|medium] [--model ID] [--out report.md] [-v]
+//!     [--thinking minimal|low|medium] [--model ID] [--out report.md] [-v] [--replay]
 //! ```
+//!
+//! `--replay` — без сети: взять ответы Gemini из `highlights.raw.json` папки задачи и
+//! заново прогнать разбор, привязку и отбор (сравнение порогов `HighlightParams` на одних
+//! и тех же ответах модели).
 //!
 //! Ключи — как в приложении: Credential Manager, в debug-сборке их перекрывают
 //! `REELS_GEMINI_KEY` / `REELS_GROQ_KEY`. Работают и остальные отладочные переменные
@@ -17,9 +21,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use reels_maker_lib::highlights_api::{
-    ApiKeys, CancellationToken, ClipSpan, Event, Force, HighlightParams, Input, LlmSettings,
-    PROMPT_VERSION, Session, Transcript, build_lines, check_invariants, choose_clips, first_words,
-    gather, sentence_end_at, sentence_start_at, user_agent,
+    ApiKeys, CancellationToken, Candidate, ClipProvider, ClipSpan, Event, Force, Gathered,
+    HighlightParams, Input, LlmSettings, PROMPT_VERSION, Session, Transcript, build_lines,
+    check_invariants, choose_clips, chunk_by_time, first_words, gather, parse_response,
+    sentence_end_at, sentence_start_at, user_agent,
 };
 
 struct Args {
@@ -32,6 +37,7 @@ struct Args {
     model: Option<String>,
     out: Option<PathBuf>,
     verbose: bool,
+    replay: bool,
 }
 
 fn usage() -> ! {
@@ -54,6 +60,7 @@ fn parse_args() -> Args {
         model: None,
         out: None,
         verbose: false,
+        replay: false,
     };
     let mut path = None;
     while let Some(arg) = it.next() {
@@ -67,6 +74,7 @@ fn parse_args() -> Args {
             "--model" => a.model = Some(val()),
             "--out" => a.out = Some(PathBuf::from(val())),
             "-v" | "--verbose" => a.verbose = true,
+            "--replay" => a.replay = true,
             "-h" | "--help" => usage(),
             s if s.starts_with('-') => usage(),
             s => path = Some(PathBuf::from(s)),
@@ -106,6 +114,74 @@ fn load(path: &Path) -> (Transcript, f64, String) {
         .unwrap_or(tr.duration)
         .max(tr.words.last().map_or(0.0, |w| w.end));
     (tr, dur, tr_path.display().to_string())
+}
+
+/// Ответы Gemini из `highlights.raw.json` → кандидаты (части — тот же план по времени).
+fn replay(path: &Path, input: &Input<'_>) -> Gathered {
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    let raw_path = dir.join("highlights.raw.json");
+    let text = std::fs::read_to_string(&raw_path)
+        .unwrap_or_else(|e| panic!("{}: {e}", raw_path.display()));
+    let v: serde_json::Value = serde_json::from_str(&text).expect("highlights.raw.json");
+    let plan = chunk_by_time(input.lines, input.count, input.params);
+    let mut g = Gathered {
+        chunks: plan.len(),
+        ..Default::default()
+    };
+    for r in v["requests"].as_array().into_iter().flatten() {
+        if r["provider"] != "gemini" || r["outcome"] != "ok" {
+            continue;
+        }
+        let label = r["chunk"].as_str().unwrap_or("");
+        let Some(idx) = label
+            .split('/')
+            .next()
+            .and_then(|n| n.trim().parse::<usize>().ok())
+        else {
+            continue;
+        };
+        let Some(chunk) = plan.get(idx - 1) else {
+            eprintln!("часть {label} не совпала с планом — пропущена");
+            continue;
+        };
+        let answer = r["text"].as_str().unwrap_or("");
+        match parse_response(
+            answer,
+            chunk,
+            input.lines,
+            input.words,
+            input.span,
+            input.params,
+        ) {
+            Ok(p) => {
+                for rej in p.rejected {
+                    eprintln!("отброшен ответ модели: {rej}");
+                }
+                g.candidates.extend(p.clips.into_iter().map(|c| Candidate {
+                    start_word: c.start_word,
+                    end_word: c.end_word,
+                    title: c.title,
+                    hook: c.hook,
+                    score: c.score,
+                    reason: c.reason,
+                    provider: ClipProvider::Gemini,
+                    chunk: chunk.index,
+                }));
+                g.chunk_providers.push(ClipProvider::Gemini);
+            }
+            Err(e) => eprintln!("часть {label}: {e}"),
+        }
+        if let Some(m) = r["model"].as_str()
+            && !g.models.iter().any(|x| x == m)
+        {
+            g.models.push(m.to_owned());
+        }
+    }
+    g
 }
 
 fn main() {
@@ -168,9 +244,12 @@ fn main() {
     };
     let cancel = CancellationToken::new();
     let t0 = Instant::now();
-    let gathered = rt
-        .block_on(gather(&input, &llm, &cancel, &report))
-        .unwrap_or_else(|_| panic!("отменено"));
+    let gathered = if args.replay {
+        replay(&args.path, &input)
+    } else {
+        rt.block_on(gather(&input, &llm, &cancel, &report))
+            .unwrap_or_else(|_| panic!("отменено"))
+    };
     let gather_sec = t0.elapsed().as_secs_f64();
     let (out, fell_back) = choose_clips(
         gathered.candidates.clone(),

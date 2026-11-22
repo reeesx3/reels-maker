@@ -23,6 +23,14 @@ const FILLERS: &[&str] = &[
 /// давайте…», «Ну вот, это…», «So, …» — да; «Вот три правила», «Так мы решили» — нет.
 const WEAK_FILLERS: &[&str] = &["вот", "так", "so", "well"];
 
+/// Вводные связки из двух слов, которые срезаются в начале клипа.
+const LEADING_PAIRS: &[(&str, &str)] = &[
+    ("то", "есть"),
+    ("так", "сказать"),
+    ("в", "общем"),
+    ("you", "know"),
+];
+
 fn strip_closers(w: &str) -> &str {
     w.trim_end_matches(|c: char| CLOSERS.contains(&c) || c.is_whitespace())
 }
@@ -48,6 +56,10 @@ pub fn normalize(w: &str) -> String {
 pub fn is_filler(w: &str) -> bool {
     let n = normalize(w);
     FILLERS.contains(&n.as_str())
+}
+
+fn is_weak_filler(w: &str) -> bool {
+    WEAK_FILLERS.contains(&normalize(w).as_str())
 }
 
 /// Слово `i` — паразит в начале клипа (с учётом соседа для слабых связок).
@@ -184,12 +196,21 @@ fn nearest(
     time_of: impl Fn(usize) -> f64,
     ok: impl Fn(usize) -> bool,
 ) -> Option<usize> {
+    nearest_cost(range, |i| (time_of(i) - t).abs(), ok)
+}
+
+/// Индекс с наименьшей стоимостью среди подходящих (при равенстве — более ранний).
+fn nearest_cost(
+    range: impl Iterator<Item = usize>,
+    cost: impl Fn(usize) -> f64,
+    ok: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for i in range {
         if !ok(i) {
             continue;
         }
-        let d = (time_of(i) - t).abs();
+        let d = cost(i);
         if best.is_none_or(|(_, bd)| d < bd - 1e-9) {
             best = Some((i, d));
         }
@@ -198,18 +219,38 @@ fn nearest(
 }
 
 /// Привязать начало: ближайшее начало предложения в окне `start_window` от выбора
-/// модели, иначе начало фразы, иначе как есть.
+/// модели, иначе ближайшее начало предложения не дальше `start_back_extra` назад, иначе
+/// начало фразы, иначе как есть.
 pub fn snap_start(words: &[Word], s: usize, limit_end: usize, p: &HighlightParams) -> usize {
     let t = words[s].start;
     let (lo, hi) = (t + p.start_window.0, t + p.start_window.1);
     let in_window = |j: usize| words[j].start >= lo - 1e-9 && words[j].start <= hi + 1e-9;
     let range = || 0..=limit_end.min(words.len() - 1);
-    nearest(
+    let gap_before = |j: usize| {
+        if j == 0 {
+            f64::INFINITY
+        } else {
+            words[j].start - words[j - 1].end
+        }
+    };
+    nearest_cost(
         range(),
-        t,
-        |j| words[j].start,
+        |j| {
+            (words[j].start - t).abs()
+                + if gap_before(j) < p.prefer_gap {
+                    p.no_gap_penalty
+                } else {
+                    0.0
+                }
+        },
         |j| in_window(j) && sentence_start_at(words, j),
     )
+    .or_else(|| {
+        (0..s)
+            .rev()
+            .take_while(|&j| words[j].start >= t - p.start_back_extra - 1e-9)
+            .find(|&j| sentence_start_at(words, j))
+    })
     .or_else(|| {
         nearest(
             range(),
@@ -227,10 +268,16 @@ pub fn snap_end(words: &[Word], e: usize, from: usize, p: &HighlightParams) -> u
     let (lo, hi) = (t + p.end_window.0, t + p.end_window.1);
     let in_window = |k: usize| words[k].end >= lo - 1e-9 && words[k].end <= hi + 1e-9;
     let range = || from..words.len();
-    nearest(
+    nearest_cost(
         range(),
-        t,
-        |k| words[k].end,
+        |k| {
+            (words[k].end - t).abs()
+                + if pause_after(words, k) < p.prefer_gap {
+                    p.no_gap_penalty
+                } else {
+                    0.0
+                }
+        },
         |k| in_window(k) && sentence_end_at(words, k),
     )
     .or_else(|| {
@@ -337,7 +384,28 @@ pub fn snap_clip(
         }
     }
 
-    while s < e && leading_filler_at(words, s) && fits(s + 1, e) {
+    // Паразиты в начале; «так вот», «ну вот» и т. п. срезаются парой.
+    let mut pair = false;
+    loop {
+        // Связки из двух слов: «то есть», «так сказать», «в общем».
+        if s + 2 <= e && fits(s + 2, e) {
+            let two = (normalize(&words[s].w), normalize(&words[s + 1].w));
+            if LEADING_PAIRS
+                .iter()
+                .any(|(a, b)| *a == two.0 && *b == two.1)
+            {
+                s += 2;
+                pair = false;
+                continue;
+            }
+        }
+        if !(s < e && (leading_filler_at(words, s) || pair) && fits(s + 1, e)) {
+            break;
+        }
+        pair = is_weak_filler(&words[s].w)
+            && words
+                .get(s + 1)
+                .is_some_and(|n| is_weak_filler(&n.w) && !ends_with_comma(&words[s].w));
         s += 1;
     }
 
@@ -558,5 +626,42 @@ pub(crate) mod tests {
         };
         let (s, _) = snap_clip(&w, 0, w.len() - 1, 100.0, span, &p()).unwrap();
         assert_eq!(w[s].w, "w0");
+    }
+
+    #[test]
+    fn filler_pair_is_trimmed_together() {
+        // «Так вот ничего страшного…» — срезается и «Так», и «вот».
+        let mut text = String::from("Конец. Так вот ничего ");
+        for i in 0..40 {
+            text.push_str(&format!("w{i} "));
+        }
+        text.push_str("end.");
+        let w = words_from(&text, 0.4, 0.2, 0.0);
+        let span = ClipSpan {
+            min_sec: 15.0,
+            max_sec: 30.0,
+        };
+        let (s, _) = snap_clip(&w, 1, w.len() - 1, 100.0, span, &p()).unwrap();
+        assert_eq!(w[s].w, "ничего");
+    }
+
+    #[test]
+    fn start_goes_back_to_sentence_start_beyond_window() {
+        // Предложение из 14 слов (7 с), модель выбрала слово после паузы в середине.
+        let mut text =
+            String::from("Конец. Ну то есть у кнопки лайк есть | человек который ее изобрел и ");
+        for i in 0..30 {
+            text.push_str(&format!("w{i} "));
+        }
+        text.push_str("end.");
+        let w = words_from(&text, 0.4, 0.1, 1.2);
+        let s0 = w.iter().position(|x| x.w == "человек").unwrap();
+        let span = ClipSpan {
+            min_sec: 15.0,
+            max_sec: 30.0,
+        };
+        let (s, _) = snap_clip(&w, s0, w.len() - 1, 100.0, span, &p()).unwrap();
+        // Начало предложения «Ну то есть у кнопки…» без «Ну» и «то есть».
+        assert_eq!(w[s].w, "у");
     }
 }
