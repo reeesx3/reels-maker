@@ -212,6 +212,43 @@ cargo run --manifest-path src-tauri/Cargo.toml --example highlights_eval -- <п�
 cargo test --manifest-path src-tauri/Cargo.toml --lib live_ -- --ignored --test-threads=1
 ```
 
+### Субтитры
+
+Этап `subtitles` пишет `subs/<clipId>.ass` для каждого клипа (холст 1080×1920, время от начала
+клипа, текст в безопасной зоне x 192–888, y 288–1248). Шрифты в ASS не встроены — они лежат в
+`src-tauri/resources/fonts/` (в dev-сборке — `src-tauri/target/debug/fonts/`, в установленной
+программе — `<папка программы>\fonts\`) и подключаются явно.
+
+**Превью в dev-панели.** На экране прогресса готовой задачи блок «dev: субтитры»: выбор стиля,
+«Превью субтитров cNN» — ASS выбранным стилем в `preview/` и быстрый кроп 9:16 540×960 без
+субтитров и с вшитыми (открывается сам), плюс команда mpv с кнопкой «Скопировать». Рамка
+безопасной зоны на превью — переменная окружения при запуске приложения:
+
+```powershell
+$env:REELS_SUBS_SAFEZONE = "1"; npm run tauri dev
+```
+
+**Проверка в mpv** (видео без субтитров + ASS + вшитые шрифты, системные Montserrat/Inter не нужны):
+
+```powershell
+mpv "<папка задачи>\preview\c01.916.mp4" --sub-file="<папка задачи>\preview\c01.classic.ass" --sub-fonts-dir="src-tauri\target\debug\fonts"
+```
+
+mpv ставится так: `winget install shinchiro.mpv`.
+
+Файл этапа (`subs\c01.ass`) проверяется так же — поверх `preview\c01.916.mp4`: оба отсчитывают
+время от начала клипа. С ключом `-v` mpv пишет в лог, какие шрифты выбрал libass.
+
+**Golden-файлы** (`src-tauri/src/pipeline/subtitles/golden/`) обновляются только явно, после
+просмотра diff:
+
+```powershell
+$env:REELS_UPDATE_GOLDEN = "1"; cargo test --manifest-path src-tauri/Cargo.toml --lib subtitles::tests::golden_files; Remove-Item Env:REELS_UPDATE_GOLDEN
+```
+
+Интеграционные тесты с ffmpeg (безопасная зона по `bbox`, лог libass, цвета после кодирования):
+`cargo test --manifest-path src-tauri/Cargo.toml --lib subtitles -- --ignored`.
+
 ## Сборка установщика
 
 ```powershell

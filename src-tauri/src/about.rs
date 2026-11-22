@@ -28,7 +28,6 @@ struct FontVersion {
     file: String,
     version: String,
     source_url: String,
-    url: String,
     license: String,
 }
 
@@ -119,8 +118,8 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
         version: f.version,
         license: f.license,
         source_url: f.source_url,
-        build: format!("файл {}", f.file),
-        build_url: Some(f.url),
+        build: format!("файл fonts\\{}", f.file),
+        build_url: None,
     });
     let mut list = vec![
         Component {
