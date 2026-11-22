@@ -603,7 +603,7 @@ mod tests {
         assert!(
             g.starts_with(
                 "[0:v]crop=1214:2160:1312:0,zscale=tin=smpte2084:pin=bt2020:min=bt2020nc:\
-                 rin=tv:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,\
+                 rin=tv:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:desat=0,\
                  zscale=t=bt709:m=bt709:r=tv,format=yuv420p10le,scale=1080:1920:flags=lanczos:\
                  in_color_matrix=bt709:"
             ),

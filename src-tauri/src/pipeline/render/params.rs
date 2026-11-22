@@ -54,9 +54,12 @@ pub struct LoudnessParams {
 /// HDR → SDR тонмаппингом `zscale` + `tonemap`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HdrParams {
-    /// Яркость «белого» SDR в нитах для перевода в линейный свет.
+    /// Яркость «белого» SDR в нитах для перевода в линейный свет: 203 — опорный белый
+    /// HDR по BT.2408 (при 100 картинка темнела: белый 84 % от SDR-эталона).
     pub npl: u32,
-    /// Оператор фильтра `tonemap` (`hable`, `mobius`, `reinhard`…).
+    /// Оператор фильтра `tonemap`. Замер на синтетической шкале (SDR → PQ/HLG с белым
+    /// 203 нит → обратно): `mobius` — белый 97 %, насыщенность 91 %, средняя яркость 98 %
+    /// от SDR; `hable` — 68 / 62 / 71 %, `reinhard` — 89 / 83 / 91 %, `clip` режет блики.
     pub operator: &'static str,
     /// Параметр оператора (`param` фильтра `tonemap`), `None` — по умолчанию.
     pub param: Option<f64>,
@@ -153,8 +156,8 @@ impl Default for RenderParams {
             fade_in_sec: 0.03,
             fade_out_sec: 0.1,
             hdr: HdrParams {
-                npl: 100,
-                operator: "hable",
+                npl: 203,
+                operator: "mobius",
                 param: None,
                 desat: 0.0,
             },
