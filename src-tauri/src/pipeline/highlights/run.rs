@@ -469,6 +469,9 @@ impl Run<'_> {
         };
         let mut fix: Option<String> = None;
         let mut fixed_once = false;
+        // Годные клипы первого ответа, если повтор «исправь» был из-за того, что
+        // отброшенных больше, чем годных: объединяются с ответом на повтор.
+        let mut kept: Vec<Candidate> = Vec::new();
         let mut retries = 0usize;
         let mut attempt = 0u32;
         loop {
@@ -553,7 +556,8 @@ impl Run<'_> {
                                 LlmProvider::Gemini => ClipProvider::Gemini,
                                 LlmProvider::Groq => ClipProvider::Groq,
                             };
-                            return Ok(Ok(p
+                            let rejected = p.rejected.clone();
+                            let cands: Vec<Candidate> = p
                                 .clips
                                 .into_iter()
                                 .map(|c| Candidate {
@@ -566,10 +570,33 @@ impl Run<'_> {
                                     provider,
                                     chunk: chunk.index,
                                 })
-                                .collect()));
+                                .collect();
+                            if !fixed_once && rejected.len() > cands.len() {
+                                fixed_once = true;
+                                fix = Some(format!(
+                                    "{} of your {} clips were rejected: {}. Every clip must last {}-{} seconds. Return the full list again with all clips within this duration.",
+                                    rejected.len(),
+                                    rejected.len() + cands.len(),
+                                    rejected.join("; "),
+                                    inp.span.min_sec,
+                                    inp.span.max_sec
+                                ));
+                                self.log(format!(
+                                    "  отброшено больше, чем годных ({} из {}) — повтор с просьбой исправить",
+                                    rejected.len(),
+                                    rejected.len() + cands.len()
+                                ));
+                                kept = cands;
+                                continue;
+                            }
+                            kept.extend(cands);
+                            return Ok(Ok(kept));
                         }
                         Err(e) => {
                             self.log(format!("  ответ не прошёл проверку: {e}"));
+                            if fixed_once && !kept.is_empty() {
+                                return Ok(Ok(kept));
+                            }
                             if fixed_once {
                                 return Ok(Err(ChainFail {
                                     kind: Some(ProviderError::BadResponse),
@@ -639,6 +666,9 @@ impl Run<'_> {
                             }));
                         }
                         ProviderError::BadResponse => {
+                            if fixed_once && !kept.is_empty() {
+                                return Ok(Ok(kept));
+                            }
                             if fixed_once {
                                 return Ok(Err(ChainFail {
                                     kind: Some(f.kind.clone()),

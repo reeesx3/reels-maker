@@ -80,6 +80,16 @@ pub async fn export_preview(
         .ok_or_else(|| format!("нет клипа {clip_id}"))?;
     let dir = job_dir.join(PREVIEW_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Превью клипов, которых уже нет в clips.json (после пересчёта моментов), удаляются.
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let id = name.strip_suffix(".mp4").unwrap_or(&name);
+            if !file.clips.iter().any(|c| c.id == id) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
     let out = dir.join(format!("{clip_id}.mp4"));
     let part = dir.join(format!("{clip_id}.part.mp4"));
     let args = preview_args(source, clip.start, clip.end - clip.start, &part);

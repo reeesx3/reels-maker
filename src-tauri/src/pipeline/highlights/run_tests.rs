@@ -768,3 +768,55 @@ async fn live_gemini_en() {
 async fn live_groq_ru() {
     live(LlmProvider::Groq, "synthetic_ru.json").await;
 }
+
+fn gemini_answer(clips: &[(usize, usize)]) -> Reply {
+    let list: Vec<serde_json::Value> = clips
+        .iter()
+        .map(|(s, e)| {
+            serde_json::json!({"start_word": s, "end_word": e, "title": "T", "hook": "H", "score": 70, "reason": "R"})
+        })
+        .collect();
+    let text = serde_json::json!({ "clips": list }).to_string();
+    http(
+        200,
+        &serde_json::json!({"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}]})
+            .to_string(),
+    )
+}
+
+#[tokio::test]
+async fn mostly_rejected_answer_is_retried_and_merged() {
+    // 1 годный клип и 3 короче 10 с → повтор «исправь»; годный из первого ответа сохраняется.
+    let srv = serve(
+        vec![
+            gemini_answer(&[(0, 54), (100, 105), (120, 125), (200, 203)]),
+            fx("gemini_ok"),
+        ],
+        vec![],
+    )
+    .await;
+    let s = setup(&srv, &both_keys());
+    let r = run(&s.cfg).await;
+    assert_eq!(srv.count("gemini"), 2);
+    assert!(srv.bodies("gemini")[1].contains("3 of your 4 clips were rejected"));
+    // 1 из первого ответа + 5 из второго.
+    assert_eq!(r.gathered.candidates.len(), 6);
+    assert_eq!(r.gathered.chunk_providers, vec![ClipProvider::Gemini]);
+}
+
+#[tokio::test]
+async fn partial_retry_keeps_first_clips_if_second_answer_is_bad() {
+    let srv = serve(
+        vec![
+            gemini_answer(&[(0, 54), (100, 105), (120, 125)]),
+            fx("gemini_bad_schema"),
+        ],
+        vec![fx("groq_ok")],
+    )
+    .await;
+    let s = setup(&srv, &both_keys());
+    let r = run(&s.cfg).await;
+    assert_eq!(srv.count("gemini"), 2);
+    assert_eq!(srv.count("groq"), 0);
+    assert_eq!(r.gathered.candidates.len(), 1);
+}
