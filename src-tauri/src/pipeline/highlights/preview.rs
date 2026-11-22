@@ -81,10 +81,11 @@ pub async fn export_preview(
     let dir = job_dir.join(PREVIEW_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Превью клипов, которых уже нет в clips.json (после пересчёта моментов), удаляются.
+    // Имя файла начинается с id клипа: `c01.mp4`, `c01.916.mp4`, `c01.classic.ass` (этап 5).
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            let id = name.strip_suffix(".mp4").unwrap_or(&name);
+            let id = name.split('.').next().unwrap_or(&name);
             if !file.clips.iter().any(|c| c.id == id) {
                 let _ = std::fs::remove_file(entry.path());
             }

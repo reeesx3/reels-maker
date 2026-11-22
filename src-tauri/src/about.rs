@@ -18,6 +18,18 @@ struct Versions {
     ffmpeg: FfmpegVersions,
     whisper: WhisperVersions,
     whisper_vad: VadVersions,
+    fonts: Vec<FontVersion>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FontVersion {
+    name: String,
+    file: String,
+    version: String,
+    source_url: String,
+    url: String,
+    license: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,22 +96,33 @@ pub struct AboutInfo {
 }
 
 /// Файлы в `resources/licenses/` в порядке показа.
-const LICENSE_FILES: [(&str, &str); 5] = [
+const LICENSE_FILES: [(&str, &str); 7] = [
     ("NOTICE.txt", "Сторонние программы"),
     ("GPL-3.0.txt", "GNU GPL версии 3 (FFmpeg)"),
     ("GPL-2.0.txt", "GNU GPL версии 2 (x264)"),
     ("whisper.cpp-MIT.txt", "MIT (whisper.cpp)"),
     ("silero-vad-MIT.txt", "MIT (Silero VAD)"),
+    ("Montserrat-OFL.txt", "SIL OFL 1.1 (шрифт Montserrat)"),
+    ("Inter-OFL.txt", "SIL OFL 1.1 (шрифт Inter)"),
 ];
 
 fn versions() -> Versions {
     serde_json::from_str(VERSIONS_JSON).expect("binaries/versions.json проверяется тестом")
 }
 
-fn components(sidecars: &Sidecars) -> Vec<Component> {
+fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
     let v = versions();
     let ffmpeg_found = sidecars.path(Sidecar::Ffmpeg).is_ok();
-    vec![
+    let fonts = v.fonts.into_iter().map(|f| Component {
+        found: fonts_dir.join(&f.file).is_file(),
+        name: format!("Шрифт {}", f.name),
+        version: f.version,
+        license: f.license,
+        source_url: f.source_url,
+        build: format!("файл {}", f.file),
+        build_url: Some(f.url),
+    });
+    let mut list = vec![
         Component {
             name: "FFmpeg".into(),
             version: format!("{} ({})", v.ffmpeg.version, v.ffmpeg.branch),
@@ -139,7 +162,9 @@ fn components(sidecars: &Sidecars) -> Vec<Component> {
                 .join(&v.whisper_vad.file)
                 .is_file(),
         },
-    ]
+    ];
+    list.extend(fonts);
+    list
 }
 
 fn read_licenses(dir: &Path) -> (Vec<LicenseText>, Option<String>) {
@@ -169,7 +194,10 @@ pub fn about(app_version: String, resource_dir: &Path, sidecars: &Sidecars) -> A
     let (licenses, licenses_error) = read_licenses(&resource_dir.join("licenses"));
     AboutInfo {
         app_version,
-        components: components(sidecars),
+        components: components(
+            sidecars,
+            &crate::pipeline::subtitles::fonts::fonts_dir(resource_dir),
+        ),
         licenses,
         licenses_error,
     }
@@ -190,6 +218,20 @@ mod tests {
             crate::pipeline::transcribe::VAD_MODEL_FILE
         );
         assert_eq!(v.whisper_vad.revision.len(), 40);
+        let files: Vec<&str> = v.fonts.iter().map(|f| f.file.as_str()).collect();
+        assert_eq!(files, crate::pipeline::subtitles::fonts::FONT_FILES);
+    }
+
+    #[test]
+    fn fonts_in_repo_are_found() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts");
+        let list = components(&Sidecars::new(dir.join("нет")), &dir);
+        let fonts: Vec<_> = list
+            .iter()
+            .filter(|c| c.name.starts_with("Шрифт"))
+            .collect();
+        assert_eq!(fonts.len(), 3);
+        assert!(fonts.iter().all(|c| c.found && c.license == "OFL-1.1"));
     }
 
     #[test]
@@ -202,6 +244,10 @@ mod tests {
         assert!(texts[2].text.contains("Version 2"));
         assert!(texts[3].text.contains("MIT License"));
         assert!(texts[4].text.contains("Silero Team"));
+        assert!(texts[5].text.contains("Open Font License, Version 1.1"));
+        assert!(texts[5].text.contains("Montserrat"));
+        assert!(texts[6].text.contains("Open Font License, Version 1.1"));
+        assert!(texts[6].text.contains("Inter"));
     }
 
     #[test]

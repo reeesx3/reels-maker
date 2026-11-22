@@ -358,6 +358,47 @@ pub async fn export_clip_preview(
     .map(|p| p.display().to_string())
 }
 
+/// Пресеты стиля субтитров (экран Import, этап 9).
+#[tauri::command]
+pub fn list_subtitle_styles() -> Vec<crate::pipeline::subtitles::styles::SubtitleStyleInfo> {
+    crate::pipeline::subtitles::styles::list()
+}
+
+/// Только debug: превью субтитров клипа выбранным стилем (`None` — стиль задачи): ASS в
+/// `preview/`, кроп 9:16 540×960 без субтитров и с вшитыми субтитрами.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn export_subtitle_preview(
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    fonts: State<'_, crate::FontsDir>,
+    job_id: String,
+    clip_id: String,
+    style_id: Option<String>,
+) -> CmdResult<crate::pipeline::subtitles::preview::SubtitlePreview> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    crate::pipeline::subtitles::preview::export_subtitle_preview(
+        &sidecars,
+        &dir,
+        std::path::Path::new(&job.source_path),
+        &fonts.0,
+        &job.options.subtitle_style,
+        &clip_id,
+        style_id.as_deref(),
+    )
+    .await
+}
+
+/// Только debug: папка шрифтов субтитров (для команды mpv `--sub-fonts-dir`).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn subtitle_fonts_dir(fonts: State<'_, crate::FontsDir>) -> String {
+    crate::sidecar::strip_verbatim(&fonts.0)
+        .display()
+        .to_string()
+}
+
 /// Только debug: открыть файл из папки задачи в программе по умолчанию.
 #[cfg(debug_assertions)]
 #[tauri::command]
