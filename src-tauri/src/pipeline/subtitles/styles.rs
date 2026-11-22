@@ -205,7 +205,7 @@ pub fn preset(id: SubtitleStyleId) -> SubtitleStyle {
             size: 72.0,
             // Неактивные — светло-серые, а не полупрозрачные: прозрачный текст на светлом
             // фоне (белая рубашка в кадре) почти не читался.
-            text: Rgb(0xD2, 0xD2, 0xD2),
+            text: Rgb(0xBE, 0xBE, 0xBE),
             accent: WHITE,
             outline: 3.0,
             outline_color: BLACK,

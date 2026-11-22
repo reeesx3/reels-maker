@@ -94,7 +94,8 @@ fn encode_args() -> Vec<OsString> {
     .collect()
 }
 
-/// Аргументы ffmpeg: один вход, два выхода.
+/// Аргументы ffmpeg: один вход, два выхода. `-ss` и `-t` — опции входа: выходная `-t`
+/// действовала бы только на первый выход, и второй кодировался бы до конца исходника.
 pub fn preview_args(
     src: &Path,
     start: f64,
@@ -108,9 +109,9 @@ pub fn preview_args(
         .map(OsString::from)
         .collect();
     a.push(format!("{start:.3}").into());
+    a.extend(["-t".into(), format!("{len:.3}").into()]);
     a.push("-i".into());
     a.push(src.as_os_str().to_owned());
-    a.extend(["-t".into(), format!("{len:.3}").into()]);
     a.extend(["-filter_complex".into(), graph.into()]);
     for (label, out) in [("[plain]", plain), ("[subs]", subs)] {
         a.extend(["-map".into(), label.into(), "-map".into(), "0:a:0?".into()]);
@@ -243,6 +244,10 @@ mod tests {
         let ss = s.iter().position(|x| x == "-ss").unwrap();
         let i = s.iter().position(|x| x == "-i").unwrap();
         assert!(ss < i);
+        // Длительность — опция входа (иначе второй выход шёл бы до конца исходника).
+        let t = s.iter().position(|x| x == "-t").unwrap();
+        assert!(t < i && s[t + 1] == "20.000");
+        assert_eq!(s.iter().filter(|x| *x == "-t").count(), 1);
         assert_eq!(s[ss + 1], "12.346");
         assert_eq!(s.iter().filter(|x| *x == "ultrafast").count(), 2);
         let p = s.iter().position(|x| x == "p.mp4").unwrap();
