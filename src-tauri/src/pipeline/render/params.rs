@@ -179,6 +179,14 @@ impl RenderParams {
         }
     }
 
+    /// Сколько места нужно под ролики, байт: потолок битрейта видео + звук × сумма длин ×
+    /// запас (оценка сверху: при постоянном качестве файлы обычно в 3–5 раз меньше).
+    pub fn disk_estimate(&self, lens: &[f64], fps: f64) -> u64 {
+        let kbps = f64::from(self.maxrate_for(fps) + self.audio_kbps);
+        let secs: f64 = lens.iter().filter(|l| l.is_finite() && **l > 0.0).sum();
+        (kbps * 1000.0 / 8.0 * secs * self.disk_margin).ceil() as u64
+    }
+
     /// Размер пула и потоков libx264 на процесс.
     ///
     /// - аппаратный энкодер: до `max_parallel_hw` (сессии GPU, декодирование и libass —
@@ -263,6 +271,15 @@ mod tests {
         // Мало памяти: 1 ГБ свободно → один процесс.
         assert_eq!(p.pool(&hw(8, 16, 1_000), Encoder::Amf, 5).size, 1);
         assert_eq!(p.pool(&hw(8, 16, 100), Encoder::Amf, 5).size, 1);
+    }
+
+    #[test]
+    fn disk_estimate_by_ceiling() {
+        let p = RenderParams::default();
+        // 5 клипов по 30 с, 25 fps: (12000 + 128) кбит/с × 150 с × 1,5 ≈ 341 МБ.
+        assert_eq!(p.disk_estimate(&[30.0; 5], 25.0), 341_100_000);
+        assert_eq!(p.disk_estimate(&[], 25.0), 0);
+        assert!(p.disk_estimate(&[30.0], 60.0) > p.disk_estimate(&[30.0], 30.0));
     }
 
     #[test]

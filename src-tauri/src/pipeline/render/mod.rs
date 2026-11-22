@@ -3,6 +3,8 @@
 
 pub mod args;
 pub mod encoder;
+pub mod fallback;
 pub mod graph;
 pub mod loudness;
 pub mod params;
+pub mod pool;
