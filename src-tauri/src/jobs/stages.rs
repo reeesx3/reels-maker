@@ -28,6 +28,7 @@ use crate::pipeline::audio::AudioStage;
 use crate::pipeline::highlights::{HighlightDeps, HighlightStage};
 use crate::pipeline::probe::ProbeStage;
 use crate::pipeline::progress::ProgressParser;
+use crate::pipeline::subtitles::{SubtitleDeps, SubtitleStage};
 use crate::pipeline::transcribe::{TranscribeDeps, TranscribeStage};
 use crate::sidecar::{CancellationToken, Output, Sidecar, SidecarError, Sidecars, SpawnOptions};
 
@@ -326,15 +327,17 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Пайплайн приложения: настоящие probe, audio, transcribe и highlights, остальные
-    /// этапы — заглушки.
+    /// Пайплайн приложения: настоящие probe, audio, transcribe, highlights и subtitles,
+    /// остальные этапы — заглушки.
     pub fn standard(
         cfg: &StubConfig,
         transcribe: TranscribeDeps,
         highlights: HighlightDeps,
+        subtitles: SubtitleDeps,
     ) -> Self {
         let mut transcribe = Some(transcribe);
         let mut highlights = Some(highlights);
+        let mut subtitles = Some(subtitles);
         Self::new(
             Stage::ALL
                 .into_iter()
@@ -346,6 +349,9 @@ impl Pipeline {
                     )),
                     Stage::Highlights => Arc::new(HighlightStage::new(
                         highlights.take().expect("один этап highlights"),
+                    )),
+                    Stage::Subtitles => Arc::new(SubtitleStage::new(
+                        subtitles.take().expect("один этап subtitles"),
                     )),
                     _ => Arc::new(StubStage::new(s, cfg.clone())),
                 })

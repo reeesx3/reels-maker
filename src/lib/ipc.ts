@@ -88,6 +88,30 @@ export interface ClipsFile {
   clips: Clip[];
 }
 
+/** Пресет стиля субтитров. */
+export type SubtitleStyleId = "classic" | "box" | "minimal";
+
+/** Пресет для экрана Import (`list_subtitle_styles`). */
+export interface SubtitleStyleInfo {
+  id: SubtitleStyleId;
+  /** По-русски: «Классика», «Плашка», «Минимал». */
+  name: string;
+  isDefault: boolean;
+  /** Шрифт, например `Montserrat ExtraBold`. */
+  font: string;
+  /** Цвет активного слова, `#RRGGBB`. */
+  accent: string;
+}
+
+/** Только debug: результат `export_subtitle_preview` — пути к файлам в `preview/`. */
+export interface SubtitlePreview {
+  /** Кроп 9:16 540×960 без субтитров (для mpv с `--sub-file`). */
+  video: string;
+  /** То же с вшитыми субтитрами. */
+  videoWithSubs: string;
+  ass: string;
+}
+
 /** Источник AI для выбора моментов. */
 export type LlmProvider = "gemini" | "groq";
 
@@ -153,7 +177,11 @@ export interface JobOptions {
   clipCount: number;
   minSec: number;
   maxSec: number;
-  subtitleStyle: string;
+  /**
+   * Пресет субтитров. В старых `state.json` бывает `"default"`: этап `subtitles` (как и для
+   * неизвестных id) берёт «Классику» и пишет об этом в `job.log`.
+   */
+  subtitleStyle: SubtitleStyleId | (string & {});
 }
 
 export const DEFAULT_JOB_OPTIONS: JobOptions = {
@@ -161,7 +189,7 @@ export const DEFAULT_JOB_OPTIONS: JobOptions = {
   clipCount: 5,
   minSec: 15,
   maxSec: 30,
-  subtitleStyle: "default",
+  subtitleStyle: "classic",
 };
 
 /** Отпечаток исходника: по нему видно, что файл переместили или изменили. */
@@ -518,6 +546,24 @@ export const getClips = (jobId: string): Promise<ClipsFile> =>
 /** Только debug: быстрое превью клипа (360p, без кропа и субтитров); возвращает путь к файлу. */
 export const exportClipPreview = (jobId: string, clipId: string): Promise<string> =>
   invoke<string>("export_clip_preview", { jobId, clipId });
+
+/** Пресеты стиля субтитров (экран Import, этап 9). */
+export const listSubtitleStyles = (): Promise<SubtitleStyleInfo[]> =>
+  invoke<SubtitleStyleInfo[]>("list_subtitle_styles");
+
+/**
+ * Только debug: ASS выбранным стилем (без стиля — стиль задачи) в `preview/` и быстрый кроп
+ * 9:16 540×960 без субтитров и с вшитыми. `REELS_SUBS_SAFEZONE=1` — рамка безопасной зоны.
+ */
+export const exportSubtitlePreview = (
+  jobId: string,
+  clipId: string,
+  styleId?: SubtitleStyleId,
+): Promise<SubtitlePreview> =>
+  invoke<SubtitlePreview>("export_subtitle_preview", { jobId, clipId, styleId: styleId ?? null });
+
+/** Только debug: папка шрифтов субтитров (для `mpv --sub-fonts-dir`). */
+export const subtitleFontsDir = (): Promise<string> => invoke<string>("subtitle_fonts_dir");
 
 /** Только debug: открыть файл из папки задачи в программе по умолчанию. */
 export const openPath = (jobId: string, path: string): Promise<void> =>

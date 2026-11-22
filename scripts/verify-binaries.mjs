@@ -1,6 +1,6 @@
-// Проверка перед `tauri build`: sidecar-бинарники на месте, иначе установщик соберётся пустым.
-// В `tauri dev` не вызывается: там приложение само скажет, какого бинарника не хватает.
-import { existsSync, readdirSync } from "node:fs";
+// Проверка перед `tauri build`: sidecar-бинарники и шрифты субтитров на месте, иначе установщик
+// соберётся без них. В `tauri dev` не вызывается: там приложение само скажет, чего не хватает.
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -43,8 +43,21 @@ for (const { dir, script, files, patterns } of groups) {
   }
 }
 
+// Шрифты субтитров лежат в git (src-tauri/resources/fonts); список — `fonts` в versions.json
+// (тот же, что FONT_FILES в src-tauri/src/pipeline/subtitles/fonts.rs, сверяется тестом).
+const versions = JSON.parse(readFileSync(join(bin, "versions.json"), "utf8"));
+const fontsDir = join(root, "src-tauri", "resources", "fonts");
+const missingFonts = versions.fonts
+  .map((f) => f.file)
+  .filter((f) => !existsSync(join(fontsDir, f)));
+if (missingFonts.length > 0) {
+  problems.push(
+    `  fonts: нет ${missingFonts.join(", ")} в src-tauri/resources/fonts (см. VERSIONS.md)`,
+  );
+}
+
 if (problems.length > 0) {
-  console.error("Не хватает sidecar-бинарников для сборки установщика:\n" + problems.join("\n"));
+  console.error("Не хватает файлов для сборки установщика:\n" + problems.join("\n"));
   process.exit(1);
 }
-console.log("Sidecar-бинарники на месте.");
+console.log("Sidecar-бинарники и шрифты субтитров на месте.");

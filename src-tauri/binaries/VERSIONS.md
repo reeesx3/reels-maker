@@ -80,6 +80,27 @@ Autobuild-теги BtbN со временем удаляются. CI (этап 1
 Собрано на: MSVC 14.44 (VS Build Tools 2022), CMake 3.31, Vulkan SDK 1.4.363.1. Хэши артефактов сборки не воспроизводимы между машинами, поэтому здесь не
 записываются; для CI важны тег, коммит и флаги.
 
+## Шрифты субтитров
+
+Лежат в git: `src-tauri/resources/fonts/` → в установщике `<resource_dir>/fonts/` (`bundle.resources`).
+Только статические TTF (variable-шрифты libass выбирает ненадёжно). Полная кириллица (`ё`, `й`,
+`«»`, `—`, `№`, `…`) проверена по `cmap`. В ASS не встраиваются: их подключает `fontsdir` фильтра
+`subtitles` (ffmpeg) и `--sub-fonts-dir` (mpv).
+
+| Файл                       | Версия | Источник                                                                                                                                 | Байт    | SHA256                                                             |
+| -------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------ |
+| `Montserrat-ExtraBold.ttf` | 9.000  | [JulietaUla/Montserrat@679ead9bcd](https://github.com/JulietaUla/Montserrat/tree/679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7), `fonts/ttf/` | 455 468 | `d3ac6a843d3ba6d5cafd44cf39e437055c8aed7e261010f595f57d3c7b3e2c1b` |
+| `Montserrat-Bold.ttf`      | 9.000  | то же                                                                                                                                    | 454 864 | `bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61` |
+| `Inter-SemiBold.ttf`       | 4.001  | [rsms/inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1) (`e3a3d4c57d`), архив `Inter-4.1.zip`, `extras/ttf/`                  | 419 744 | `78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3` |
+
+Всего 1 330 076 байт (1,27 МиБ). Лицензия — SIL OFL 1.1 (`resources/licenses/Montserrat-OFL.txt`,
+`Inter-OFL.txt`). Montserrat взят с коммита, а не с тега: последний тег `v7.222` (2021) — версия
+7.222 с меньшим покрытием (970 символов против 1312); на Google Fonts Montserrat есть только variable.
+
+Имена для стилей ASS (проверено по логу libass `fontselect`, шрифты в системе не установлены):
+`Montserrat ExtraBold` (Bold=0) → `Montserrat-ExtraBold`; `Montserrat` (Bold=-1) → `Montserrat-Bold`;
+`Inter SemiBold` (Bold=0) → `Inter-SemiBold`.
+
 ## Размер установщика (NSIS)
 
 | Дата       | Состав                                                | Размер        |
@@ -87,3 +108,5 @@ Autobuild-теги BtbN со временем удаляются. CI (этап 1
 | 2026-11-21 | приложение + FFmpeg, **без whisper.cpp**              | 56,75 МиБ     |
 | 2026-11-21 | полный: приложение + FFmpeg + whisper.cpp             | **63,01 МиБ** |
 | 2026-11-21 | этап 3: + reqwest (native-tls), Silero VAD (0,84 МиБ) | **64,08 МиБ** |
+| 2026-11-22 | этап 4: keyring, выбор моментов                       | **64,18 МиБ** |
+| 2026-11-22 | этап 5: + шрифты субтитров (1,27 МиБ без сжатия)      | **64,59 МиБ** |

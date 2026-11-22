@@ -25,6 +25,8 @@ use models::ModelManager;
 use pipeline::highlights::HighlightDeps;
 use pipeline::highlights::params::HighlightParams;
 use pipeline::highlights::run::{LlmSettings, Session};
+use pipeline::subtitles::SubtitleDeps;
+use pipeline::subtitles::params::SubtitleParams;
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
 use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
 use settings::ApiKeys;
@@ -52,13 +54,19 @@ pub mod highlights_api {
     pub use crate::sidecar::CancellationToken;
 }
 
+/// Папка вшитых шрифтов субтитров (`<resource_dir>/fonts`) — для команд.
+#[derive(Debug, Clone)]
+pub struct FontsDir(pub std::path::PathBuf);
+
 /// Сколько ждать остановки задачи при закрытии окна.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Job Object создаём до первого дочернего процесса (см. sidecar::kill_on_exit).
     sidecar::kill_on_exit::init();
-    let sidecars = Sidecars::from_resource_dir(&app.path().resource_dir()?);
+    let resource_dir = app.path().resource_dir()?;
+    let sidecars = Sidecars::from_resource_dir(&resource_dir);
+    let fonts_dir = pipeline::subtitles::fonts::fonts_dir(&resource_dir);
     let app_data = app.path().app_data_dir().ok();
     let hw_cache = app_data.as_ref().map(|d| d.join("hw.json"));
     let app_version = app.package_info().version.to_string();
@@ -103,6 +111,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 llm: llm.clone(),
                 params: HighlightParams::default(),
             },
+            SubtitleDeps {
+                fonts_dir: fonts_dir.clone(),
+                params: SubtitleParams::default(),
+            },
         ),
     );
     // Задачи, которые шли при падении приложения, → interrupted.
@@ -118,6 +130,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(jobs);
     app.manage(api_keys);
     app.manage(llm);
+    app.manage(FontsDir(fonts_dir));
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -148,6 +161,7 @@ macro_rules! handlers {
             commands::get_api_keys,
             commands::set_api_key,
             commands::test_api_key,
+            commands::list_subtitle_styles,
             $($extra),*
         ]
     };
@@ -200,6 +214,8 @@ pub fn run() {
         commands::export_transcript_srt,
         commands::get_clips,
         commands::export_clip_preview,
+        commands::export_subtitle_preview,
+        commands::subtitle_fonts_dir,
         commands::open_path,
     ]);
     #[cfg(not(debug_assertions))]

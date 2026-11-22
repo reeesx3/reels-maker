@@ -28,6 +28,9 @@ reqwest = { version = "0.13", default-features = false, features = ["native-tls"
 # 0.10 уже приходит через Tauri — вторая копия не нужна.
 sha2 = "0.10"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+# Метрики вшитых шрифтов субтитров (cmap, advance, win-метрики). Чистый Rust, без зависимостей;
+# GPOS не нужен: libass нашей сборки кернинг не применяет (проверено на рендере).
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

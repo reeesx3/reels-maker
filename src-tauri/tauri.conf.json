@@ -32,7 +32,8 @@
     "resources": {
       "binaries/ffmpeg/*": "bin/ffmpeg/",
       "binaries/whisper/*": "bin/whisper/",
-      "resources/licenses/*": "licenses/"
+      "resources/licenses/*": "licenses/",
+      "resources/fonts/*.ttf": "fonts/"
     }
   }
 }

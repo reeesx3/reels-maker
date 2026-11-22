@@ -183,6 +183,9 @@ pub struct JobOptions {
     pub clip_count: u32,
     pub min_sec: f64,
     pub max_sec: f64,
+    /// Id пресета (`pipeline::subtitles::styles::SubtitleStyleId`). Строка, а не перечисление:
+    /// в старых `state.json` бывает `"default"`, а неизвестный id — не ошибка чтения задачи
+    /// (этап `subtitles` возьмёт «Классику» и запишет это в `job.log`).
     pub subtitle_style: String,
 }
 
@@ -193,7 +196,7 @@ impl Default for JobOptions {
             clip_count: 5,
             min_sec: 15.0,
             max_sec: 30.0,
-            subtitle_style: "default".into(),
+            subtitle_style: "classic".into(),
         }
     }
 }

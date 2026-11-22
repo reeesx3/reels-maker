@@ -22,6 +22,9 @@
 - Транскрипция: whisper.cpp локально (по умолчанию), Groq Whisper large-v3-turbo — опциональный режим «Турбо».
 - Выбор моментов: цепочка **Gemini `gemini-3.1-flash-lite`** (бесплатный ключ, `thinkingLevel: low`) → **Groq `openai/gpt-oss-120b`** (строгий `json_schema`, `reasoning_effort: low`) → **локальная эвристика** (без сети). Ключи — в Windows Credential Manager. Отказ всех AI — не ошибка: клипы выбирает эвристика, пользователь видит причину (`meta.fallbackReason`).
 - Лица: MediaPipe Face Detector (JS) в WebView, только по выбранным фрагментам.
+- Субтитры: ASS (подсветка текущего слова, три пресета), рисует libass внутри ffmpeg; шрифты
+  Montserrat ExtraBold / Bold и Inter SemiBold (статические TTF, OFL 1.1) в `resources/fonts/`,
+  метрики — `ttf-parser`.
 - Рендер: ffmpeg, один проход на клип, аппаратный энкодер с запасным `libx264 veryfast`.
 
 ## Структура репозитория
@@ -33,7 +36,7 @@ reels-maker/
 │  ├─ screens/               # Import, Progress (+ Clips, Settings позже)
 │  ├─ components/            # DropZone, AboutDialog, JobCard (+ Player, ClipCard, Trimmer, SubtitleEditor...)
 │  ├─ hooks/                 # useJob — подписка на job://state и job://progress
-│  ├─ dev/                   # DevPanel, WhisperDev, HighlightsDev — только в dev-сборке (import.meta.env.DEV)
+│  ├─ dev/                   # DevPanel, WhisperDev, HighlightsDev, SubtitlesDev — только в dev-сборке (import.meta.env.DEV)
 │  ├─ facetrack/             # MediaPipe + сглаживание траектории
 │  ├─ lib/ipc.ts             # единственная точка вызова Tauri (правило ESLint) + все типы контрактов
 │  ├─ lib/                   # format.ts, jobs.ts — вспомогательные функции UI
@@ -52,7 +55,9 @@ reels-maker/
 │  │  ├─ pipeline/           # probe, audio, transcribe/ (backend, stderr, words, filter, srt) — готовы;
 │  │  │                      #   highlights/ (chunk, prompt + prompt.txt, schema, providers/{gemini,groq},
 │  │  │                      #   run — цепочка источников, boundaries, select, heuristic, preview) — готов;
-│  │  │                      #   progress (парсер -progress и ETA); subtitles, render — заглушки
+│  │  │                      #   subtitles/ (params, fonts, metrics, text, layout, styles, ass — чистый
+│  │  │                      #   генератор, filter_path — путь в фильтре ffmpeg, preview — debug) — готов;
+│  │  │                      #   progress (парсер -progress и ETA); render — заглушка
 │  │  ├─ models/             # модели whisper: таблица, загрузка (Range, повторы, зеркало), SHA256, импорт
 │  │  ├─ jobs/               # задачи: mod (JobManager), model (state.json и переходы), store, stages (трейт этапа,
 │  │  │                      #   StageCtx, заглушки), events, log (job.log), fsio (атомарная запись), clock
@@ -68,11 +73,12 @@ reels-maker/
 │  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, ggml-silero-v6.2.0.bin, LICENSE.txt
 │  └─ resources/
 │     ├─ licenses/           # тексты лицензий (входят в установщик)
-│     └─ fonts/              # шрифты под OFL
+│     └─ fonts/              # шрифты субтитров (OFL 1.1, в git): Montserrat-ExtraBold.ttf,
+│                            #   Montserrat-Bold.ttf, Inter-SemiBold.ttf
 └─ .github/workflows/        # сборка установщиков
 ```
 
-**В установленном приложении** (`bundle.resources`): `<resource_dir>/bin/ffmpeg/`, `<resource_dir>/bin/whisper/`, `<resource_dir>/licenses/`. Каждая программа лежит в своей папке со своими DLL (Windows ищет DLL сначала в папке exe). В `tauri dev` та же раскладка в `target/debug/bin/`.
+**В установленном приложении** (`bundle.resources`): `<resource_dir>/bin/ffmpeg/`, `<resource_dir>/bin/whisper/`, `<resource_dir>/licenses/`, `<resource_dir>/fonts/` (шрифты субтитров). Каждая программа лежит в своей папке со своими DLL (Windows ищет DLL сначала в папке exe). В `tauri dev` та же раскладка в `target/debug/` (`bin/`, `licenses/`, `fonts/`).
 
 **Запуск процессов** — только через `sidecar.rs`: аргументы массивом (без shell), `CREATE_NO_WINDOW`, таймаут и/или токен отмены (`CancellationToken`, один токен может убить несколько процессов), `kill_on_drop`, хвост stderr 64 КБ, построчное чтение stdout и stderr (`stderr_lines`, разделители `\n` и `\r`). Окружение наследуется, кроме `GGML_*` и `WHISPER_ARG_DEVICE` (убираются всегда); нужные переменные задаются явно (`SpawnOptions.env`). Каждый процесс сразу после запуска привязывается к Job Object приложения (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`): если приложение упало или его сняли через Диспетчер задач, дочерние процессы умирают вместе с ним. Пути с кириллицей и пробелами поддерживаются (покрыто тестом). `tauri-plugin-shell` не используем.
 
@@ -82,7 +88,7 @@ reels-maker/
 - `<appData>/whisper-gpu.json` — запомненный сбой GPU в whisper (`{ key, mode: "cpu" | "noCoopmat", reason, atMs }`); ключ — ключ кэша `hw` + модель, при смене ключа запись не действует. Сброс — «Перепроверить GPU» в dev-панели.
 - `<localAppData>/models/` — модели whisper, общие для всех задач: `<file>.bin`, `<file>.bin.verified` (отметка о проверенном SHA256: размер + mtime), `<file>.bin.part` (недокачанный, переживает отмену — для докачки). Не входят в выходы этапов.
 - Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
-  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/<clipId>.mp4` (только debug, не выход этапа) · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` · `out/<clipId>.mp4`
+  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4`
   Пока этап — заглушка, вместо его выходов пишется маркер `stub-<stage>.txt`.
 - Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
 - Ключи API — Windows Credential Manager: служба `ReelsMaker`, записи `gemini_api_key`, `groq_api_key` (в «Диспетчере учётных данных» — `ReelsMaker:gemini_api_key`, хранение Local). Полный ключ на фронтенд не уходит; в `job.log`, `highlights.raw.json`, тексты ошибок и панику не попадает (проверено тестом).
@@ -110,7 +116,9 @@ type Stage = "probe" | "audio" | "transcribe" | "highlights" | "facetrack" | "su
   options: JobOptions
 }
 type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: number /*15*/,
-                    maxSec: number /*30*/, subtitleStyle: string /*"default"*/ }
+                    maxSec: number /*30*/,
+                    subtitleStyle: SubtitleStyleId /*"classic"; "default" (старые state.json) и
+                                                     неизвестные id → "classic" с записью в job.log*/ }
 
 // transcript.json
 { language: string,                    // определённый whisper ("auto") или заданный в опциях
@@ -140,6 +148,16 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
 // minSec ≤ end−start ≤ maxSec; words[startWord−1].end ≤ start ≤ words[startWord].start;
 // words[endWord].end ≤ end ≤ words[endWord+1].start; 0 ≤ start, end ≤ длительность видео.
 // Ноль клипов — ошибка этапа «В видео нет фрагмента речи длиннее N с».
+
+type SubtitleStyleId = "classic" | "box" | "minimal"     // «Классика» (по умолчанию), «Плашка», «Минимал»
+type SubtitleStyleInfo = { id: SubtitleStyleId, name: string /*по-русски*/, isDefault: boolean,
+                           font: string /*"Montserrat ExtraBold"*/, accent: string /*"#RRGGBB"*/ }
+// subs/<clipId>.ass — для каждого клипа из clips.json (все статусы). Холст PlayRes 1080×1920,
+// WrapStyle 2, ScaledBorderAndShadow yes, YCbCr Matrix TV.709; время от начала клипа (0 = clip.start),
+// события в [0; end − start]; текст вместе с обводкой, тенью, плашкой и пиком «прыжка» — в
+// безопасной зоне x 192–888, y 288–1248 (строка на ~60 % высоты, центр y 1150). Шрифты не
+// встроены ([Fonts] нет): их подключают fontsdir фильтра subtitles и --sub-fonts-dir у mpv.
+// На каждое слово строки — одно событие с \an5\pos; подсветка — \t(…\1c…) внутри события.
 
 type LlmProvider = "gemini" | "groq"
 type ApiKeyStatus = { provider: LlmProvider, set: boolean, masked: string | null /*"AIza…x4Q"*/, fromEnv: boolean }
@@ -199,11 +217,12 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
 - `cancel_job(jobId)` — можно вызывать повторно; возвращается, когда процессы убиты и состояние записано.
 - `get_api_keys() -> ApiKeyStatus[]` · `set_api_key(provider, key | null)` (`null` — удалить; снимает запомненный в сеансе сбой источника) · `test_api_key(provider) -> ApiKeyCheck` (лёгкий запрос: Gemini — `models/<model>`, Groq — `/models`).
 - `list_models() -> ModelInfo[]` · `import_model(modelId, path) -> ModelInfo` — проверяет размер и SHA256 и копирует файл в папку моделей (через `.part` и rename, исходный не трогает); при несовпадении — ошибка «Это не файл модели <id>».
+- `list_subtitle_styles() -> SubtitleStyleInfo[]` — пресеты для экрана Import (этап 9).
 - Позже: `update_clip(jobId, clip)` · `save_track(jobId, track)` · `export_clips(jobId, clipIds)` · `get_settings` / `set_settings`
 
 **Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import.
 
-**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `get_clips(jobId) -> ClipsFile`, `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `open_path(jobId, path)` (открыть файл из папки задачи в программе по умолчанию, `ShellExecuteW`).
+**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `get_clips(jobId) -> ClipsFile`, `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `open_path(jobId, path)` (открыть файл из папки задачи в программе по умолчанию, `ShellExecuteW`), `export_subtitle_preview(jobId, clipId, styleId?) -> { video, videoWithSubs, ass }` (ASS выбранным стилем — без стиля стилем задачи — в `preview/`, не в `subs/`; кроп по центру 9:16 540×960, `-ss`/`-t` до входа, `libx264 ultrafast`, без субтитров и с вшитыми), `subtitle_fonts_dir() -> string` (для команды mpv `--sub-fonts-dir`).
 **Отладочные переменные окружения:**
 
 - `REELS_HW_FORCE_CPU=1` (только debug) — GPU и аппаратные энкодеры считаются недоступными, кэш `hw.json` не используется.
@@ -218,7 +237,8 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
 - `REELS_LLM_FORCE=gemini|groq|heuristic` (только debug) — использовать только этот источник.
 - `REELS_LLM_BASE_URL_GEMINI`, `REELS_LLM_BASE_URL_GROQ` (только debug) — подмена адреса API.
 - `REELS_LLM_FAIL=gemini:429,groq:region` (только debug) — имитация сбоев без сети: `429`, `500`, `region`, `badkey`, `badjson`, `timeout`.
-- Тесты: `REELS_TEST_MODEL=<id>` (модель интеграционных тестов, по умолчанию `base`), `REELS_TTS_FIXTURE_DIR` (папка эталона `make-tts-fixture.ps1`).
+- `REELS_SUBS_SAFEZONE=1` (только debug) — в превью субтитров поверх кадра рисуется рамка безопасной зоны (в `subs/` не попадает).
+- Тесты: `REELS_UPDATE_GOLDEN=1` (перезаписать golden-файлы ASS этапа 5), `REELS_TEST_MODEL=<id>` (модель интеграционных тестов, по умолчанию `base`), `REELS_TTS_FIXTURE_DIR` (папка эталона `make-tts-fixture.ps1`).
 
 ## Правила работы по этапам
 
@@ -265,3 +285,11 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
   - Новые модули: `net.rs` (общий HTTP-клиент, на него переведена загрузка моделей), `settings.rs` (ключи), `pipeline/highlights/`, `examples/highlights_eval.rs`; на фронтенде `src/dev/HighlightsDev.tsx`. `Progress::rebase` — ETA заново после пауз на лимитах.
   - Зависимости: `keyring-core`, `windows-native-keyring-store` (без feature `search`); features `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` у `windows`.
   - Отладка: `REELS_GEMINI_KEY`, `REELS_GROQ_KEY`, `REELS_GEMINI_MODEL`, `REELS_GROQ_MODEL`, `REELS_GEMINI_THINKING`, `REELS_LLM_FORCE`, `REELS_LLM_BASE_URL_GEMINI`, `REELS_LLM_BASE_URL_GROQ`, `REELS_LLM_FAIL`.
+- **22.11.2026** — итоги этапа 5 (субтитры):
+  - Этап `subtitles` подключён в `Pipeline::standard` (зависимости — `SubtitleDeps`: папка шрифтов, `SubtitleParams`). Генератор ASS — чистая функция `pipeline::subtitles::ass::generate` (слова в отсчёте клипа, пресет, метрики шрифтов, параметры).
+  - Контракты: `SubtitleStyleId`, `SubtitleStyleInfo`; `JobOptions.subtitleStyle` по умолчанию `"classic"` (`"default"` и неизвестные → `classic` с записью в `job.log`); формат `subs/<clipId>.ass` (холст, отсчёт от клипа, безопасная зона, шрифты через `fontsdir`).
+  - IPC: `list_subtitle_styles`; debug — `export_subtitle_preview`, `subtitle_fonts_dir`.
+  - Данные: `subs/<clipId>.ass`; debug-превью субтитров в `preview/`; шрифты — `<resource_dir>/fonts/` (в git `src-tauri/resources/fonts/`, версии и SHA256 — `binaries/VERSIONS.md` / `versions.json`, лицензии OFL — `resources/licenses/`).
+  - Новые модули: `pipeline/subtitles/`; на фронтенде `src/dev/SubtitlesDev.tsx`. Очистка `preview/` в `highlights::preview` теперь узнаёт клип по началу имени файла.
+  - Зависимости: `ttf-parser` 0.25 (без features по умолчанию, только `std`).
+  - Отладка: `REELS_SUBS_SAFEZONE`; тесты: `REELS_UPDATE_GOLDEN`.

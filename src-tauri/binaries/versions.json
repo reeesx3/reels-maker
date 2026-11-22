@@ -36,5 +36,44 @@
     "revision": "5359861c739e955e79d9a303bcbc70fb988958b1",
     "treeUrl": "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/5359861c739e955e79d9a303bcbc70fb988958b1",
     "license": "MIT"
-  }
+  },
+  "fonts": [
+    {
+      "name": "Montserrat ExtraBold",
+      "file": "Montserrat-ExtraBold.ttf",
+      "version": "9.000",
+      "commit": "679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7",
+      "sourceUrl": "https://github.com/JulietaUla/Montserrat/tree/679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7",
+      "url": "https://raw.githubusercontent.com/JulietaUla/Montserrat/679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7/fonts/ttf/Montserrat-ExtraBold.ttf",
+      "size": 455468,
+      "sha256": "d3ac6a843d3ba6d5cafd44cf39e437055c8aed7e261010f595f57d3c7b3e2c1b",
+      "license": "OFL-1.1",
+      "licenseFile": "Montserrat-OFL.txt"
+    },
+    {
+      "name": "Montserrat Bold",
+      "file": "Montserrat-Bold.ttf",
+      "version": "9.000",
+      "commit": "679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7",
+      "sourceUrl": "https://github.com/JulietaUla/Montserrat/tree/679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7",
+      "url": "https://raw.githubusercontent.com/JulietaUla/Montserrat/679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7/fonts/ttf/Montserrat-Bold.ttf",
+      "size": 454864,
+      "sha256": "bc6e854971cea46b463be6f9eef4d9cd52f51cfc1fc0dd90c9d3e6483dc0ec61",
+      "license": "OFL-1.1",
+      "licenseFile": "Montserrat-OFL.txt"
+    },
+    {
+      "name": "Inter SemiBold",
+      "file": "Inter-SemiBold.ttf",
+      "version": "4.1 (4.001)",
+      "commit": "e3a3d4c57d5ecc01453a575621882a384c1995a3",
+      "sourceUrl": "https://github.com/rsms/inter/tree/v4.1",
+      "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+      "archivePath": "extras/ttf/Inter-SemiBold.ttf",
+      "size": 419744,
+      "sha256": "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3",
+      "license": "OFL-1.1",
+      "licenseFile": "Inter-OFL.txt"
+    }
+  ]
 }
