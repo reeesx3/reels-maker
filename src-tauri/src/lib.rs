@@ -3,6 +3,7 @@ mod commands;
 mod hw;
 mod jobs;
 mod models;
+mod net;
 mod pipeline;
 mod settings;
 mod sidecar;
@@ -21,9 +22,35 @@ use jobs::events::TauriEvents;
 use jobs::stages::{Pipeline, StubConfig};
 use jobs::store::JobStore;
 use models::ModelManager;
+use pipeline::highlights::HighlightDeps;
+use pipeline::highlights::params::HighlightParams;
+use pipeline::highlights::run::{LlmSettings, Session};
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
 use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
+use settings::ApiKeys;
 use sidecar::Sidecars;
+
+/// Только для `examples/highlights_eval.rs`: выбор моментов без Tauri (оценка
+/// провайдеров, уровней размышления и версий промпта на эталонных видео).
+#[doc(hidden)]
+pub mod highlights_api {
+    pub use crate::net::user_agent;
+    pub use crate::pipeline::highlights::boundaries::{sentence_end_at, sentence_start_at};
+    pub use crate::pipeline::highlights::choose_clips;
+    pub use crate::pipeline::highlights::chunk::{build_lines, chunk_by_time};
+    pub use crate::pipeline::highlights::params::{ClipSpan, HighlightParams};
+    pub use crate::pipeline::highlights::prompt::PROMPT_VERSION;
+    pub use crate::pipeline::highlights::run::{
+        Event, Force, Gathered, Input, LlmSettings, Session, gather,
+    };
+    pub use crate::pipeline::highlights::schema::{first_words, parse_response};
+    pub use crate::pipeline::highlights::select::{
+        Candidate, Clip, ClipProvider, check_invariants,
+    };
+    pub use crate::pipeline::transcribe::Transcript;
+    pub use crate::settings::ApiKeys;
+    pub use crate::sidecar::CancellationToken;
+}
 
 /// Сколько ждать остановки задачи при закрытии окна.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -50,6 +77,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     ));
     let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
     let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
+    let api_keys = ApiKeys::system();
+    let llm = LlmSettings::new(
+        api_keys.clone(),
+        net::user_agent(&app_version),
+        Arc::new(Session::default()),
+    );
 
     let jobs = JobManager::new(
         JobStore::new(jobs_root),
@@ -66,6 +99,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 force_gpu,
                 break_gpu,
             },
+            HighlightDeps {
+                llm: llm.clone(),
+                params: HighlightParams::default(),
+            },
         ),
     );
     // Задачи, которые шли при падении приложения, → interrupted.
@@ -79,6 +116,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(models);
     app.manage(gpu_state);
     app.manage(jobs);
+    app.manage(api_keys);
+    app.manage(llm);
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -106,6 +145,9 @@ macro_rules! handlers {
             commands::set_settings,
             commands::list_models,
             commands::import_model,
+            commands::get_api_keys,
+            commands::set_api_key,
+            commands::test_api_key,
             $($extra),*
         ]
     };
@@ -156,6 +198,9 @@ pub fn run() {
         commands::reset_whisper_gpu,
         commands::get_transcript,
         commands::export_transcript_srt,
+        commands::get_clips,
+        commands::export_clip_preview,
+        commands::open_path,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);

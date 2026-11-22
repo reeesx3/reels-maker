@@ -89,8 +89,15 @@ impl Progress {
     /// Начать новую фазу этапа (например, загрузка модели → распознавание): процент
     /// дальше идёт с нуля, ETA считается заново.
     pub fn new_phase(&self) {
+        self.rebase(0.0);
+    }
+
+    /// Начать отсчёт ETA заново с текущего процента `pct` (процент не сбрасывается).
+    /// Так пауза (ожидание лимита запросов) не портит оценку: до заметного прироста
+    /// после паузы ETA не показывается.
+    pub fn rebase(&self, pct: f64) {
         if let Ok(mut inner) = self.inner.lock() {
-            inner.eta = EtaEstimator::new(Instant::now());
+            inner.eta = EtaEstimator::with_base(Instant::now(), pct);
             inner.last_emit = None;
         }
     }

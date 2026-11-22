@@ -100,6 +100,8 @@ fn parse_speed(v: &str) -> Option<f64> {
 #[derive(Debug, Clone)]
 pub struct EtaEstimator {
     started: Instant,
+    /// Процент, с которого начат отсчёт (фаза может начаться не с нуля).
+    base: f64,
     last: Option<(Instant, f64)>,
 }
 
@@ -109,8 +111,15 @@ impl EtaEstimator {
     pub const ALPHA: f64 = 0.3;
 
     pub fn new(started: Instant) -> Self {
+        Self::with_base(started, 0.0)
+    }
+
+    /// Отсчёт с `base` процентов: скорость считается только по приросту после старта
+    /// (например, после паузы на лимите запросов).
+    pub fn with_base(started: Instant, base: f64) -> Self {
         Self {
             started,
+            base: base.clamp(0.0, 99.0),
             last: None,
         }
     }
@@ -122,10 +131,11 @@ impl EtaEstimator {
             self.last = Some((now, 0.0));
             return Some(0.0);
         }
-        if pct < Self::MIN_PCT || elapsed < Self::MIN_ELAPSED {
+        let done = pct - self.base;
+        if done < Self::MIN_PCT || elapsed < Self::MIN_ELAPSED {
             return None;
         }
-        let raw = elapsed.as_secs_f64() * (100.0 - pct) / pct;
+        let raw = elapsed.as_secs_f64() * (100.0 - pct) / done;
         let eta = match self.last {
             None => raw,
             Some((at, prev)) => {
@@ -265,5 +275,17 @@ progress=end
         let b = eta.update(51.0, t1 + Duration::from_secs(20)).unwrap(); // сырая ≈19.2
         assert!((a - 10.0).abs() < 1e-9);
         assert!(b < 19.0 && b > 0.0, "{b}");
+    }
+
+    #[test]
+    fn eta_with_base_counts_only_progress_after_rebase() {
+        // После паузы на 40 %: пока прирост < 3 %, ETA нет; потом — по приросту.
+        let t0 = Instant::now();
+        let mut eta = EtaEstimator::with_base(t0, 40.0);
+        assert_eq!(eta.update(40.0, t0 + Duration::from_secs(5)), None);
+        assert_eq!(eta.update(42.0, t0 + Duration::from_secs(6)), None);
+        // 10 % за 10 с → осталось 50 % ≈ 50 с.
+        let e = eta.update(50.0, t0 + Duration::from_secs(10)).unwrap();
+        assert!((e - 50.0).abs() < 1e-9, "{e}");
     }
 }

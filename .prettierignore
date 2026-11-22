@@ -8,3 +8,6 @@ src-tauri/binaries/.download/
 
 # Настоящий вывод whisper-cli — храним как есть
 src-tauri/src/pipeline/transcribe/fixtures/
+
+# Ответы API и транскрипты этапа 4 — храним как есть
+src-tauri/src/pipeline/highlights/fixtures/

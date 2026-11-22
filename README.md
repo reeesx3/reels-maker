@@ -151,6 +151,67 @@ EN всегда, RU — если установлен русский голос.
   Driver. Скрипт монтирует в песочницу папку с собранным установщиком
   (`src-tauri/target/release/bundle/nsis/`).
 
+### Выбор моментов (AI)
+
+Цепочка источников: Gemini (`gemini-3.1-flash-lite`) → Groq (`openai/gpt-oss-120b`) → локальная
+эвристика. Без ключей и без интернета клипы всё равно будут: их выберет эвристика, а в
+`clips.json` (`meta.fallbackReason`) появится объяснение, почему без AI.
+
+**Ключи.** Бесплатные ключи: [aistudio.google.com/apikey](https://aistudio.google.com/apikey) (Gemini),
+[console.groq.com/keys](https://console.groq.com/keys) (Groq). В dev-сборке их вводят в dev-панели,
+блок «Ключи AI»: «Сохранить» (в Windows Credential Manager, служба `ReelsMaker`, записи
+`gemini_api_key` / `groq_api_key`), «Проверить» (различает неверный ключ, регион, квоту и отсутствие
+сети), «Удалить». На фронтенд уходит только маска ключа. В debug-сборке ключи можно задать и
+переменными окружения — они перекрывают хранилище (в dev-панели пометка «из окружения»):
+
+```powershell
+$env:REELS_GEMINI_KEY = Read-Host "Gemini key"
+```
+
+```powershell
+$env:REELS_GROQ_KEY = Read-Host "Groq key"
+```
+
+Gemini недоступен в России и Беларуси, Groq — в России, Китае и ещё нескольких странах; приложение
+это распознаёт и сразу переходит к следующему источнику (обход ограничений не предлагает). На
+бесплатном тарифе Gemini присланный текст транскрипта Google может использовать для улучшения своих
+продуктов; аудио в облако не уходит.
+
+**Отладочные переменные (только debug-сборка):**
+
+- `REELS_LLM_FORCE=gemini|groq|heuristic` — использовать только этот источник.
+- `REELS_LLM_FAIL=gemini:429,groq:region` — имитация сбоев без сетевого запроса: `429`, `500`,
+  `region`, `badkey`, `badjson`, `timeout`.
+- `REELS_GEMINI_MODEL`, `REELS_GROQ_MODEL` — другая модель; `REELS_GEMINI_THINKING` — уровень
+  размышлений Gemini (`minimal`, `low`, `medium`).
+- `REELS_LLM_BASE_URL_GEMINI`, `REELS_LLM_BASE_URL_GROQ` — другой адрес API (локальный сервер в
+  тестах, недоступный адрес для проверки работы без интернета).
+
+**Что смотреть.** В папке задачи: `clips.json` (клипы и `meta`), `highlights.raw.json` (по каждому
+запросу — источник, модель, часть, токены, время, HTTP-код, ответ модели или текст ошибки; без
+ключей и без транскрипта), `job.log` (цепочка источников, повторы и их причины, отброшенные клипы,
+итог). На экране обработки dev-сборки — таблица клипов и кнопка «Превью»: быстрый перекод фрагмента
+(360p, без кропа и субтитров) в `preview/<clipId>.mp4`, чтобы на слух проверить начало и конец.
+
+**Оценка на готовом транскрипте** (сравнение провайдеров, уровней размышления и версий промпта):
+
+```powershell
+cargo run --manifest-path src-tauri/Cargo.toml --example highlights_eval -- <папка задачи | transcript.json> --provider gemini --out report.md
+```
+
+Параметры: `--provider gemini|groq|heuristic` (без него — вся цепочка), `--count N`, `--min S`,
+`--max S`, `--thinking minimal|low|medium`, `--model ID`, `--out файл.md`, `-v` (лог в stderr),
+`--replay` (без сети: заново прогнать разбор, привязку и отбор на ответах Gemini из
+`highlights.raw.json` папки задачи — для сравнения порогов `HighlightParams`).
+Отчёт: по каждому клипу время, длительность, score, title, hook, полный текст, проверка
+инвариантов; итог — токены, время, число запросов.
+
+**Тесты с настоящими API** (нужны `REELS_GEMINI_KEY` / `REELS_GROQ_KEY`):
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml --lib live_ -- --ignored --test-threads=1
+```
+
 ## Сборка установщика
 
 ```powershell

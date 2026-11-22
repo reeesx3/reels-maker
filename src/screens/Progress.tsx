@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 
+import { ClipsDev } from "../dev/HighlightsDev";
 import { TranscriptDev } from "../dev/WhisperDev";
 import { useJob } from "../hooks/useJob";
 import { errorText, formatBytes, formatDateTime } from "../lib/format";
@@ -211,6 +212,9 @@ export function Progress() {
       )}
       {import.meta.env.DEV && job.stages.transcribe === "done" && (
         <TranscriptDev key={job.updatedAt} jobId={job.jobId} />
+      )}
+      {import.meta.env.DEV && job.stages.highlights === "done" && (
+        <ClipsDev key={job.updatedAt} jobId={job.jobId} />
       )}
     </Shell>
   );

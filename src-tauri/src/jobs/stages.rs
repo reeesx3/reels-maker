@@ -25,6 +25,7 @@ use super::fsio::write_output;
 use super::log::JobLog;
 use super::model::{FailureCode, JobState, Stage};
 use crate::pipeline::audio::AudioStage;
+use crate::pipeline::highlights::{HighlightDeps, HighlightStage};
 use crate::pipeline::probe::ProbeStage;
 use crate::pipeline::progress::ProgressParser;
 use crate::pipeline::transcribe::{TranscribeDeps, TranscribeStage};
@@ -325,10 +326,15 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Пайплайн приложения: настоящие probe, audio и transcribe, остальные этапы —
-    /// заглушки.
-    pub fn standard(cfg: &StubConfig, transcribe: TranscribeDeps) -> Self {
+    /// Пайплайн приложения: настоящие probe, audio, transcribe и highlights, остальные
+    /// этапы — заглушки.
+    pub fn standard(
+        cfg: &StubConfig,
+        transcribe: TranscribeDeps,
+        highlights: HighlightDeps,
+    ) -> Self {
         let mut transcribe = Some(transcribe);
+        let mut highlights = Some(highlights);
         Self::new(
             Stage::ALL
                 .into_iter()
@@ -337,6 +343,9 @@ impl Pipeline {
                     Stage::Audio => Arc::new(AudioStage),
                     Stage::Transcribe => Arc::new(TranscribeStage::new(
                         transcribe.take().expect("один этап transcribe"),
+                    )),
+                    Stage::Highlights => Arc::new(HighlightStage::new(
+                        highlights.take().expect("один этап highlights"),
                     )),
                     _ => Arc::new(StubStage::new(s, cfg.clone())),
                 })

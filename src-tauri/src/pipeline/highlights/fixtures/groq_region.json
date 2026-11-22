@@ -1,0 +1,7 @@
+{
+ "status": 403,
+ "headers": {
+  "content-type": "text/html; charset=UTF-8"
+ },
+ "body": "<!DOCTYPE html>\n<html><head><title>Attention Required! | Cloudflare</title></head>\n<body><h1>Sorry, you have been blocked</h1>\n<p>You are unable to access groq.com</p>\n<p>Cloudflare Ray ID: 0000000000000000</p></body></html>\n"
+}

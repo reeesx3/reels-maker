@@ -45,6 +45,9 @@ export interface Transcript {
 /** clips.json */
 export type ClipStatus = "candidate" | "approved" | "rendered" | "error";
 
+/** Кто выбрал клип: AI (Gemini, Groq) или локальная эвристика без сети. */
+export type ClipProvider = "gemini" | "groq" | "heuristic";
+
 export interface Clip {
   id: string;
   /** Индекс первого слова (`TranscriptWord.i`). */
@@ -55,14 +58,55 @@ export interface Clip {
   end: number;
   title: string;
   hook: string;
-  /** Оценка 0–100. */
+  /** Оценка 0–100 (у эвристики — не выше 60). */
   score: number;
+  /** Почему момент хорош — по-русски. */
   reason: string;
+  provider: ClipProvider;
   status: ClipStatus;
 }
 
+export interface ClipsMeta {
+  /** Кто реально дал клипы, по порядку частей транскрипта. */
+  providers: ClipProvider[];
+  models: string[];
+  promptVersion: string;
+  chunks: number;
+  /** По-русски, для UI: почему без AI или почему частично через Groq. */
+  fallbackReason?: string;
+  createdAt: number;
+}
+
+/**
+ * Инварианты: `clips` отсортированы по score ↓, не пересекаются, `minSec ≤ end − start ≤ maxSec`,
+ * `words[startWord−1].end ≤ start ≤ words[startWord].start`,
+ * `words[endWord].end ≤ end ≤ words[endWord+1].start`; `id` — `c01`, `c02`, … в этом порядке.
+ */
 export interface ClipsFile {
+  schemaVersion: 1;
+  meta: ClipsMeta;
   clips: Clip[];
+}
+
+/** Источник AI для выбора моментов. */
+export type LlmProvider = "gemini" | "groq";
+
+/** Состояние ключа API: полный ключ на фронтенд не уходит никогда, только маска. */
+export interface ApiKeyStatus {
+  provider: LlmProvider;
+  set: boolean;
+  /** `AIza…x4Q` */
+  masked: string | null;
+  /** Ключ взят из переменной окружения (только debug), а не из Credential Manager. */
+  fromEnv: boolean;
+}
+
+/** Результат «Проверить». */
+export interface ApiKeyCheck {
+  ok: boolean;
+  code: "ok" | "invalid_key" | "region" | "quota" | "network" | "other";
+  /** По-русски. */
+  message: string;
 }
 
 /** Трек кадрирования клипа. */
@@ -455,6 +499,29 @@ export const getTranscript = (jobId: string): Promise<Transcript> =>
 /** DEV-ONLY: SRT «одно слово — одна реплика» рядом с `transcript.json`; возвращает путь. */
 export const exportTranscriptSrt = (jobId: string): Promise<string> =>
   invoke<string>("export_transcript_srt", { jobId });
+
+/** Ключи AI: задан ли, маска, взят ли из окружения. */
+export const getApiKeys = (): Promise<ApiKeyStatus[]> => invoke<ApiKeyStatus[]>("get_api_keys");
+
+/** Сохранить ключ в Windows Credential Manager; `null` — удалить. */
+export const setApiKey = (provider: LlmProvider, key: string | null): Promise<void> =>
+  invoke<void>("set_api_key", { provider, key });
+
+/** Лёгкий запрос к API: различает неверный ключ, регион, квоту и отсутствие сети. */
+export const testApiKey = (provider: LlmProvider): Promise<ApiKeyCheck> =>
+  invoke<ApiKeyCheck>("test_api_key", { provider });
+
+/** Только debug: clips.json задачи. */
+export const getClips = (jobId: string): Promise<ClipsFile> =>
+  invoke<ClipsFile>("get_clips", { jobId });
+
+/** Только debug: быстрое превью клипа (360p, без кропа и субтитров); возвращает путь к файлу. */
+export const exportClipPreview = (jobId: string, clipId: string): Promise<string> =>
+  invoke<string>("export_clip_preview", { jobId, clipId });
+
+/** Только debug: открыть файл из папки задачи в программе по умолчанию. */
+export const openPath = (jobId: string, path: string): Promise<void> =>
+  invoke<void>("open_path", { jobId, path });
 
 export const getSettings = (): Promise<Settings> => invoke<Settings>("get_settings");
 

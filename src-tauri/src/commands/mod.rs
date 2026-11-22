@@ -15,10 +15,12 @@ use crate::hw::{HwInfo, HwService};
 use crate::jobs::JobManager;
 use crate::jobs::model::{JobOptions, JobState, Stage};
 use crate::models::{ModelError, ModelInfo, ModelManager, ModelSpec};
+use crate::pipeline::highlights::run::LlmSettings;
 #[cfg(debug_assertions)]
 use crate::pipeline::transcribe::backend::{GpuRecord, GpuStateStore};
 #[cfg(debug_assertions)]
 use crate::pipeline::transcribe::{TRANSCRIPT_FILE, Transcript};
+use crate::settings::{ApiKeyCheck, ApiKeyStatus, ApiKeys, LlmProvider};
 use crate::sidecar::Sidecars;
 
 type CmdResult<T> = Result<T, String>;
@@ -320,6 +322,59 @@ pub async fn export_transcript_srt(
     Ok(path.display().to_string())
 }
 
+/// Только debug: `clips.json` задачи (dev-панель).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn get_clips(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+) -> CmdResult<crate::pipeline::highlights::select::ClipsFile> {
+    use crate::pipeline::highlights::select::CLIPS_FILE;
+    let dir = jobs.job_dir(&job_id)?;
+    let text = std::fs::read_to_string(dir.join(CLIPS_FILE))
+        .map_err(|e| format!("нет {CLIPS_FILE}: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| format!("{CLIPS_FILE}: {e}"))
+}
+
+/// Только debug: быстрое превью клипа (360p, без кропа и субтитров) в
+/// `preview/<clipId>.mp4`; возвращает путь.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn export_clip_preview(
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    job_id: String,
+    clip_id: String,
+) -> CmdResult<String> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    crate::pipeline::highlights::preview::export_preview(
+        &sidecars,
+        &dir,
+        std::path::Path::new(&job.source_path),
+        &clip_id,
+    )
+    .await
+    .map(|p| p.display().to_string())
+}
+
+/// Только debug: открыть файл из папки задачи в программе по умолчанию.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn open_path(jobs: State<'_, JobManager>, job_id: String, path: String) -> CmdResult<()> {
+    let dir = jobs
+        .job_dir(&job_id)?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let p = std::path::Path::new(&path)
+        .canonicalize()
+        .map_err(|e| format!("{path}: {e}"))?;
+    if !p.starts_with(&dir) || !p.is_file() {
+        return Err("открывать можно только файлы из папки задачи".into());
+    }
+    crate::sidecar::open_in_shell(&p)
+}
+
 // Этапы 8–9: редактирование клипов и трека кадрирования.
 
 #[tauri::command]
@@ -340,6 +395,46 @@ pub fn save_track(job_id: String, track: Value) -> CmdResult<()> {
 pub fn export_clips(job_id: String, clip_ids: Vec<String>) -> CmdResult<()> {
     let _ = (job_id, clip_ids);
     not_implemented("7")
+}
+
+// Этап 4: ключи AI (dev-панель; онбординг и экран настроек этапа 10 используют их же).
+
+/// Состояние ключей: задан ли, маска, взят ли из окружения. Полный ключ не отдаётся.
+#[tauri::command]
+pub async fn get_api_keys(keys: State<'_, ApiKeys>) -> CmdResult<Vec<ApiKeyStatus>> {
+    let keys = keys.inner().clone();
+    tokio::task::spawn_blocking(move || keys.status())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// Сохранить ключ в Credential Manager; `key: null` — удалить. Запомненный в этом
+/// сеансе сбой источника (неверный ключ, регион) снимается: новый ключ пробуем заново.
+#[tauri::command]
+pub async fn set_api_key(
+    keys: State<'_, ApiKeys>,
+    llm: State<'_, LlmSettings>,
+    provider: LlmProvider,
+    key: Option<String>,
+) -> CmdResult<()> {
+    let keys = keys.inner().clone();
+    tokio::task::spawn_blocking(move || keys.set(provider, key.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    llm.session.unblock(provider);
+    Ok(())
+}
+
+/// Проверить ключ лёгким запросом (Gemini — `models/<model>`, Groq — `/models`):
+/// различает неверный ключ, регион, квоту и отсутствие сети.
+#[tauri::command]
+pub async fn test_api_key(
+    llm: State<'_, LlmSettings>,
+    provider: LlmProvider,
+) -> CmdResult<ApiKeyCheck> {
+    Ok(crate::pipeline::highlights::run::check_key(llm.inner(), provider).await)
 }
 
 // Этап 10: настройки.

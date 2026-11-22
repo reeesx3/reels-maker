@@ -20,7 +20,7 @@
   - Модели whisper (`ggml-*.bin`) в установщик не входят: скачиваются при первой задаче с Hugging Face (закреплённая ревизия, размер и SHA256 в коде), можно указать файл вручную.
   - Точные версии и хэши — `src-tauri/binaries/VERSIONS.md` (+ машиночитаемый `versions.json`).
 - Транскрипция: whisper.cpp локально (по умолчанию), Groq Whisper large-v3-turbo — опциональный режим «Турбо».
-- Выбор моментов: Gemini Flash-Lite (бесплатный ключ), запасной вариант — Groq LLM.
+- Выбор моментов: цепочка **Gemini `gemini-3.1-flash-lite`** (бесплатный ключ, `thinkingLevel: low`) → **Groq `openai/gpt-oss-120b`** (строгий `json_schema`, `reasoning_effort: low`) → **локальная эвристика** (без сети). Ключи — в Windows Credential Manager. Отказ всех AI — не ошибка: клипы выбирает эвристика, пользователь видит причину (`meta.fallbackReason`).
 - Лица: MediaPipe Face Detector (JS) в WebView, только по выбранным фрагментам.
 - Рендер: ffmpeg, один проход на клип, аппаратный энкодер с запасным `libx264 veryfast`.
 
@@ -33,7 +33,7 @@ reels-maker/
 │  ├─ screens/               # Import, Progress (+ Clips, Settings позже)
 │  ├─ components/            # DropZone, AboutDialog, JobCard (+ Player, ClipCard, Trimmer, SubtitleEditor...)
 │  ├─ hooks/                 # useJob — подписка на job://state и job://progress
-│  ├─ dev/                   # DevPanel, WhisperDev — только в dev-сборке (import.meta.env.DEV)
+│  ├─ dev/                   # DevPanel, WhisperDev, HighlightsDev — только в dev-сборке (import.meta.env.DEV)
 │  ├─ facetrack/             # MediaPipe + сглаживание траектории
 │  ├─ lib/ipc.ts             # единственная точка вызова Tauri (правило ESLint) + все типы контрактов
 │  ├─ lib/                   # format.ts, jobs.ts — вспомогательные функции UI
@@ -50,14 +50,19 @@ reels-maker/
 │  ├─ src/
 │  │  ├─ commands/           # Tauri-команды (тонкий слой)
 │  │  ├─ pipeline/           # probe, audio, transcribe/ (backend, stderr, words, filter, srt) — готовы;
-│  │  │                      #   progress (парсер -progress и ETA); highlights, subtitles, render — заглушки
+│  │  │                      #   highlights/ (chunk, prompt + prompt.txt, schema, providers/{gemini,groq},
+│  │  │                      #   run — цепочка источников, boundaries, select, heuristic, preview) — готов;
+│  │  │                      #   progress (парсер -progress и ETA); subtitles, render — заглушки
 │  │  ├─ models/             # модели whisper: таблица, загрузка (Range, повторы, зеркало), SHA256, импорт
 │  │  ├─ jobs/               # задачи: mod (JobManager), model (state.json и переходы), store, stages (трейт этапа,
 │  │  │                      #   StageCtx, заглушки), events, log (job.log), fsio (атомарная запись), clock
 │  │  ├─ hw/                 # железо: gpu (DXGI), vulkan (свой FFI), encoders (пробное кодирование), model, tools, кэш
 │  │  ├─ sidecar.rs          # ЕДИНСТВЕННОЕ место запуска внешних процессов (+ Job Object)
 │  │  ├─ about.rs            # данные окна «О программе»
-│  │  └─ settings.rs         # настройки + ключи в системном хранилище (keyring)
+│  │  ├─ net.rs              # общий HTTP-клиент (reqwest, Schannel, системный прокси, User-Agent)
+│  │  └─ settings.rs         # ключи API в Windows Credential Manager (keyring-core) + настройки (этап 10)
+│  ├─ examples/
+│  │  └─ highlights_eval.rs  # оценка выбора моментов на готовом транскрипте → отчёт Markdown
 │  ├─ binaries/              # в git только .gitkeep, VERSIONS.md, versions.json
 │  │  ├─ ffmpeg/             # ffmpeg.exe, ffprobe.exe, их DLL, LICENSE.txt
 │  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, ggml-silero-v6.2.0.bin, LICENSE.txt
@@ -77,9 +82,10 @@ reels-maker/
 - `<appData>/whisper-gpu.json` — запомненный сбой GPU в whisper (`{ key, mode: "cpu" | "noCoopmat", reason, atMs }`); ключ — ключ кэша `hw` + модель, при смене ключа запись не действует. Сброс — «Перепроверить GPU» в dev-панели.
 - `<localAppData>/models/` — модели whisper, общие для всех задач: `<file>.bin`, `<file>.bin.verified` (отметка о проверенном SHA256: размер + mtime), `<file>.bin.part` (недокачанный, переживает отмену — для докачки). Не входят в выходы этапов.
 - Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
-  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `clips.json` · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` · `out/<clipId>.mp4`
+  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/<clipId>.mp4` (только debug, не выход этапа) · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` · `out/<clipId>.mp4`
   Пока этап — заглушка, вместо его выходов пишется маркер `stub-<stage>.txt`.
 - Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
+- Ключи API — Windows Credential Manager: служба `ReelsMaker`, записи `gemini_api_key`, `groq_api_key` (в «Диспетчере учётных данных» — `ReelsMaker:gemini_api_key`, хранение Local). Полный ключ на фронтенд не уходит; в `job.log`, `highlights.raw.json`, тексты ошибок и панику не попадает (проверено тестом).
 - `job.log` — минимальный лог задачи: время, этап, команда (аргументы), PID, код возврата, длительность, при ошибке — хвост stderr (~50 строк).
 
 ## Контракты данных (общие для всех этапов)
@@ -117,9 +123,28 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
 // start < end; слова идут по возрастанию времени и лежат в [0, duration]; секунды на шкале
 // видео (те же, что в -ss рендера). Пустой результат — ошибка этапа «Речь не распознана…».
 // clips.json
-{ clips: { id: string, startWord: number, endWord: number, start: number, end: number,
-           title: string, hook: string, score: number /*0-100*/, reason: string,
+{ schemaVersion: 1,
+  meta: { providers: ("gemini" | "groq" | "heuristic")[],   // кто реально дал клипы, по порядку частей
+          models: string[], promptVersion: string, chunks: number,
+          fallbackReason?: string,          // по-русски, для UI: почему без AI или почему частично Groq
+          createdAt: number },
+  clips: { id: string, startWord: number, endWord: number,
+           start: number, end: number,      // секунды на шкале видео, с отступами (−0,15 / +0,30 с)
+           title: string,                   // ≤ 60 символов, на языке видео
+           hook: string,                    // ≤ 120, на языке видео
+           score: number /*0-100; у эвристики 30–60*/,
+           reason: string,                  // ≤ 200, по-русски
+           provider: "gemini" | "groq" | "heuristic",
            status: "candidate" | "approved" | "rendered" | "error" }[] }
+// Инварианты: clips отсортированы по score ↓; id — c01, c02, … в этом порядке; не пересекаются;
+// minSec ≤ end−start ≤ maxSec; words[startWord−1].end ≤ start ≤ words[startWord].start;
+// words[endWord].end ≤ end ≤ words[endWord+1].start; 0 ≤ start, end ≤ длительность видео.
+// Ноль клипов — ошибка этапа «В видео нет фрагмента речи длиннее N с».
+
+type LlmProvider = "gemini" | "groq"
+type ApiKeyStatus = { provider: LlmProvider, set: boolean, masked: string | null /*"AIza…x4Q"*/, fromEnv: boolean }
+type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quota" | "network" | "other",
+                      message: string }   // по-русски
 // track/<clipId>.json
 { clipId: string, srcW: number, srcH: number, cropW: number, cropH: number,
   mode: "track" | "blur", keyframes: { t: number /*от начала клипа*/, x: number }[] }
@@ -172,12 +197,13 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
 - `get_job(jobId) -> JobState` · `list_jobs() -> JobState[]` (новые сверху; повреждённый `state.json` пропускается с записью в лог) · `delete_job(jobId)` (для запущенной задачи — ошибка).
 - `run_pipeline(jobId, fromStage?)` — не блокирует, дальше всё идёт событиями. Без `fromStage` — с первого этапа, который не `done`; с `fromStage` этот этап и следующие сбрасываются в `pending`, их выходы удаляются. Одна задача за раз: для второй — ошибка «Уже идёт обработка "<файл>"». Перед запуском сверяется отпечаток исходника.
 - `cancel_job(jobId)` — можно вызывать повторно; возвращается, когда процессы убиты и состояние записано.
+- `get_api_keys() -> ApiKeyStatus[]` · `set_api_key(provider, key | null)` (`null` — удалить; снимает запомненный в сеансе сбой источника) · `test_api_key(provider) -> ApiKeyCheck` (лёгкий запрос: Gemini — `models/<model>`, Groq — `/models`).
 - `list_models() -> ModelInfo[]` · `import_model(modelId, path) -> ModelInfo` — проверяет размер и SHA256 и копирует файл в папку моделей (через `.part` и rename, исходный не трогает); при несовпадении — ошибка «Это не файл модели <id>».
 - Позже: `update_clip(jobId, clip)` · `save_track(jobId, track)` · `export_clips(jobId, clipIds)` · `get_settings` / `set_settings`
 
 **Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import.
 
-**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`).
+**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `get_clips(jobId) -> ClipsFile`, `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `open_path(jobId, path)` (открыть файл из папки задачи в программе по умолчанию, `ShellExecuteW`).
 **Отладочные переменные окружения:**
 
 - `REELS_HW_FORCE_CPU=1` (только debug) — GPU и аппаратные энкодеры считаются недоступными, кэш `hw.json` не используется.
@@ -187,6 +213,11 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
 - `REELS_WHISPER_GPU=1` (только debug) — whisper на первой GPU Vulkan, даже встроенной (проверка пути GPU без дискретной карты).
 - `REELS_WHISPER_BREAK_GPU=1` (только debug) — заведомо неверное устройство Vulkan → проверка отката на CPU.
 - `REELS_MODEL_BASE_URLS=<url1>,<url2>` (только debug) — подменить источники моделей (например, на локальный сервер или недоступный адрес).
+- `REELS_GEMINI_KEY`, `REELS_GROQ_KEY` (только debug) — ключи поверх Credential Manager (тесты, пример).
+- `REELS_GEMINI_MODEL`, `REELS_GROQ_MODEL`, `REELS_GEMINI_THINKING` (только debug) — другая модель / уровень размышлений Gemini.
+- `REELS_LLM_FORCE=gemini|groq|heuristic` (только debug) — использовать только этот источник.
+- `REELS_LLM_BASE_URL_GEMINI`, `REELS_LLM_BASE_URL_GROQ` (только debug) — подмена адреса API.
+- `REELS_LLM_FAIL=gemini:429,groq:region` (только debug) — имитация сбоев без сети: `429`, `500`, `region`, `badkey`, `badjson`, `timeout`.
 - Тесты: `REELS_TEST_MODEL=<id>` (модель интеграционных тестов, по умолчанию `base`), `REELS_TTS_FIXTURE_DIR` (папка эталона `make-tts-fixture.ps1`).
 
 ## Правила работы по этапам
@@ -226,3 +257,11 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
   - Новые модули: `models/`, `hw/vulkan.rs`, `pipeline/audio.rs`, `pipeline/transcribe/`; на фронтенде `src/dev/WhisperDev.tsx`; скрипт `make-tts-fixture.ps1`.
   - Зависимости: `reqwest` (native-tls/Schannel + системный прокси, без HTTP/2), `sha2` 0.10; feature `Win32_Storage_FileSystem` крейта `windows`; у tokio — `fs` (и `net` в dev-dependencies).
   - Отладка: `REELS_WHISPER_MODEL`, `REELS_WHISPER_GPU`, `REELS_WHISPER_BREAK_GPU`, `REELS_MODEL_BASE_URLS`.
+- **22.11.2026** — итоги этапа 4 (выбор моментов):
+  - Этап `highlights` подключён в `Pipeline::standard` (зависимости — `HighlightDeps`: ключи, адреса API, часы для пауз, пороги). Цепочка Gemini `gemini-3.1-flash-lite` → Groq `openai/gpt-oss-120b` → локальная эвристика; стек: модели вместо «Llama/Qwen», эвристика — третий источник.
+  - Контракт `clips.json`: `schemaVersion`, `meta` (`providers`, `models`, `promptVersion`, `chunks`, `fallbackReason`, `createdAt`), у клипа `provider`; инварианты записаны. Новые типы `LlmProvider`, `ApiKeyStatus`, `ApiKeyCheck`.
+  - IPC: `get_api_keys`, `set_api_key`, `test_api_key`; debug — `get_clips`, `export_clip_preview`, `open_path`.
+  - Данные: `highlights.raw.json` в папке задачи, debug `preview/`; ключи — Windows Credential Manager (служба `ReelsMaker`).
+  - Новые модули: `net.rs` (общий HTTP-клиент, на него переведена загрузка моделей), `settings.rs` (ключи), `pipeline/highlights/`, `examples/highlights_eval.rs`; на фронтенде `src/dev/HighlightsDev.tsx`. `Progress::rebase` — ETA заново после пауз на лимитах.
+  - Зависимости: `keyring-core`, `windows-native-keyring-store` (без feature `search`); features `Win32_UI_Shell`, `Win32_UI_WindowsAndMessaging` у `windows`.
+  - Отладка: `REELS_GEMINI_KEY`, `REELS_GROQ_KEY`, `REELS_GEMINI_MODEL`, `REELS_GROQ_MODEL`, `REELS_GEMINI_THINKING`, `REELS_LLM_FORCE`, `REELS_LLM_BASE_URL_GEMINI`, `REELS_LLM_BASE_URL_GROQ`, `REELS_LLM_FAIL`.
