@@ -56,6 +56,20 @@ pub mod highlights_api {
     pub use crate::sidecar::CancellationToken;
 }
 
+/// Только для `examples/render_args.rs`: аргументы ffmpeg рендера без Tauri (проверка
+/// энкодеров на машинах без среды разработки, `scripts/render-check.ps1`).
+#[doc(hidden)]
+pub mod render_api {
+    pub use crate::pipeline::probe::{ColorInfo, ColorRange, SourceInfo};
+    pub use crate::pipeline::render::args::render_args;
+    pub use crate::pipeline::render::encoder::{Encoder, video_args};
+    pub use crate::pipeline::render::graph::{
+        CropPlan, ToneMapper, VideoGraphIn, audio_graph, plan_frame, target_rate, video_graph,
+    };
+    pub use crate::pipeline::render::loudness::LoudnessPlan;
+    pub use crate::pipeline::render::params::RenderParams;
+}
+
 /// Папка вшитых шрифтов субтитров (`<resource_dir>/fonts`) — для команд.
 #[derive(Debug, Clone)]
 pub struct FontsDir(pub std::path::PathBuf);
