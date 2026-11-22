@@ -200,7 +200,9 @@ cargo run --manifest-path src-tauri/Cargo.toml --example highlights_eval -- <п�
 ```
 
 Параметры: `--provider gemini|groq|heuristic` (без него — вся цепочка), `--count N`, `--min S`,
-`--max S`, `--thinking minimal|low|medium`, `--model ID`, `--out файл.md`, `-v` (лог в stderr).
+`--max S`, `--thinking minimal|low|medium`, `--model ID`, `--out файл.md`, `-v` (лог в stderr),
+`--replay` (без сети: заново прогнать разбор, привязку и отбор на ответах Gemini из
+`highlights.raw.json` папки задачи — для сравнения порогов `HighlightParams`).
 Отчёт: по каждому клипу время, длительность, score, title, hook, полный текст, проверка
 инвариантов; итог — токены, время, число запросов.
 
