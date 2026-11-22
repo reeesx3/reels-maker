@@ -26,6 +26,16 @@ Silero VAD (bin\whisper\ggml-silero-v6.2.0.bin) — модель определ�
   Лицензия:    MIT (silero-vad-MIT.txt)
   Исходники:   https://github.com/snakers4/silero-vad
 
+Шрифты субтитров (папка fonts установленной программы)
+  Montserrat ExtraBold, Montserrat Bold (Montserrat-*.ttf)
+  Версия:      9.000 (коммит 679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7)
+  Лицензия:    SIL Open Font License 1.1 (Montserrat-OFL.txt)
+  Исходники:   https://github.com/JulietaUla/Montserrat
+  Inter SemiBold (Inter-SemiBold.ttf)
+  Версия:      4.1 (4.001)
+  Лицензия:    SIL Open Font License 1.1 (Inter-OFL.txt)
+  Исходники:   https://github.com/rsms/inter
+
 Модели распознавания речи whisper (ggml-*.bin) в установщик не входят:
 приложение скачивает их при первой задаче с https://huggingface.co/ggerganov/whisper.cpp
 (лицензия MIT) и проверяет SHA256.
