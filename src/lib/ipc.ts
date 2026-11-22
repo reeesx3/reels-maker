@@ -386,6 +386,52 @@ export interface ColorInfo {
   hdr: "pq" | "hlg" | null;
 }
 
+/** Как нормализована громкость клипа. */
+export type LoudnessMode = "linear" | "dynamic" | "skipped";
+
+/** `out/render.json` → `clips[]`. */
+export interface ClipRenderReport {
+  id: string;
+  status: "done" | "error";
+  /** `"out/c01.mp4"` относительно папки задачи. */
+  file?: string;
+  /** Кто реально дал файл. */
+  encoder?: EncoderName;
+  width?: number;
+  height?: number;
+  /** Дробью: `"30000/1001"`. */
+  fps?: string;
+  durationSec?: number;
+  sizeBytes?: number;
+  /** Средний битрейт файла, бит/с. */
+  bitrate?: number;
+  loudness?: {
+    mode: LoudnessMode;
+    inputI: number | null;
+    outputI: number | null;
+    truePeak: number | null;
+  };
+  hdr?: "pq" | "hlg" | null;
+  tonemapped?: boolean;
+  /** Время рендера клипа, включая замер громкости. */
+  ms: number;
+  /** По-русски; подробности — в job.log. */
+  error?: string;
+}
+
+/** `out/render.json` — отчёт этапа рендера. */
+export interface RenderReport {
+  schemaVersion: 1;
+  createdAt: number;
+  /** Выбранный по железу (или `REELS_RENDER_ENCODER`). */
+  encoder: EncoderName;
+  /** Размер пула. */
+  parallel: number;
+  /** По-русски, для UI: HDR без тонмаппинга, апскейл, откат на libx264, частичный успех. */
+  warnings: string[];
+  clips: ClipRenderReport[];
+}
+
 /** Окно «О программе». */
 export interface AboutComponent {
   name: string;
@@ -585,6 +631,10 @@ export const subtitleFontsDir = (): Promise<string> => invoke<string>("subtitle_
 /** Только debug: открыть файл из папки задачи в программе по умолчанию. */
 export const openPath = (jobId: string, path: string): Promise<void> =>
   invoke<void>("open_path", { jobId, path });
+
+/** Только debug: `out/render.json` задачи (постоянная команда — этап 7). */
+export const getRenderReport = (jobId: string): Promise<RenderReport> =>
+  invoke<RenderReport>("get_render_report", { jobId });
 
 export const getSettings = (): Promise<Settings> => invoke<Settings>("get_settings");
 
