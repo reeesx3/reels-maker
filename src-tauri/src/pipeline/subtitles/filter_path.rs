@@ -8,6 +8,13 @@
 
 use std::path::Path;
 
+/// Метки BT.709 на кадре перед фильтром `subtitles`. libass переводит цвета ASS в YUV по
+/// матрице кадра; на кадре без метки (по умолчанию BT.601) акцент на выходе сдвигается при
+/// показе как BT.709 (проверено: `#00E5FF` → `#10F8F7`, `#FFD400` → `#F5DB07`). С меткой и
+/// выходом, закодированным с `-colorspace bt709 …`, расхождение — 1–3 уровня.
+pub const BT709_TAGS: &str =
+    "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv";
+
 fn escape_level(s: &str, special: &[char]) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for c in s.chars() {

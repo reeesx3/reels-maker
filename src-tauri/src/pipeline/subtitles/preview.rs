@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use super::filter_path::subtitles_filter;
+use super::filter_path::{BT709_TAGS, subtitles_filter};
 use super::params::SubtitleParams;
 use super::styles::SubtitleStyleId;
 use super::{clip_ass, load_fonts, read_inputs};
@@ -37,11 +37,13 @@ pub fn safezone_from_env() -> bool {
     std::env::var("REELS_SUBS_SAFEZONE").is_ok_and(|v| v.trim() == "1")
 }
 
-/// Граф фильтров: кроп 9:16 → 540×960 → [plain] и [subs] (с субтитрами и, если нужно, рамкой).
+/// Граф фильтров: кроп 9:16 → 540×960 (BT.709) → [plain] и [subs] (с субтитрами и, если
+/// нужно, рамкой безопасной зоны).
 pub fn filter_graph(ass: &Path, fonts_dir: &Path, safezone: bool, p: &SubtitleParams) -> String {
     let mut g = format!(
         "[0:v]crop=w=trunc(min(iw\\,ih*9/16)/2)*2:h=trunc(min(ih\\,iw*16/9)/2)*2,\
-         scale={PREVIEW_W}:{PREVIEW_H},setsar=1,split[plain][s0];[s0]{}",
+         scale={PREVIEW_W}:{PREVIEW_H}:out_color_matrix=bt709:out_range=tv,setsar=1,\
+         format=yuv420p,{BT709_TAGS},split[plain][s0];[s0]{}",
         subtitles_filter(ass, fonts_dir)
     );
     if safezone {
@@ -69,6 +71,14 @@ fn encode_args() -> Vec<OsString> {
         "26",
         "-pix_fmt",
         "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
         "-c:a",
         "aac",
         "-b:a",
@@ -210,7 +220,7 @@ mod tests {
             &p,
         );
         assert!(g.starts_with("[0:v]crop=w=trunc(min(iw\\,ih*9/16)/2)*2:"));
-        assert!(g.contains("scale=540:960,setsar=1,split[plain][s0];[s0]subtitles=filename=C\\\\:/j/preview/c01.classic.ass:fontsdir=C\\\\:/app/fonts[subs]"));
+        assert!(g.contains("scale=540:960:out_color_matrix=bt709:out_range=tv,setsar=1,format=yuv420p,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv,split[plain][s0];[s0]subtitles=filename=C\\\\:/j/preview/c01.classic.ass:fontsdir=C\\\\:/app/fonts[subs]"));
         assert!(!g.contains("drawbox"));
         let g = filter_graph(Path::new("a.ass"), Path::new("f"), true, &p);
         assert!(
