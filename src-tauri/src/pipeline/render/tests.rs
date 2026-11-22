@@ -742,9 +742,11 @@ async fn parallel_cancel_and_rerun() {
     }
     let res = run.await.unwrap();
     assert!(matches!(res, Err(StageError::Cancelled)), "{res:?}");
-    // Возврат этапа — с запасом: под нагрузкой (соседние тесты) планировщик медленнее.
+    // Возврат этапа — с большим запасом: при `cargo test -- --ignored` рядом идут whisper и
+    // десятки ffmpeg, и на перегруженном CPU возврат занимал больше 5 с (отдельно — < 1 с).
+    // Требование этапа — процессы убиты ≤ 1 с — проверено выше.
     assert!(
-        cancelled_at.elapsed() <= Duration::from_secs(5),
+        cancelled_at.elapsed() <= Duration::from_secs(15),
         "{:?}",
         cancelled_at.elapsed()
     );
