@@ -28,6 +28,7 @@ use super::model::{FailureCode, JobState, Stage};
 use crate::pipeline::audio::AudioStage;
 use crate::pipeline::highlights::{HighlightDeps, HighlightStage};
 use crate::pipeline::probe::ProbeStage;
+use crate::pipeline::render::{RenderDeps, RenderStage};
 use crate::pipeline::subtitles::{SubtitleDeps, SubtitleStage};
 use crate::pipeline::transcribe::{TranscribeDeps, TranscribeStage};
 use crate::sidecar::{CancellationToken, Output, SidecarError, Sidecars};
@@ -296,17 +297,19 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Пайплайн приложения: настоящие probe, audio, transcribe, highlights и subtitles,
-    /// остальные этапы — заглушки.
+    /// Пайплайн приложения: настоящие probe, audio, transcribe, highlights, subtitles и
+    /// render; facetrack — заглушка (этап 8).
     pub fn standard(
         cfg: &StubConfig,
         transcribe: TranscribeDeps,
         highlights: HighlightDeps,
         subtitles: SubtitleDeps,
+        render: RenderDeps,
     ) -> Self {
         let mut transcribe = Some(transcribe);
         let mut highlights = Some(highlights);
         let mut subtitles = Some(subtitles);
+        let mut render = Some(render);
         Self::new(
             Stage::ALL
                 .into_iter()
@@ -322,6 +325,9 @@ impl Pipeline {
                     Stage::Subtitles => Arc::new(SubtitleStage::new(
                         subtitles.take().expect("один этап subtitles"),
                     )),
+                    Stage::Render => {
+                        Arc::new(RenderStage::new(render.take().expect("один этап render")))
+                    }
                     _ => Arc::new(StubStage::new(s, cfg.clone())),
                 })
                 .collect(),

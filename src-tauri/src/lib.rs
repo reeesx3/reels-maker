@@ -25,6 +25,8 @@ use models::ModelManager;
 use pipeline::highlights::HighlightDeps;
 use pipeline::highlights::params::HighlightParams;
 use pipeline::highlights::run::{LlmSettings, Session};
+use pipeline::render::params::RenderParams;
+use pipeline::render::{RenderDebug, RenderDeps};
 use pipeline::subtitles::SubtitleDeps;
 use pipeline::subtitles::params::SubtitleParams;
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
@@ -114,6 +116,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             SubtitleDeps {
                 fonts_dir: fonts_dir.clone(),
                 params: SubtitleParams::default(),
+            },
+            RenderDeps {
+                hw: hw.clone(),
+                fonts_dir: fonts_dir.clone(),
+                params: RenderParams::default(),
+                debug: RenderDebug::from_env(),
             },
         ),
     );
@@ -213,6 +221,7 @@ pub fn run() {
         commands::get_transcript,
         commands::export_transcript_srt,
         commands::get_clips,
+        commands::get_render_report,
         commands::export_clip_preview,
         commands::export_subtitle_preview,
         commands::subtitle_fonts_dir,

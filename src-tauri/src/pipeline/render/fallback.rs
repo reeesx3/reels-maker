@@ -39,10 +39,6 @@ impl EncoderState {
         }
     }
 
-    pub fn primary(&self) -> Encoder {
-        self.primary
-    }
-
     /// Энкодер для следующего клипа.
     pub fn current(&self) -> Encoder {
         if self.primary.is_hardware() && self.failures.load(Ordering::SeqCst) >= self.limit {

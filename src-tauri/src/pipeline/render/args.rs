@@ -24,7 +24,8 @@ fn input(src: &Path, start: f64, len: f64) -> Vec<OsString> {
     a
 }
 
-/// Проход 1: только звук клипа через `loudnorm` в `null`.
+/// Проход 1: только звук клипа через `loudnorm` в `null` (с `-progress` — для общего
+/// прогресса и сторожа).
 pub fn measure_args(
     src: &Path,
     start: f64,
@@ -32,7 +33,17 @@ pub fn measure_args(
     stream: u32,
     p: &RenderParams,
 ) -> Vec<OsString> {
-    let mut a = os(&["-hide_banner", "-nostdin", "-nostats", "-loglevel", "info"]);
+    let mut a = os(&[
+        "-hide_banner",
+        "-nostdin",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-progress",
+        "pipe:1",
+        "-stats_period",
+        "0.5",
+    ]);
     a.extend(input(src, start, len));
     a.extend(os(&["-vn", "-sn", "-dn", "-map"]));
     a.push(format!("0:a:{stream}").into());
