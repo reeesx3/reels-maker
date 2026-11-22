@@ -19,6 +19,7 @@
 
 pub mod clock;
 pub mod events;
+pub mod ffmpeg_run;
 pub mod fsio;
 pub mod log;
 pub mod model;

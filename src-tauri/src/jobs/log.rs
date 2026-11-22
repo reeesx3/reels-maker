@@ -59,13 +59,42 @@ impl JobLog {
 
     /// Запуск внешней программы.
     pub fn command<S: AsRef<OsStr>>(&self, stage: Stage, program: &str, args: &[S]) {
-        self.write(Some(stage), &format!("$ {program} {}", format_args(args)));
+        self.command_tagged(stage, None, program, args);
+    }
+
+    /// Запуск с меткой (`c01: $ ffmpeg …`) — несколько процессов этапа идут параллельно.
+    pub fn command_tagged<S: AsRef<OsStr>>(
+        &self,
+        stage: Stage,
+        tag: Option<&str>,
+        program: &str,
+        args: &[S],
+    ) {
+        self.write(
+            Some(stage),
+            &format!("{}$ {program} {}", prefix(tag), format_args(args)),
+        );
     }
 
     /// Завершение внешней программы; при ошибке — хвост stderr.
     pub fn exit(&self, stage: Stage, code: Option<i32>, elapsed: Duration, stderr: &str) {
+        self.exit_tagged(stage, None, code, elapsed, stderr);
+    }
+
+    pub fn exit_tagged(
+        &self,
+        stage: Stage,
+        tag: Option<&str>,
+        code: Option<i32>,
+        elapsed: Duration,
+        stderr: &str,
+    ) {
         let code = code.map_or_else(|| "нет".to_owned(), |c| c.to_string());
-        let mut text = format!("код возврата {code}, {:.2} с", elapsed.as_secs_f64());
+        let mut text = format!(
+            "{}код возврата {code}, {:.2} с",
+            prefix(tag),
+            elapsed.as_secs_f64()
+        );
         if code != "0" {
             let tail = tail_lines(stderr, STDERR_TAIL_LINES);
             if !tail.is_empty() {
@@ -75,6 +104,10 @@ impl JobLog {
         }
         self.write(Some(stage), &text);
     }
+}
+
+fn prefix(tag: Option<&str>) -> String {
+    tag.map(|t| format!("{t}: ")).unwrap_or_default()
 }
 
 /// Аргументы для лога: с пробелами и кавычками — в кавычках.

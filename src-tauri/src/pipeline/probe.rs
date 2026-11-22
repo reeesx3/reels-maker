@@ -46,6 +46,108 @@ pub struct SourceInfo {
     /// считает `-ss`, и от него же идут таймкоды транскрипции.
     #[serde(default)]
     pub start_time: Option<f64>,
+    /// Цвет первого видеопотока (этап 6: HDR → SDR). У задач до этапа 6 поля нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<ColorInfo>,
+    /// Форма пикселя `"1:1"`, `"16:15"` (`sample_aspect_ratio`); `None` — не указана.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sar: Option<String>,
+    /// Частоты дробью, как их отдаёт ffprobe: `r_frame_rate` и `avg_frame_rate`
+    /// (`"30000/1001"`). У переменной частоты они расходятся.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_frame_rate: Option<String>,
+}
+
+impl SourceInfo {
+    /// Нет сведений, нужных рендеру (`source.json` задачи до этапа 6).
+    pub fn lacks_render_fields(&self) -> bool {
+        self.color.is_none() || self.frame_rate.is_none() && self.avg_frame_rate.is_none()
+    }
+
+    /// Взять у свежего ffprobe поля, которых нет в старом `source.json`.
+    pub fn merge_render_fields(&mut self, fresh: &SourceInfo) {
+        if self.color.is_none() {
+            self.color = fresh.color.clone();
+        }
+        if self.sar.is_none() {
+            self.sar = fresh.sar.clone();
+        }
+        if self.frame_rate.is_none() {
+            self.frame_rate = fresh.frame_rate.clone();
+        }
+        if self.avg_frame_rate.is_none() {
+            self.avg_frame_rate = fresh.avg_frame_rate.clone();
+        }
+    }
+
+    /// Форма пикселя числом (`16:15` → 1.0667); нет или `0:1` → 1.
+    pub fn sar_value(&self) -> f64 {
+        self.sar
+            .as_deref()
+            .and_then(|s| parse_rate(&s.replace(':', "/")))
+            .unwrap_or(1.0)
+    }
+}
+
+/// Диапазон яркости.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorRange {
+    Tv,
+    Pc,
+}
+
+/// Вид HDR по передаточной функции.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Hdr {
+    /// PQ (SMPTE ST 2084): HDR10, HDR10+, Dolby Vision профиль 8.1.
+    Pq,
+    /// HLG (ARIB STD-B67): телефоны, вещание.
+    Hlg,
+}
+
+/// `source.json.color`: метки первого видеопотока как их называет ffprobe
+/// (`bt709`, `bt2020nc`, `smpte2084`…); `null` — не указано.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorInfo {
+    pub space: Option<String>,
+    pub primaries: Option<String>,
+    pub transfer: Option<String>,
+    pub range: Option<ColorRange>,
+    pub hdr: Option<Hdr>,
+}
+
+impl ColorInfo {
+    fn from_stream(s: &RawStream) -> Self {
+        let tag = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && !matches!(*t, "unknown" | "unspecified" | "reserved"))
+                .map(str::to_owned)
+        };
+        let transfer = tag(&s.color_transfer);
+        let hdr = match transfer.as_deref() {
+            Some("smpte2084") => Some(Hdr::Pq),
+            Some("arib-std-b67") => Some(Hdr::Hlg),
+            _ => None,
+        };
+        let range = match s.color_range.as_deref() {
+            Some("tv" | "mpeg" | "limited") => Some(ColorRange::Tv),
+            Some("pc" | "jpeg" | "full") => Some(ColorRange::Pc),
+            _ => None,
+        };
+        Self {
+            space: tag(&s.color_space),
+            primaries: tag(&s.color_primaries),
+            transfer,
+            range,
+            hdr,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -121,6 +223,11 @@ struct RawStream {
     start_time: Option<String>,
     sample_rate: Option<String>,
     channels: Option<u32>,
+    sample_aspect_ratio: Option<String>,
+    color_space: Option<String>,
+    color_transfer: Option<String>,
+    color_primaries: Option<String>,
+    color_range: Option<String>,
     #[serde(default)]
     disposition: RawDisposition,
     #[serde(default)]
@@ -265,7 +372,19 @@ pub fn parse_ffprobe_json(json: &str, file_size: u64) -> Result<SourceInfo, Prob
         has_audio: audio.is_some(),
         audio,
         start_time: parse_secs(format.and_then(|f| f.start_time.as_deref())),
+        color: Some(ColorInfo::from_stream(video)),
+        sar: video
+            .sample_aspect_ratio
+            .clone()
+            .filter(|s| s.split_once(':').is_some_and(|(n, d)| n != "0" && d != "0")),
+        frame_rate: valid_rate(video.r_frame_rate.as_deref()),
+        avg_frame_rate: valid_rate(video.avg_frame_rate.as_deref()),
     })
+}
+
+/// Частота дробью, если она осмысленна (`"0/0"` → `None`).
+fn valid_rate(s: Option<&str>) -> Option<String> {
+    s.filter(|r| parse_rate(r).is_some()).map(str::to_owned)
 }
 
 /// Сообщение ffprobe без префикса с путём: `C:\...\file.txt: Invalid data found...`.
@@ -414,13 +533,34 @@ fn describe(info: &SourceInfo) -> String {
             )
         },
     );
+    let color = info.color.as_ref().map_or_else(
+        || "нет сведений".to_owned(),
+        |c| {
+            let t = |v: &Option<String>| v.clone().unwrap_or_else(|| "?".into());
+            let hdr = match c.hdr {
+                Some(Hdr::Pq) => ", HDR PQ",
+                Some(Hdr::Hlg) => ", HDR HLG",
+                None => "",
+            };
+            format!(
+                "{}/{}/{}{hdr}",
+                t(&c.space),
+                t(&c.primaries),
+                t(&c.transfer)
+            )
+        },
+    );
     format!(
-        "{:.2} с, {}×{} (поворот {}°), {:.3} fps, {}, начало {:.3} с, звук: {audio}",
+        "{:.2} с, {}×{} (поворот {}°, SAR {}), {:.3} fps (r {}, avg {}), {}, цвет {color}, \
+         начало {:.3} с, звук: {audio}",
         info.duration_sec,
         info.width,
         info.height,
         info.rotation,
+        info.sar.as_deref().unwrap_or("?"),
         info.fps,
+        info.frame_rate.as_deref().unwrap_or("?"),
+        info.avg_frame_rate.as_deref().unwrap_or("?"),
         info.video_codec,
         info.start_time.unwrap_or(0.0)
     )
@@ -586,6 +726,93 @@ mod tests {
             ..JobOptions::default()
         };
         assert!(check_usable(&ok, &short_opts).is_ok());
+    }
+
+    #[test]
+    fn color_sdr_bt709() {
+        let s = parse_ffprobe_json(include_str!("fixtures/color_sdr.json"), 0).unwrap();
+        assert_eq!(
+            s.color,
+            Some(ColorInfo {
+                space: Some("bt709".into()),
+                primaries: Some("bt709".into()),
+                transfer: Some("bt709".into()),
+                range: Some(ColorRange::Tv),
+                hdr: None,
+            })
+        );
+        assert_eq!(s.frame_rate.as_deref(), Some("30000/1001"));
+        assert_eq!(s.avg_frame_rate.as_deref(), Some("30000/1001"));
+        assert_eq!(s.sar.as_deref(), Some("1:1"));
+        assert_eq!(s.sar_value(), 1.0);
+    }
+
+    #[test]
+    fn color_hlg_and_pq() {
+        let hlg = parse_ffprobe_json(include_str!("fixtures/color_hlg.json"), 0).unwrap();
+        let c = hlg.color.unwrap();
+        assert_eq!(c.hdr, Some(Hdr::Hlg));
+        assert_eq!(c.transfer.as_deref(), Some("arib-std-b67"));
+        assert_eq!(c.primaries.as_deref(), Some("bt2020"));
+        assert_eq!(c.space.as_deref(), Some("bt2020nc"));
+        assert_eq!(hlg.pix_fmt.as_deref(), Some("yuv420p10le"));
+        assert_eq!(hlg.frame_rate.as_deref(), Some("50/1"));
+
+        let pq = parse_ffprobe_json(include_str!("fixtures/color_pq.json"), 0).unwrap();
+        assert_eq!(pq.color.as_ref().unwrap().hdr, Some(Hdr::Pq));
+        assert_eq!((pq.width, pq.height), (3840, 2160));
+        assert_eq!(pq.frame_rate.as_deref(), Some("60000/1001"));
+    }
+
+    #[test]
+    fn color_without_tags_and_anamorphic() {
+        // Нет меток цвета: поле есть, значения null.
+        let s = parse_ffprobe_json(NORMAL, 0).unwrap();
+        assert_eq!(
+            s.color,
+            Some(ColorInfo {
+                space: None,
+                primaries: None,
+                transfer: None,
+                range: None,
+                hdr: None
+            })
+        );
+        let a = parse_ffprobe_json(include_str!("fixtures/color_anam.json"), 0).unwrap();
+        assert_eq!(a.sar.as_deref(), Some("16:15"));
+        assert!((a.sar_value() - 16.0 / 15.0).abs() < 1e-9);
+        // «unknown» и «0:1» считаются отсутствующими.
+        let json = r#"{"streams":[{"codec_type":"video","codec_name":"h264","width":640,
+            "height":360,"avg_frame_rate":"0/0","r_frame_rate":"25/1","sample_aspect_ratio":"0:1",
+            "color_transfer":"unknown","color_range":"pc"}],"format":{"duration":"1"}}"#;
+        let s = parse_ffprobe_json(json, 0).unwrap();
+        assert_eq!(s.sar, None);
+        assert_eq!(s.sar_value(), 1.0);
+        assert_eq!(s.avg_frame_rate, None);
+        assert_eq!(s.frame_rate.as_deref(), Some("25/1"));
+        let c = s.color.unwrap();
+        assert_eq!((c.transfer, c.range), (None, Some(ColorRange::Pc)));
+    }
+
+    #[test]
+    fn old_source_json_is_valid_and_merged() {
+        // source.json задачи до этапа 6 — без color, sar и частот дробью.
+        let old = r#"{"durationSec":10.0,"width":1920,"height":1080,"fps":25.0,"rotation":0,
+            "displayWidth":1920,"displayHeight":1080,"videoCodec":"h264","pixFmt":"yuv420p",
+            "bitrate":null,"sizeBytes":1,"hasAudio":true,"audio":null,"startTime":0.0}"#;
+        let mut s: SourceInfo = serde_json::from_str(old).unwrap();
+        assert!(s.lacks_render_fields());
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("color") && !json.contains("sar"), "{json}");
+        let fresh = parse_ffprobe_json(include_str!("fixtures/color_hlg.json"), 0).unwrap();
+        s.merge_render_fields(&fresh);
+        assert!(!s.lacks_render_fields());
+        assert_eq!(s.color.unwrap().hdr, Some(Hdr::Hlg));
+        assert_eq!(s.frame_rate.as_deref(), Some("50/1"));
+        // Новая запись — с полями.
+        let new = serde_json::to_string(&fresh).unwrap();
+        assert!(new.contains(r#""color":{"space":"bt2020nc""#), "{new}");
+        assert!(new.contains(r#""hdr":"hlg""#) && new.contains(r#""frameRate":"50/1""#));
     }
 
     #[test]

@@ -25,6 +25,8 @@ use models::ModelManager;
 use pipeline::highlights::HighlightDeps;
 use pipeline::highlights::params::HighlightParams;
 use pipeline::highlights::run::{LlmSettings, Session};
+use pipeline::render::params::RenderParams;
+use pipeline::render::{RenderDebug, RenderDeps};
 use pipeline::subtitles::SubtitleDeps;
 use pipeline::subtitles::params::SubtitleParams;
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
@@ -52,6 +54,20 @@ pub mod highlights_api {
     pub use crate::pipeline::transcribe::Transcript;
     pub use crate::settings::ApiKeys;
     pub use crate::sidecar::CancellationToken;
+}
+
+/// Только для `examples/render_args.rs`: аргументы ffmpeg рендера без Tauri (проверка
+/// энкодеров на машинах без среды разработки, `scripts/render-check.ps1`).
+#[doc(hidden)]
+pub mod render_api {
+    pub use crate::pipeline::probe::{ColorInfo, ColorRange, SourceInfo};
+    pub use crate::pipeline::render::args::render_args;
+    pub use crate::pipeline::render::encoder::{Encoder, video_args};
+    pub use crate::pipeline::render::graph::{
+        CropPlan, ToneMapper, VideoGraphIn, audio_graph, plan_frame, target_rate, video_graph,
+    };
+    pub use crate::pipeline::render::loudness::LoudnessPlan;
+    pub use crate::pipeline::render::params::RenderParams;
 }
 
 /// Папка вшитых шрифтов субтитров (`<resource_dir>/fonts`) — для команд.
@@ -114,6 +130,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             SubtitleDeps {
                 fonts_dir: fonts_dir.clone(),
                 params: SubtitleParams::default(),
+            },
+            RenderDeps {
+                hw: hw.clone(),
+                fonts_dir: fonts_dir.clone(),
+                params: RenderParams::default(),
+                debug: RenderDebug::from_env(),
             },
         ),
     );
@@ -213,6 +235,7 @@ pub fn run() {
         commands::get_transcript,
         commands::export_transcript_srt,
         commands::get_clips,
+        commands::get_render_report,
         commands::export_clip_preview,
         commands::export_subtitle_preview,
         commands::subtitle_fonts_dir,

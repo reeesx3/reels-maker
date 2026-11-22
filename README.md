@@ -249,6 +249,47 @@ $env:REELS_UPDATE_GOLDEN = "1"; cargo test --manifest-path src-tauri/Cargo.toml 
 Интеграционные тесты с ffmpeg (безопасная зона по `bbox`, лог libass, цвета после кодирования):
 `cargo test --manifest-path src-tauri/Cargo.toml --lib subtitles -- --ignored`.
 
+### Рендер
+
+Этап `render` пишет `out/<clipId>.mp4` (1080×1920 H.264 High, AAC 48 кГц стерео, −14 LUFS) и
+отчёт `out/render.json`. Энкодер — лучший рабочий по железу (`hw.bestEncoder`), запасной —
+libx264; клипы идут параллельно (AMF/QSV/NVENC — до 3 процессов, libx264 — 2).
+
+**Из dev-панели.** На экране прогресса задачи с готовыми субтитрами блок «dev: рендер»: кнопка
+«Рендер» (`run_pipeline(jobId, "render")`, прогресс — как у других этапов), после него таблица из
+`out/render.json` (статус, энкодер, время, размер, битрейт, громкость до → после) и кнопки
+«Открыть ролик» / «Открыть папку out». Подробности по каждому клипу — в `job.log` (команды с меткой
+клипа, откаты энкодера, громкость, проверка файла).
+
+**Отладочные переменные** (только debug, задаются при запуске приложения):
+
+| Переменная                       | Что делает                                                           |
+| -------------------------------- | -------------------------------------------------------------------- |
+| `REELS_RENDER_ENCODER=<энкодер>` | `h264_nvenc`, `h264_qsv`, `h264_amf` или `libx264` вместо выбранного |
+| `REELS_RENDER_PARALLEL=<n>`      | размер пула                                                          |
+| `REELS_RENDER_BREAK_HW=1`        | аппаратный энкодер получает неверную опцию — проверка отката         |
+| `REELS_RENDER_FAIL=<clipId>`     | этот клип падает и на libx264 — проверка частичного успеха           |
+
+```powershell
+$env:REELS_RENDER_ENCODER = "libx264"; $env:REELS_RENDER_PARALLEL = "2"; npm run tauri dev
+```
+
+Интеграционные тесты с ffmpeg (форматы исходников, синхронность, цвета, громкость, HDR, отмена,
+откат): `cargo test --manifest-path src-tauri/Cargo.toml --lib render -- --ignored`.
+
+**Проверка энкодера на другом ПК** (например, с NVIDIA) без Rust и Node: установите программу из
+этой ветки и запустите скрипт — он берёт ffmpeg установленной программы и прогоняет те же
+аргументы, что строит приложение (`scripts/render-check/render-args.json`), при пуле 1–4:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\render-check.ps1
+```
+
+Нужна вся папка `scripts` (скрипт читает `scripts\render-check\`). Параметры: `-Encoders
+h264_nvenc,libx264`, `-Pools 1,2,3,4`, `-AppDir "<папка программы>"`, `-Report <файл>`. Итог —
+текстовый отчёт на рабочем столе (`render-check-report.txt`). После изменения параметров рендера
+файлы аргументов пересоздаются: `cargo run --manifest-path src-tauri/Cargo.toml --example render_args`.
+
 ## Сборка установщика
 
 ```powershell

@@ -21,16 +21,17 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::events::Progress;
+use super::ffmpeg_run::{FfmpegError, FfmpegRun};
 use super::fsio::write_output;
 use super::log::JobLog;
 use super::model::{FailureCode, JobState, Stage};
 use crate::pipeline::audio::AudioStage;
 use crate::pipeline::highlights::{HighlightDeps, HighlightStage};
 use crate::pipeline::probe::ProbeStage;
-use crate::pipeline::progress::ProgressParser;
+use crate::pipeline::render::{RenderDeps, RenderStage};
 use crate::pipeline::subtitles::{SubtitleDeps, SubtitleStage};
 use crate::pipeline::transcribe::{TranscribeDeps, TranscribeStage};
-use crate::sidecar::{CancellationToken, Output, Sidecar, SidecarError, Sidecars, SpawnOptions};
+use crate::sidecar::{CancellationToken, Output, SidecarError, Sidecars};
 
 /// Ошибка этапа.
 #[derive(Debug)]
@@ -122,62 +123,31 @@ impl StageCtx {
         expected_sec: f64,
         mut on_progress: impl FnMut(f64) -> Result<(), StageError> + Send,
     ) -> Result<Output, StageError> {
-        self.log
-            .command(self.stage, Sidecar::Ffmpeg.exe_name(), args);
-        let mut proc = self
-            .sidecars
-            .spawn(
-                Sidecar::Ffmpeg,
-                args,
-                SpawnOptions {
-                    timeout: None,
-                    cancel: Some(self.cancel.clone()),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| self.sidecar_error(e))?;
-        self.log
-            .write(Some(self.stage), &format!("pid {}", proc.pid()));
-
-        let mut aborted = None;
-        if let Some(mut lines) = proc.stdout_lines() {
-            let mut parser = ProgressParser::new();
-            while let Some(line) = lines.next_line().await {
-                let Some(pct) = parser.feed(&line).and_then(|p| p.percent(expected_sec)) else {
-                    continue;
-                };
+        let run = FfmpegRun {
+            sidecars: &self.sidecars,
+            log: &self.log,
+            stage: self.stage,
+            tag: None,
+            cancel: self.cancel.clone(),
+            stall: None,
+        };
+        let res = run
+            .run(args, expected_sec, |pct| {
                 self.progress.report(pct, None);
-                if let Err(e) = on_progress(pct) {
-                    aborted = Some(e);
-                    break;
-                }
+                on_progress(pct)
+            })
+            .await;
+        match res {
+            Ok(out) => Ok(out),
+            Err(FfmpegError::Cancelled) => Err(StageError::Cancelled),
+            Err(FfmpegError::Aborted(e)) => Err(e),
+            Err(FfmpegError::Sidecar(e)) => Err(self.sidecar_error(e)),
+            Err(FfmpegError::Exit(_) | FfmpegError::Stalled { .. }) => {
+                Err(StageError::failed(format!(
+                    "Не удалось выполнить этап «{}». Подробности — в job.log",
+                    self.stage.label()
+                )))
             }
-        }
-        if let Some(err) = aborted {
-            let _ = proc.kill().await;
-            self.log
-                .write(Some(self.stage), "процесс остановлен этапом");
-            return Err(err);
-        }
-
-        match proc.wait().await {
-            Ok(out) => {
-                self.log.exit(
-                    self.stage,
-                    out.status.code(),
-                    out.elapsed,
-                    &out.stderr_text(),
-                );
-                if out.success() {
-                    Ok(out)
-                } else {
-                    Err(StageError::failed(format!(
-                        "Не удалось выполнить этап «{}». Подробности — в job.log",
-                        self.stage.label()
-                    )))
-                }
-            }
-            Err(e) => Err(self.sidecar_error(e)),
         }
     }
 
@@ -327,17 +297,19 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Пайплайн приложения: настоящие probe, audio, transcribe, highlights и subtitles,
-    /// остальные этапы — заглушки.
+    /// Пайплайн приложения: настоящие probe, audio, transcribe, highlights, subtitles и
+    /// render; facetrack — заглушка (этап 8).
     pub fn standard(
         cfg: &StubConfig,
         transcribe: TranscribeDeps,
         highlights: HighlightDeps,
         subtitles: SubtitleDeps,
+        render: RenderDeps,
     ) -> Self {
         let mut transcribe = Some(transcribe);
         let mut highlights = Some(highlights);
         let mut subtitles = Some(subtitles);
+        let mut render = Some(render);
         Self::new(
             Stage::ALL
                 .into_iter()
@@ -353,6 +325,9 @@ impl Pipeline {
                     Stage::Subtitles => Arc::new(SubtitleStage::new(
                         subtitles.take().expect("один этап subtitles"),
                     )),
+                    Stage::Render => {
+                        Arc::new(RenderStage::new(render.take().expect("один этап render")))
+                    }
                     _ => Arc::new(StubStage::new(s, cfg.clone())),
                 })
                 .collect(),

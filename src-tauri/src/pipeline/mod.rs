@@ -19,5 +19,5 @@ pub mod highlights;
 /// Генерация субтитров → subs/<clipId>.ass.
 pub mod subtitles;
 
-/// Рендер вертикальных роликов 9:16.
-pub mod render {}
+/// Рендер вертикальных роликов 9:16 → out/<clipId>.mp4 + out/render.json.
+pub mod render;

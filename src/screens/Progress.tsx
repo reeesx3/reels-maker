@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 
 import { ClipsDev } from "../dev/HighlightsDev";
+import { RenderDev } from "../dev/RenderDev";
 import { SubtitlesDev } from "../dev/SubtitlesDev";
 import { TranscriptDev } from "../dev/WhisperDev";
 import { useJob } from "../hooks/useJob";
@@ -222,6 +223,14 @@ export function Progress() {
           key={`subs-${job.updatedAt}`}
           jobId={job.jobId}
           jobStyle={job.options.subtitleStyle}
+          running={running}
+        />
+      )}
+      {import.meta.env.DEV && job.stages.subtitles === "done" && (
+        <RenderDev
+          key={`render-${job.updatedAt}`}
+          jobId={job.jobId}
+          rendered={job.stages.render === "done"}
           running={running}
         />
       )}

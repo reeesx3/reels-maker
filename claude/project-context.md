@@ -25,7 +25,8 @@
 - Субтитры: ASS (подсветка текущего слова, три пресета), рисует libass внутри ffmpeg; шрифты
   Montserrat ExtraBold / Bold и Inter SemiBold (статические TTF, OFL 1.1) в `resources/fonts/`,
   метрики — `ttf-parser`.
-- Рендер: ffmpeg, один проход на клип, аппаратный энкодер с запасным `libx264 veryfast`.
+- Рендер: ffmpeg, один проход на клип (+ замер громкости), аппаратный энкодер с запасным `libx264 veryfast`
+  и откатом на ходу, клипы параллельно, двухпроходный loudnorm −14 LUFS, HDR → SDR тонмаппингом.
 
 ## Структура репозитория
 
@@ -48,6 +49,9 @@ reels-maker/
 │  ├─ patches/               # патчи к whisper.cpp (whisper.cpp-<тег>-*.patch)
 │  ├─ make-tts-fixture.ps1   # эталон таймкодов: синтез речи Windows с точным временем слов
 │  ├─ sandbox-nogpu.ps1      # проверка установщика в Windows Sandbox без GPU
+│  ├─ render-check.ps1       # проверка энкодера рендера на ПК без среды разработки (ffmpeg установленной
+│  │                         #   программы, пул 1–4, требования, цвета) → текстовый отчёт
+│  ├─ render-check/          # render-args.json, test.ass (генерирует cargo run --example render_args)
 │  └─ verify-binaries.mjs    # перед `tauri build`: бинарники на месте
 ├─ src-tauri/
 │  ├─ src/
@@ -57,17 +61,21 @@ reels-maker/
 │  │  │                      #   run — цепочка источников, boundaries, select, heuristic, preview) — готов;
 │  │  │                      #   subtitles/ (params, fonts, metrics, text, layout, styles, ass — чистый
 │  │  │                      #   генератор, filter_path — путь в фильтре ffmpeg, preview — debug) — готов;
-│  │  │                      #   progress (парсер -progress и ETA); render — заглушка
+│  │  │                      #   render/ (params, graph — граф фильтров, encoder, args, loudness, pool,
+│  │  │                      #   fallback — откат энкодера, verify — проверка файла, clip — render_clip,
+│  │  │                      #   report — render.json) — готов; progress (парсер -progress и ETA)
 │  │  ├─ models/             # модели whisper: таблица, загрузка (Range, повторы, зеркало), SHA256, импорт
 │  │  ├─ jobs/               # задачи: mod (JobManager), model (state.json и переходы), store, stages (трейт этапа,
-│  │  │                      #   StageCtx, заглушки), events, log (job.log), fsio (атомарная запись), clock
+│  │  │                      #   StageCtx, заглушки), ffmpeg_run (процесс ffmpeg с прогрессом, меткой и сторожем),
+│  │  │                      #   events, log (job.log), fsio (атомарная запись), clock
 │  │  ├─ hw/                 # железо: gpu (DXGI), vulkan (свой FFI), encoders (пробное кодирование), model, tools, кэш
 │  │  ├─ sidecar.rs          # ЕДИНСТВЕННОЕ место запуска внешних процессов (+ Job Object)
 │  │  ├─ about.rs            # данные окна «О программе»
 │  │  ├─ net.rs              # общий HTTP-клиент (reqwest, Schannel, системный прокси, User-Agent)
 │  │  └─ settings.rs         # ключи API в Windows Credential Manager (keyring-core) + настройки (этап 10)
 │  ├─ examples/
-│  │  └─ highlights_eval.rs  # оценка выбора моментов на готовом транскрипте → отчёт Markdown
+│  │  ├─ highlights_eval.rs  # оценка выбора моментов на готовом транскрипте → отчёт Markdown
+│  │  └─ render_args.rs      # аргументы ffmpeg рендера → scripts/render-check/ (для render-check.ps1)
 │  ├─ binaries/              # в git только .gitkeep, VERSIONS.md, versions.json
 │  │  ├─ ffmpeg/             # ffmpeg.exe, ffprobe.exe, их DLL, LICENSE.txt
 │  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, ggml-silero-v6.2.0.bin, LICENSE.txt
@@ -88,7 +96,7 @@ reels-maker/
 - `<appData>/whisper-gpu.json` — запомненный сбой GPU в whisper (`{ key, mode: "cpu" | "noCoopmat", reason, atMs }`); ключ — ключ кэша `hw` + модель, при смене ключа запись не действует. Сброс — «Перепроверить GPU» в dev-панели.
 - `<localAppData>/models/` — модели whisper, общие для всех задач: `<file>.bin`, `<file>.bin.verified` (отметка о проверенном SHA256: размер + mtime), `<file>.bin.part` (недокачанный, переживает отмену — для докачки). Не входят в выходы этапов.
 - Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
-  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4`
+  `state.json` (пишет только `JobManager`) · `job.log` · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4` + `out/render.json` (выход этапа `render` — папка `out/`)
   Пока этап — заглушка, вместо его выходов пишется маркер `stub-<stage>.txt`.
 - Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
 - Ключи API — Windows Credential Manager: служба `ReelsMaker`, записи `gemini_api_key`, `groq_api_key` (в «Диспетчере учётных данных» — `ReelsMaker:gemini_api_key`, хранение Local). Полный ключ на фронтенд не уходит; в `job.log`, `highlights.raw.json`, тексты ошибок и панику не попадает (проверено тестом).
@@ -177,7 +185,36 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
   audio: { codec: string, sampleRate: number, channels: number,
            streamIndex: number,            // номер среди аудиодорожек (-map 0:a:N)
            startTime: number | null } | null,
-  startTime: number | null }               // начало контейнера — ноль шкалы видео
+  startTime: number | null,                // начало контейнера — ноль шкалы видео
+  // с этапа 6, необязательные (у старых задач нет — рендер читает их коротким ffprobe):
+  color?: { space: string | null, primaries: string | null, transfer: string | null,
+            range: "tv" | "pc" | null,
+            hdr: "pq" | "hlg" | null },    // из color_transfer первого видеопотока
+  sar?: string,                            // "1:1", "16:15" (sample_aspect_ratio)
+  frameRate?: string, avgFrameRate?: string }   // r_frame_rate / avg_frame_rate дробью
+
+// out/<clipId>.mp4 — для каждого клипа из clips.json: 1080×1920 H.264 High (уровень ≤ 4.2) yuv420p,
+//   SAR 1:1, метки BT.709 (tv), без матрицы поворота; AAC-LC 48 кГц стерео 128 кбит/с;
+//   faststart (moov перед mdat); частота исходника ≤ 60 (ниже 23 → кратная стандартная);
+//   громкость −14 LUFS, true peak ≤ −1 dBTP; длительность = длина клипа ± 1 кадр.
+// out/render.json — отчёт этапа (пишется последним, атомарно)
+{ schemaVersion: 1,
+  createdAt: number,
+  encoder: EncoderName,                 // выбранный по hw (или REELS_RENDER_ENCODER)
+  parallel: number,                     // размер пула
+  warnings: string[],                   // по-русски, для UI: HDR без тонмаппинга, апскейл, откат на libx264, частичный успех…
+  clips: { id: string,
+           status: "done" | "error",
+           file?: string,               // "out/c01.mp4" (относительно папки задачи)
+           encoder?: EncoderName,       // кто реально дал файл
+           width?: number, height?: number, fps?: string /*"30000/1001"*/,
+           durationSec?: number, sizeBytes?: number, bitrate?: number /*бит/с, файл целиком*/,
+           loudness?: { mode: "linear" | "dynamic" | "skipped",
+                        inputI: number | null, outputI: number | null, truePeak: number | null },
+           hdr: "pq" | "hlg" | null, tonemapped?: boolean,
+           ms: number,                  // время рендера клипа, включая замер громкости
+           error?: string }[] }         // по-русски; подробности — в job.log
+// Этап done, если готов хотя бы один ролик; ни одного → ошибка этапа. clips.json рендер не меняет.
 
 // HwInfo (get_hw_info, кэш <appData>/hw.json)
 { os: string, osVersion: string /*номер сборки*/, arch: string,
@@ -222,7 +259,7 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
 
 **Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import.
 
-**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `get_clips(jobId) -> ClipsFile`, `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `open_path(jobId, path)` (открыть файл из папки задачи в программе по умолчанию, `ShellExecuteW`), `export_subtitle_preview(jobId, clipId, styleId?) -> { video, videoWithSubs, ass }` (ASS выбранным стилем — без стиля стилем задачи — в `preview/`, не в `subs/`; кроп по центру 9:16 540×960, `-ss`/`-t` до входа, `libx264 ultrafast`, без субтитров и с вшитыми), `subtitle_fonts_dir() -> string` (для команды mpv `--sub-fonts-dir`).
+**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `get_clips(jobId) -> ClipsFile`, `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `open_path(jobId, path)` (открыть файл из папки задачи в программе по умолчанию, `ShellExecuteW`), `export_subtitle_preview(jobId, clipId, styleId?) -> { video, videoWithSubs, ass }` (ASS выбранным стилем — без стиля стилем задачи — в `preview/`, не в `subs/`; кроп по центру 9:16 540×960, `-ss`/`-t` до входа, `libx264 ultrafast`, без субтитров и с вшитыми), `subtitle_fonts_dir() -> string` (для команды mpv `--sub-fonts-dir`), `get_render_report(jobId) -> RenderReport` (`out/render.json`; постоянная команда — этап 7). `open_path` открывает и папки внутри папки задачи (`out/`).
 **Отладочные переменные окружения:**
 
 - `REELS_HW_FORCE_CPU=1` (только debug) — GPU и аппаратные энкодеры считаются недоступными, кэш `hw.json` не используется.
@@ -238,6 +275,10 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
 - `REELS_LLM_BASE_URL_GEMINI`, `REELS_LLM_BASE_URL_GROQ` (только debug) — подмена адреса API.
 - `REELS_LLM_FAIL=gemini:429,groq:region` (только debug) — имитация сбоев без сети: `429`, `500`, `region`, `badkey`, `badjson`, `timeout`.
 - `REELS_SUBS_SAFEZONE=1` (только debug) — в превью субтитров поверх кадра рисуется рамка безопасной зоны (в `subs/` не попадает).
+- `REELS_RENDER_ENCODER=<h264_nvenc|h264_qsv|h264_amf|libx264>` (только debug) — энкодер рендера вместо выбранного по `hw`.
+- `REELS_RENDER_PARALLEL=<n>` (только debug) — размер пула рендера.
+- `REELS_RENDER_BREAK_HW=1` (только debug) — аппаратный энкодер получает заведомо неверную опцию (проверка отката на libx264).
+- `REELS_RENDER_FAIL=<clipId>` (только debug) — этот клип падает и на libx264 (проверка частичного успеха).
 - Тесты: `REELS_UPDATE_GOLDEN=1` (перезаписать golden-файлы ASS этапа 5), `REELS_TEST_MODEL=<id>` (модель интеграционных тестов, по умолчанию `base`), `REELS_TTS_FIXTURE_DIR` (папка эталона `make-tts-fixture.ps1`).
 
 ## Правила работы по этапам
@@ -293,3 +334,10 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
   - Новые модули: `pipeline/subtitles/`; на фронтенде `src/dev/SubtitlesDev.tsx`. Очистка `preview/` в `highlights::preview` теперь узнаёт клип по началу имени файла.
   - Зависимости: `ttf-parser` 0.25 (без features по умолчанию, только `std`).
   - Отладка: `REELS_SUBS_SAFEZONE`; тесты: `REELS_UPDATE_GOLDEN`.
+- **22.11.2026** — итоги этапа 6 (рендер, кроп по центру):
+  - Этап `render` подключён в `Pipeline::standard` (зависимости — `RenderDeps`: hw-провайдер, папка шрифтов, `RenderParams`, отладочные подмены). Рендер одного клипа — `pipeline::render::clip::render_clip` (для этапа 9); точка расширения кропа — `CropPlan` (сейчас `Center`).
+  - Контракты: `source.json` + необязательные `color`, `sar`, `frameRate`, `avgFrameRate`; формат `out/<clipId>.mp4` и `out/render.json`; выход этапа `render` — папка `out/`.
+  - IPC (только debug): `get_render_report`; `open_path` открывает и папки внутри папки задачи.
+  - Новые модули: `pipeline/render/`, `jobs/ffmpeg_run.rs` (на нём теперь и `StageCtx::run_ffmpeg`); `job.log` — записи с меткой клипа; `examples/render_args.rs`, `scripts/render-check.ps1` + `scripts/render-check/`; на фронтенде `src/dev/RenderDev.tsx`, типы `RenderReport`, `ClipRenderReport`, `ColorInfo` в `ipc.ts`.
+  - Зависимостей не добавлено.
+  - Отладка: `REELS_RENDER_ENCODER`, `REELS_RENDER_PARALLEL`, `REELS_RENDER_BREAK_HW`, `REELS_RENDER_FAIL`.

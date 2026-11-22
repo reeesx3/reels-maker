@@ -336,6 +336,17 @@ pub async fn get_clips(
     serde_json::from_str(&text).map_err(|e| format!("{CLIPS_FILE}: {e}"))
 }
 
+/// Только debug: отчёт рендера `out/render.json` (dev-панель; постоянная команда — этап 7).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn get_render_report(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+) -> CmdResult<crate::pipeline::render::report::RenderReport> {
+    let dir = jobs.job_dir(&job_id)?;
+    crate::pipeline::render::read_report(&dir)
+}
+
 /// Только debug: быстрое превью клипа (360p, без кропа и субтитров) в
 /// `preview/<clipId>.mp4`; возвращает путь.
 #[cfg(debug_assertions)]
@@ -399,7 +410,7 @@ pub fn subtitle_fonts_dir(fonts: State<'_, crate::FontsDir>) -> String {
         .to_string()
 }
 
-/// Только debug: открыть файл из папки задачи в программе по умолчанию.
+/// Только debug: открыть файл или папку из папки задачи (программа по умолчанию / Проводник).
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn open_path(jobs: State<'_, JobManager>, job_id: String, path: String) -> CmdResult<()> {
@@ -410,8 +421,8 @@ pub async fn open_path(jobs: State<'_, JobManager>, job_id: String, path: String
     let p = std::path::Path::new(&path)
         .canonicalize()
         .map_err(|e| format!("{path}: {e}"))?;
-    if !p.starts_with(&dir) || !p.is_file() {
-        return Err("открывать можно только файлы из папки задачи".into());
+    if !p.starts_with(&dir) || !(p.is_file() || p.is_dir()) {
+        return Err("открывать можно только файлы и папки из папки задачи".into());
     }
     crate::sidecar::open_in_shell(&p)
 }

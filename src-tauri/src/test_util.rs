@@ -163,3 +163,60 @@ pub async fn run_probe(dir: &Path, source: &Path) {
         panic!("probe: {e:?}");
     }
 }
+
+/// Сведения о железе машины разработки (Ryzen 7 8845HS, Radeon 780M) для тестов.
+pub fn hw_info() -> crate::hw::HwInfo {
+    use crate::hw::encoders::EncoderProbe;
+    use crate::hw::gpu::{GpuInfo, Vendor};
+    use crate::hw::tools::{FfmpegInfo, WhisperInfo};
+    use crate::hw::{CpuInfo, HwInfo};
+    let enc = |name: &str| EncoderProbe {
+        name: name.into(),
+        ok: true,
+        ms: 100,
+        error: None,
+    };
+    HwInfo {
+        os: "windows".into(),
+        os_version: "26300".into(),
+        arch: "x86_64".into(),
+        cpu: CpuInfo {
+            name: "AMD Ryzen 7 8845HS".into(),
+            physical_cores: 8,
+            logical_cores: 16,
+        },
+        ram_total_mb: 32_000,
+        ram_available_mb: 16_000,
+        gpus: vec![GpuInfo {
+            name: "AMD Radeon 780M Graphics".into(),
+            vendor: Vendor::Amd,
+            dedicated_vram_mb: 512,
+            integrated: true,
+            driver_version: Some("31.0.22042.4001".into()),
+            pci_vendor_id: 0x1002,
+            pci_device_id: 0x1900,
+            luid: None,
+        }],
+        vulkan_available: true,
+        vulkan_devices: vec![],
+        ffmpeg: FfmpegInfo {
+            found: true,
+            version: Some("n8.1.3".into()),
+            has_libass: true,
+            has_libx264: true,
+            error: None,
+        },
+        whisper: WhisperInfo {
+            found: true,
+            version: Some("v1.9.5".into()),
+            error: None,
+        },
+        encoders: vec![enc("h264_amf"), enc("libx264")],
+        best_encoder: Some("h264_amf".into()),
+        recommended_model: "small".into(),
+        model_reason: String::new(),
+        detected_at: 0,
+        from_cache: false,
+        forced_cpu: false,
+    }
+}
