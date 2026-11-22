@@ -367,6 +367,23 @@ export interface SourceInfo {
   audio: AudioInfo | null;
   /** Начало контейнера, с — ноль шкалы видео. */
   startTime: number | null;
+  /** Цвет первого видеопотока (с этапа 6; у старых задач поля нет). */
+  color?: ColorInfo;
+  /** Форма пикселя `"1:1"`, `"16:15"`. */
+  sar?: string;
+  /** `r_frame_rate` и `avg_frame_rate` дробью (`"30000/1001"`). */
+  frameRate?: string;
+  avgFrameRate?: string;
+}
+
+/** Метки цвета как их называет ffprobe; `null` — не указано. */
+export interface ColorInfo {
+  space: string | null;
+  primaries: string | null;
+  transfer: string | null;
+  range: "tv" | "pc" | null;
+  /** Из `color_transfer`: `smpte2084` → PQ, `arib-std-b67` → HLG. */
+  hdr: "pq" | "hlg" | null;
 }
 
 /** Окно «О программе». */
