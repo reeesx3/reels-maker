@@ -43,41 +43,6 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 pub use tokio_util::sync::CancellationToken;
 
-/// Открыть файл в программе по умолчанию (`ShellExecuteW`, глагол `open`). Это не наш
-/// дочерний процесс: он не привязывается к Job Object и переживает приложение.
-/// Только debug: превью клипов в dev-панели (экран результатов — этап 7).
-#[cfg(all(windows, debug_assertions))]
-pub fn open_in_shell(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    use windows::core::PCWSTR;
-
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let verb: Vec<u16> = "open\0".encode_utf16().collect();
-    // SAFETY: строки оканчиваются нулём и живут до конца вызова.
-    let h = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // По документации успех — значение больше 32.
-    if h.0 as usize > 32 {
-        Ok(())
-    } else {
-        Err(format!(
-            "не удалось открыть {} (код {})",
-            path.display(),
-            h.0 as usize
-        ))
-    }
-}
-
 /// Сколько байт хвоста stderr хранить.
 pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
 

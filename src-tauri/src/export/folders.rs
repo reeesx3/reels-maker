@@ -108,20 +108,20 @@ mod tests {
         assert_eq!(a, docs.join("Мой ролик"));
         assert!(a.is_dir());
         // Имя занято другой задачей → суффикс.
-        let b = choose_dir(&[docs.clone()], None, &jobs, "Мой ролик").unwrap();
+        let b = choose_dir(std::slice::from_ref(&docs), None, &jobs, "Мой ролик").unwrap();
         assert_eq!(b, docs.join("Мой ролик (2)"));
         // Своя папка из export.json — снова она.
-        let again = choose_dir(&[docs.clone()], Some(&a), &jobs, "Мой ролик").unwrap();
+        let again = choose_dir(std::slice::from_ref(&docs), Some(&a), &jobs, "Мой ролик").unwrap();
         assert_eq!(again, a);
         // Своя папка удалена пользователем — создаётся заново на том же месте.
         std::fs::remove_dir_all(&a).unwrap();
         assert_eq!(
-            choose_dir(&[docs.clone()], Some(&a), &jobs, "Мой ролик"),
+            choose_dir(std::slice::from_ref(&docs), Some(&a), &jobs, "Мой ролик"),
             Some(a.clone())
         );
         // Прошлый экспорт был откатом в out/ задачи — ищем папку заново.
         let out = jobs.join("j1").join("out");
-        let c = choose_dir(&[docs.clone()], Some(&out), &jobs, "Мой ролик").unwrap();
+        let c = choose_dir(std::slice::from_ref(&docs), Some(&out), &jobs, "Мой ролик").unwrap();
         assert_eq!(c, docs.join("Мой ролик (3)"));
         // Ни один корень недоступен.
         assert_eq!(choose_dir(&[videos], None, &jobs, "x"), None);

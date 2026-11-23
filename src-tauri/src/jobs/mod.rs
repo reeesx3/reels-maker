@@ -15,7 +15,13 @@
 //! - `run_pipeline` возвращается сразу после старта, дальше всё идёт событиями;
 //! - отмена убивает процессы этапа, этап → `pending`, задача → `cancelled`;
 //! - закрытие окна во время обработки → то же, но `interrupted`;
-//! - после падения приложения задачи `running` при старте становятся `interrupted`.
+//! - после падения приложения задачи `running` при старте становятся `interrupted`;
+//! - после успешного `render` в этом же запуске ролики копируются в папку пользователя
+//!   (экспорт, [`crate::export`]): задача остаётся `running` (все этапы `done`), прогресс
+//!   идёт событием со `stage: "export"`; ошибка или отмена копирования не делает задачу
+//!   `error`/`cancelled` — она `done`, итог в `export.json`;
+//! - пока задача идёт, Windows не уходит в сон ([`crate::power`]);
+//! - `job.log` начинается сведениями о системе и опциях и кончается итогом запуска.
 
 pub mod clock;
 pub mod events;
@@ -23,21 +29,59 @@ pub mod ffmpeg_run;
 pub mod fsio;
 pub mod log;
 pub mod model;
+pub mod result;
 pub mod stages;
 pub mod store;
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
+use crate::export::manifest::ExportInfo;
+use crate::export::{ExportConfig, ExportRequest};
+use crate::power::{KeepAwake, NoKeepAwake};
 use crate::sidecar::{CancellationToken, Sidecars};
-use events::{JobEvents, Progress};
+use events::{JobEvents, Progress, ProgressStage};
 use fsio::{PART_SUFFIX, remove_any};
 use log::JobLog;
 use model::{JobOptions, JobState, JobStatus, Stage, StopReason};
 use stages::{Pipeline, StageCtx, StageError};
-use store::{JobStore, check_source};
+use store::{JobStore, source_problem};
+
+/// Сведения о системе для начала `job.log` (версия, ОС, железо, энкодер, модель).
+pub trait RunInfo: Send + Sync {
+    fn header<'a>(
+        &'a self,
+        job: &'a JobState,
+    ) -> Pin<Box<dyn Future<Output = Vec<String>> + Send + 'a>>;
+}
+
+/// Настройки экспорта; вызывается перед каждым экспортом (отладочные переменные
+/// окружения действуют без перезапуска).
+pub type ExportConfigFn = Arc<dyn Fn() -> ExportConfig + Send + Sync>;
+
+/// Внешние службы раннера. По умолчанию (тесты механики задач) — без экспорта, без
+/// запроса питания и без сведений о системе.
+pub struct JobHooks {
+    pub keep_awake: Arc<dyn KeepAwake>,
+    /// `None` — ролики не копируются.
+    pub export: Option<ExportConfigFn>,
+    pub run_info: Option<Arc<dyn RunInfo>>,
+}
+
+impl Default for JobHooks {
+    fn default() -> Self {
+        Self {
+            keep_awake: Arc::new(NoKeepAwake),
+            export: None,
+            run_info: None,
+        }
+    }
+}
 
 /// Менеджер задач; хранится в состоянии Tauri. Дёшево клонируется.
 #[derive(Clone)]
@@ -50,6 +94,7 @@ struct Inner {
     sidecars: Sidecars,
     events: Arc<dyn JobEvents>,
     pipeline: Pipeline,
+    hooks: JobHooks,
     /// Сериализует запись `state.json`.
     write_lock: Mutex<()>,
     /// Запущенная задача (не больше одной).
@@ -66,11 +111,23 @@ struct Running {
 }
 
 impl JobManager {
+    /// Без экспорта, запроса питания и сведений о системе (тесты механики задач).
+    #[cfg(test)]
     pub fn new(
         store: JobStore,
         sidecars: Sidecars,
         events: Arc<dyn JobEvents>,
         pipeline: Pipeline,
+    ) -> Self {
+        Self::with_hooks(store, sidecars, events, pipeline, JobHooks::default())
+    }
+
+    pub fn with_hooks(
+        store: JobStore,
+        sidecars: Sidecars,
+        events: Arc<dyn JobEvents>,
+        pipeline: Pipeline,
+        hooks: JobHooks,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -78,6 +135,7 @@ impl JobManager {
                 sidecars,
                 events,
                 pipeline,
+                hooks,
                 write_lock: Mutex::new(()),
                 running: Mutex::new(None),
             }),
@@ -99,6 +157,48 @@ impl JobManager {
 
     pub fn job_dir(&self, job_id: &str) -> Result<PathBuf, String> {
         self.inner.store.job_dir(job_id)
+    }
+
+    /// Папка всех задач.
+    pub fn jobs_root(&self) -> &Path {
+        self.inner.store.root()
+    }
+
+    /// «Скопировать снова» / экспорт выбранных клипов (этап 9): `selection: None` — все
+    /// готовые ролики. Для идущей задачи — ошибка.
+    pub async fn export_clips(
+        &self,
+        job_id: &str,
+        selection: Option<Vec<String>>,
+    ) -> Result<ExportInfo, String> {
+        if self.running_id().as_deref() == Some(job_id) {
+            return Err("Задача ещё обрабатывается — дождитесь окончания".into());
+        }
+        let state = self.inner.store.load(job_id)?;
+        let cfg = self
+            .inner
+            .hooks
+            .export
+            .as_ref()
+            .map(|f| f())
+            .ok_or("Копирование недоступно")?;
+        let dir = self.inner.store.job_dir(job_id)?;
+        let log = Arc::new(JobLog::open(&dir));
+        log.write_tag("export", "копирование по кнопке");
+        let progress = Arc::new(Progress::new(
+            job_id.to_owned(),
+            ProgressStage::Export,
+            self.inner.events.clone(),
+        ));
+        let req = ExportRequest {
+            job_dir: dir,
+            jobs_root: self.inner.store.root().to_owned(),
+            source_path: state.source_path,
+            selection,
+        };
+        let info = run_export(cfg, req, CancellationToken::new(), log, progress.clone()).await;
+        progress.finish();
+        Ok(info)
     }
 
     pub fn delete_job(&self, job_id: &str) -> Result<(), String> {
@@ -131,15 +231,18 @@ impl JobManager {
         let dir = self.inner.store.job_dir(job_id)?;
         let log = Arc::new(JobLog::open(&dir));
 
-        if let Err(message) = check_source(&state) {
+        if let Some((message, code)) = source_problem(&state) {
             let stage = from
                 .or_else(|| state.first_unfinished())
                 .unwrap_or(Stage::Probe);
             log.write(
                 Some(stage),
-                &format!("исходник не прошёл проверку: {}", state.source_path),
+                &format!(
+                    "исходник не прошёл проверку ({code:?}): {}",
+                    state.source_path
+                ),
             );
-            state.stage_failed(stage, message.clone(), None);
+            state.stage_failed(stage, message.clone(), Some(code));
             self.save(&mut state);
             return Err(message);
         }
@@ -181,6 +284,7 @@ impl JobManager {
         let guard = RunGuard {
             manager: self.clone(),
             done: done_tx,
+            _awake: self.inner.hooks.keep_awake.acquire(),
         };
         let manager = self.clone();
         tauri::async_runtime::spawn(async move {
@@ -265,6 +369,15 @@ impl JobManager {
         token: CancellationToken,
         reason: Arc<Mutex<StopReason>>,
     ) {
+        let started_all = Instant::now();
+        if let Some(info) = &self.inner.hooks.run_info {
+            for line in info.header(&state).await {
+                log.write(None, &line);
+            }
+        }
+        let mut times: Vec<(&'static str, f64)> = Vec::new();
+        let mut ran_render = false;
+
         for stage in first.and_after() {
             if token.is_cancelled() {
                 break;
@@ -285,9 +398,10 @@ impl JobManager {
                 log: log.clone(),
             };
             ctx.progress.report(0.0, None);
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             let result = runner.run(&ctx).await;
             let secs = started.elapsed().as_secs_f64();
+            times.push((stage.as_str(), secs));
 
             match result {
                 Ok(()) => {
@@ -295,6 +409,7 @@ impl JobManager {
                     state.stage_done(stage);
                     self.save(&mut state);
                     log.write(Some(stage), &format!("готово за {secs:.1} с"));
+                    ran_render |= stage == Stage::Render;
                 }
                 Err(StageError::Cancelled) => {
                     self.clear_outputs(&dir, stage);
@@ -312,14 +427,30 @@ impl JobManager {
                         text.push_str(&d);
                     }
                     log.write(Some(stage), &text);
+                    // Этап упал из-за исходника (удалён, флешка отключена, изменён) —
+                    // пользователю важна эта причина, а не общий текст этапа.
+                    let (message, code) = match source_problem(&state) {
+                        Some((m, c)) => {
+                            log.write(Some(stage), &format!("причина — исходник: {m}"));
+                            (m, Some(c))
+                        }
+                        None => (message, code),
+                    };
                     state.stage_failed(stage, message, code);
                     self.save(&mut state);
+                    write_summary(&log, &dir, &state, &times, started_all.elapsed(), None);
                     return;
                 }
             }
         }
 
+        let mut export = None;
         if state.status == JobStatus::Done {
+            if ran_render && let Some(cfg) = &self.inner.hooks.export {
+                let t = Instant::now();
+                export = Some(self.export_phase(&mut state, &dir, &log, &token, cfg).await);
+                times.push(("export", t.elapsed().as_secs_f64()));
+            }
             log.write(None, "задача завершена");
         } else {
             let why = *lock(&reason);
@@ -333,6 +464,46 @@ impl JobManager {
                 },
             );
         }
+        write_summary(
+            &log,
+            &dir,
+            &state,
+            &times,
+            started_all.elapsed(),
+            export.as_ref(),
+        );
+    }
+
+    /// Копирование в папку пользователя сразу после рендера: задача на это время снова
+    /// `running` (все этапы `done`), затем `done` при любом исходе копирования.
+    async fn export_phase(
+        &self,
+        state: &mut JobState,
+        dir: &Path,
+        log: &Arc<JobLog>,
+        token: &CancellationToken,
+        cfg: &ExportConfigFn,
+    ) -> ExportInfo {
+        state.status = JobStatus::Running;
+        self.save(state);
+        let cfg = cfg();
+        let progress = Arc::new(Progress::new(
+            state.job_id.clone(),
+            ProgressStage::Export,
+            self.inner.events.clone(),
+        ));
+        progress.report(0.0, Some("Копирование в папку"));
+        let req = ExportRequest {
+            job_dir: dir.to_owned(),
+            jobs_root: self.inner.store.root().to_owned(),
+            source_path: state.source_path.clone(),
+            selection: None,
+        };
+        let info = run_export(cfg, req, token.child_token(), log.clone(), progress.clone()).await;
+        progress.finish();
+        state.status = JobStatus::Done;
+        self.save(state);
+        info
     }
 
     /// Удалить выходы этапа и их `*.part`.
@@ -365,6 +536,8 @@ impl JobManager {
 struct RunGuard {
     manager: JobManager,
     done: watch::Sender<bool>,
+    /// Запрос «не засыпать»: снимается вместе с охранником (и при панике раннера).
+    _awake: Box<dyn Send>,
 }
 
 impl Drop for RunGuard {
@@ -372,6 +545,118 @@ impl Drop for RunGuard {
         *lock(&self.manager.inner.running) = None;
         let _ = self.done.send(true);
     }
+}
+
+/// Экспорт в фоновом потоке (копирование блокирующее).
+async fn run_export(
+    cfg: ExportConfig,
+    req: ExportRequest,
+    cancel: CancellationToken,
+    log: Arc<JobLog>,
+    progress: Arc<Progress>,
+) -> ExportInfo {
+    let dir = req.job_dir.clone();
+    let log2 = log.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        crate::export::export(&cfg, &req, &cancel, &log2, &|pct, msg| {
+            progress.report(pct, msg)
+        })
+    })
+    .await;
+    res.unwrap_or_else(|e| {
+        log.write_tag("export", &format!("сбой копирования: {e}"));
+        crate::export::failure(
+            dir.join(crate::pipeline::render::report::OUT_DIR)
+                .display()
+                .to_string(),
+            "Не удалось скопировать ролики в папку. Подробности — в job.log",
+        )
+    })
+}
+
+/// Итог запуска в конце `job.log`: результат, время этапов, ролики, источник моментов,
+/// копирование. Без ключей и текста транскрипта.
+fn write_summary(
+    log: &JobLog,
+    dir: &Path,
+    state: &JobState,
+    times: &[(&str, f64)],
+    total: Duration,
+    export: Option<&ExportInfo>,
+) {
+    use crate::pipeline::highlights::select::{CLIPS_FILE, ClipsFile};
+    use crate::pipeline::render::report::ClipStatus;
+
+    let result = match state.status {
+        JobStatus::Done => "готово".to_owned(),
+        JobStatus::Error => match &state.error {
+            Some(e) => format!("ошибка на этапе {}: {}", e.stage, e.message),
+            None => "ошибка".to_owned(),
+        },
+        JobStatus::Cancelled => format!("отменено на этапе {}", state.stage),
+        JobStatus::Interrupted => format!("прервано на этапе {}", state.stage),
+        JobStatus::Running | JobStatus::Idle => format!("{:?}", state.status),
+    };
+    let mut lines = vec![format!("итог: {result}")];
+    let stages: Vec<String> = times
+        .iter()
+        .map(|(name, secs)| format!("{name} {secs:.1} с"))
+        .collect();
+    lines.push(format!(
+        "время: {}; всего {:.1} с",
+        if stages.is_empty() {
+            "—".to_owned()
+        } else {
+            stages.join(" · ")
+        },
+        total.as_secs_f64()
+    ));
+    if let Ok(report) = crate::pipeline::render::read_report(dir) {
+        let done = report
+            .clips
+            .iter()
+            .filter(|c| c.status == ClipStatus::Done)
+            .count();
+        lines.push(format!(
+            "роликов: {done} из {}, энкодер {}",
+            report.clips.len(),
+            report.encoder.name()
+        ));
+    }
+    if let Some(clips) = std::fs::read_to_string(dir.join(CLIPS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<ClipsFile>(&t).ok())
+    {
+        let mut providers: Vec<&str> = Vec::new();
+        for p in &clips.meta.providers {
+            let p = p.as_str();
+            if !providers.contains(&p) {
+                providers.push(p);
+            }
+        }
+        lines.push(format!(
+            "моменты: {}{}",
+            providers.join(", "),
+            clips
+                .meta
+                .fallback_reason
+                .as_deref()
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default()
+        ));
+    }
+    if let Some(e) = export {
+        lines.push(match &e.error {
+            None => format!("папка: {}; скопировано {}", e.dir, e.files.len()),
+            Some(err) => format!(
+                "папка: {}; скопировано {}; ошибка копирования: {}",
+                e.dir,
+                e.files.len(),
+                err.message
+            ),
+        });
+    }
+    log.write(None, &lines.join("\n"));
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

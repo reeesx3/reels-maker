@@ -180,6 +180,11 @@ pub fn export(
     info
 }
 
+/// Итог с ошибкой, без скопированных файлов.
+pub fn failure(dir: String, message: impl Into<String>) -> ExportInfo {
+    failed(dir, Vec::new(), message)
+}
+
 fn failed(dir: String, files: Vec<ExportFile>, message: impl Into<String>) -> ExportInfo {
     ExportInfo {
         schema_version: SCHEMA_VERSION,
