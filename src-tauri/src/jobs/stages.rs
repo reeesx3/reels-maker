@@ -172,22 +172,13 @@ impl StageCtx {
 
 /// Настройки заглушек. Читаются из окружения один раз при старте; тесты передают их
 /// напрямую (переменные окружения в параллельных тестах мешали бы друг другу).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StubConfig {
     /// Длительность одного этапа-заглушки (`REELS_STUB_SEC`). `None` (по умолчанию) —
     /// заглушка проходит мгновенно: только пишет маркер, без ffmpeg.
     pub sec: Option<f64>,
     /// Только debug: этап, который падает на середине (`REELS_STUB_FAIL=<stage>`).
     pub fail: Option<Stage>,
-}
-
-impl Default for StubConfig {
-    fn default() -> Self {
-        Self {
-            sec: None,
-            fail: None,
-        }
-    }
 }
 
 impl StubConfig {
