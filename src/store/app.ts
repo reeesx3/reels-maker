@@ -3,29 +3,28 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import type { HwInfo } from "../lib/ipc";
 
-export type Screen = "import" | "progress";
+export type Screen = "import" | "progress" | "results";
 
 interface AppState {
   /** Текущий экран (без роутера). */
   screen: Screen;
-  /** Задача, открытая на экране Progress. */
+  /** Задача, открытая на экране Progress или Results. */
   jobId: string | null;
-  /** Путь к выбранному исходному видео. */
+  /** Последний перетащенный или выбранный файл (dev-панель показывает его ffprobe). */
   sourcePath: string | null;
-  /** Текст ошибки для пользователя. */
+  /** Текст ошибки для пользователя на экране Import. */
   error: string | null;
   hwInfo: HwInfo | null;
 
   /** Открыть экран прогресса задачи. */
   openJob: (jobId: string) => void;
+  /** Открыть экран результатов готовой задачи. */
+  openResults: (jobId: string) => void;
   /** Вернуться на экран Import. */
   goImport: () => void;
-  /** Выбрать файл и сбросить ошибку. */
-  selectSource: (path: string) => void;
+  selectSource: (path: string | null) => void;
   setError: (error: string | null) => void;
   setHwInfo: (hwInfo: HwInfo) => void;
-  /** Сбросить выбранный файл и ошибку. */
-  resetSource: () => void;
 }
 
 /**
@@ -42,11 +41,11 @@ export const useAppStore = create<AppState>()(
       hwInfo: null,
 
       openJob: (jobId) => set({ screen: "progress", jobId, error: null }),
+      openResults: (jobId) => set({ screen: "results", jobId, error: null }),
       goImport: () => set({ screen: "import", error: null }),
-      selectSource: (path) => set({ sourcePath: path, error: null }),
+      selectSource: (path) => set({ sourcePath: path }),
       setError: (error) => set({ error }),
       setHwInfo: (hwInfo) => set({ hwInfo }),
-      resetSource: () => set({ sourcePath: null, error: null }),
     }),
     {
       name: "reels-maker:app",

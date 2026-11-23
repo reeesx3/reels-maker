@@ -1,208 +1,19 @@
 /**
- * Dev-блоки выбора моментов (только debug-сборка):
- * - «Ключи AI» — маска, ввод, проверка и удаление ключей Gemini и Groq (онбординг и экран
- *   настроек этапа 10 будут вызывать те же команды);
- * - таблица клипов готовой задачи с кнопкой «Превью» (быстрый перекод фрагмента 360p).
+ * Dev-блок выбора моментов (только debug-сборка): таблица клипов готовой задачи с кнопкой
+ * «Превью» (быстрый перекод фрагмента 360p). Ключи AI — `components/ApiKeysDialog`.
  */
 import { useEffect, useState } from "react";
 
 import { errorText } from "../lib/format";
 import {
   exportClipPreview,
-  getApiKeys,
-  getClips,
+  getJobResult,
   getTranscript,
   openPath,
-  setApiKey,
-  testApiKey,
-  type ApiKeyCheck,
-  type ApiKeyStatus,
   type ClipProvider,
   type ClipsFile,
-  type LlmProvider,
   type Transcript,
 } from "../lib/ipc";
-
-const PROVIDERS: { id: LlmProvider; name: string; url: string; hint: string }[] = [
-  {
-    id: "gemini",
-    name: "Gemini",
-    url: "https://aistudio.google.com/apikey",
-    hint: "основной источник; бесплатный ключ в Google AI Studio",
-  },
-  {
-    id: "groq",
-    name: "Groq",
-    url: "https://console.groq.com/keys",
-    hint: "запасной источник; бесплатный ключ в консоли Groq",
-  },
-];
-
-export function ApiKeysDev() {
-  const [keys, setKeys] = useState<ApiKeyStatus[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    getApiKeys()
-      .then((k) => !cancelled && setKeys(k))
-      .catch((err: unknown) => !cancelled && setError(errorText(err)));
-    return () => {
-      cancelled = true;
-    };
-  }, [version]);
-
-  return (
-    <div className="mt-5 flex flex-col gap-3 border-t border-zinc-800 pt-4">
-      <h3 className="font-medium text-zinc-300">Ключи AI</h3>
-      {error && <p className="text-red-300">{error}</p>}
-      {PROVIDERS.map((p) => (
-        <KeyRow
-          key={p.id}
-          provider={p}
-          status={keys?.find((k) => k.provider === p.id) ?? null}
-          onChanged={() => setVersion((v) => v + 1)}
-        />
-      ))}
-      <p className="text-xs text-zinc-500">
-        Ключи хранятся в Windows Credential Manager (служба ReelsMaker). В облако уходит только
-        текст транскрипта; на бесплатном тарифе Gemini Google может использовать его для улучшения
-        своих продуктов.
-      </p>
-    </div>
-  );
-}
-
-function KeyRow({
-  provider,
-  status,
-  onChanged,
-}: {
-  provider: (typeof PROVIDERS)[number];
-  status: ApiKeyStatus | null;
-  onChanged: () => void;
-}) {
-  const [input, setInput] = useState("");
-  const [busy, setBusy] = useState<"save" | "test" | "delete" | null>(null);
-  const [check, setCheck] = useState<ApiKeyCheck | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const act = async (kind: "save" | "test" | "delete", action: () => Promise<void>) => {
-    setBusy(kind);
-    setError(null);
-    try {
-      await action();
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const save = () =>
-    act("save", async () => {
-      await setApiKey(provider.id, input);
-      setInput("");
-      setCheck(null);
-      onChanged();
-    });
-  const test = () =>
-    act("test", async () => {
-      setCheck(null);
-      setCheck(await testApiKey(provider.id));
-    });
-  const remove = () =>
-    act("delete", async () => {
-      await setApiKey(provider.id, null);
-      setCheck(null);
-      onChanged();
-    });
-
-  return (
-    <div className="rounded-xl border border-zinc-800 p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="w-16 font-medium text-zinc-200">{provider.name}</span>
-        <span className="font-mono text-xs text-zinc-400">
-          {status?.set ? status.masked : "не задан"}
-          {status?.fromEnv && (
-            <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-200">
-              из окружения
-            </span>
-          )}
-        </span>
-        <input
-          type="password"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder="вставьте ключ"
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={`Ключ ${provider.name}`}
-          className="ml-auto w-56 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1 font-mono text-xs"
-        />
-        <button
-          type="button"
-          disabled={busy !== null || !input.trim()}
-          onClick={() => void save()}
-          className="btn-secondary px-2 py-1 text-xs disabled:opacity-50"
-        >
-          {busy === "save" ? "Сохраняю…" : "Сохранить"}
-        </button>
-        <button
-          type="button"
-          disabled={busy !== null || !status?.set}
-          onClick={() => void test()}
-          className="btn-secondary px-2 py-1 text-xs disabled:opacity-50"
-        >
-          {busy === "test" ? "Проверяю…" : "Проверить"}
-        </button>
-        <button
-          type="button"
-          disabled={busy !== null || !status?.set || status.fromEnv}
-          onClick={() => void remove()}
-          className="btn-secondary px-2 py-1 text-xs disabled:opacity-50"
-        >
-          Удалить
-        </button>
-      </div>
-      <UrlLine label={provider.hint} url={provider.url} />
-      {check && (
-        <p className={`mt-1 text-xs ${check.ok ? "text-emerald-400" : "text-red-300"}`}>
-          {check.message}
-        </p>
-      )}
-      {error && <p className="mt-1 text-xs text-red-300">{error}</p>}
-    </div>
-  );
-}
-
-/** Ссылка текстом + копирование (внешний браузер без плагина opener не открыть). */
-function UrlLine({ label, url }: { label: string; url: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    navigator.clipboard
-      .writeText(url)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
-      })
-      .catch(() => setCopied(false));
-  };
-  return (
-    <p className="mt-1 flex items-baseline gap-2 text-xs">
-      <span className="shrink-0 text-zinc-500">{label}:</span>
-      <span className="font-mono break-all text-violet-300">{url}</span>
-      <button
-        type="button"
-        onClick={copy}
-        className="shrink-0 cursor-pointer text-zinc-400 hover:text-zinc-200"
-      >
-        {copied ? "скопировано" : "копировать"}
-      </button>
-    </p>
-  );
-}
 
 const PROVIDER_LABELS: Record<ClipProvider, { text: string; className: string }> = {
   gemini: { text: "Gemini", className: "text-sky-300" },
@@ -237,7 +48,7 @@ export function ClipsDev({ jobId }: { jobId: string }) {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getClips(jobId), getTranscript(jobId)])
+    Promise.all([getJobResult(jobId).then((r) => r.clips), getTranscript(jobId)])
       .then(([c, t]) => {
         if (cancelled) return;
         setFile(c);
@@ -254,7 +65,7 @@ export function ClipsDev({ jobId }: { jobId: string }) {
     setError(null);
     try {
       const path = await exportClipPreview(jobId, clipId);
-      await openPath(jobId, path);
+      await openPath(path);
     } catch (err) {
       setError(errorText(err));
     } finally {

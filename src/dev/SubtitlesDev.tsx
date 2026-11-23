@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { errorText } from "../lib/format";
 import {
   exportSubtitlePreview,
-  getClips,
+  getJobResult,
   listSubtitleStyles,
   openPath,
   runPipeline,
@@ -47,7 +47,11 @@ export function SubtitlesDev({
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([listSubtitleStyles(), getClips(jobId), subtitleFontsDir()])
+    Promise.all([
+      listSubtitleStyles(),
+      getJobResult(jobId).then((r) => r.clips),
+      subtitleFontsDir(),
+    ])
       .then(([s, c, f]) => {
         if (cancelled) return;
         setStyles(s);
@@ -70,7 +74,7 @@ export function SubtitlesDev({
     try {
       const p = await exportSubtitlePreview(jobId, clipId, style);
       setResult({ clipId, preview: p });
-      await openPath(jobId, p.videoWithSubs);
+      await openPath(p.videoWithSubs);
     } catch (err) {
       setError(errorText(err));
     } finally {

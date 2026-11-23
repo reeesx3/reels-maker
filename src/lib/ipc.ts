@@ -4,7 +4,7 @@
  * Импорты `@tauri-apps/*` разрешены только в этом файле (правило ESLint
  * `no-restricted-imports`). Остальной код работает через типизированные обёртки ниже.
  */
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -200,7 +200,14 @@ export interface SourceFingerprint {
 }
 
 /** Код ошибки: по нему UI показывает нужные кнопки. */
-export type FailureCode = "model_download" | "model_corrupt" | "disk_full";
+export type FailureCode =
+  | "model_download"
+  | "model_corrupt"
+  | "disk_full"
+  /** Исходник не найден (удалён, флешка отключена) — «Повторить» после подключения. */
+  | "source_missing"
+  /** Исходник изменился — «Создать задачу заново». */
+  | "source_changed";
 
 export interface StageFailure {
   stage: Stage;
@@ -227,10 +234,16 @@ export interface JobState {
   options: JobOptions;
 }
 
+/**
+ * Чей прогресс: этап или `"export"` — копирование готовых роликов в папку пользователя
+ * (не этап: в `state.json` его нет; задача на это время `running` со всеми этапами `done`).
+ */
+export type ProgressStage = Stage | "export";
+
 /** Событие `job://progress`. */
 export interface ProgressEvent {
   jobId: string;
-  stage: Stage;
+  stage: ProgressStage;
   /** 0–100. */
   pct: number;
   etaSec?: number;
@@ -432,6 +445,61 @@ export interface RenderReport {
   clips: ClipRenderReport[];
 }
 
+/** Скопированный ролик (`export.json` → `files[]`). */
+export interface ExportFile {
+  clipId: string;
+  /** Абсолютный путь копии. */
+  path: string;
+  sizeBytes: number;
+  mtimeMs: number;
+}
+
+/** `export.json` в папке задачи: куда и какие ролики скопированы. */
+export interface ExportInfo {
+  schemaVersion: 1;
+  /** Абсолютный путь папки с роликами (`out/` задачи, если папки пользователя недоступны). */
+  dir: string;
+  /** Мс Unix-времени. */
+  at: number;
+  files: ExportFile[];
+  /** По-русски; задача при этом `done`, ролики — в `out/`. */
+  error?: { message: string; code?: "disk_full" };
+}
+
+/** Ролик на экране результатов. */
+export interface JobResultItem {
+  id: string;
+  /** Номер в `clips.json`: 1, 2, … (совпадает с номером в имени файла). */
+  index: number;
+  title: string;
+  hook: string;
+  start: number;
+  end: number;
+  score: number;
+  provider: ClipProvider;
+  status: "done" | "error";
+  /** Абсолютный путь `out/<id>.mp4` (превью, «Открыть»). */
+  file?: string;
+  /** Абсолютный путь копии в папке пользователя. */
+  exported?: string;
+  sizeBytes?: number;
+  durationSec?: number;
+  /** По-русски. */
+  error?: string;
+}
+
+/** `get_job_result`: всё для экрана результатов одним вызовом. */
+export interface JobResult {
+  job: JobState;
+  /** `null` — нет `clips.json`. */
+  clips: ClipsFile | null;
+  /** `null` — нет `out/render.json`. */
+  render: RenderReport | null;
+  export: ExportInfo | null;
+  /** Пусто, если нет `clips.json` или `render.json`. */
+  items: JobResultItem[];
+}
+
 /** Окно «О программе». */
 export interface AboutComponent {
   name: string;
@@ -555,8 +623,31 @@ export const updateClip = (jobId: string, clip: Clip): Promise<void> =>
 export const saveTrack = (jobId: string, track: Track): Promise<void> =>
   invoke<void>("save_track", { jobId, track });
 
-export const exportClips = (jobId: string, clipIds: string[]): Promise<void> =>
-  invoke<void>("export_clips", { jobId, clipIds });
+/** Всё для экрана результатов: состояние, клипы, отчёт рендера, экспорт, ролики. */
+export const getJobResult = (jobId: string): Promise<JobResult> =>
+  invoke<JobResult>("get_job_result", { jobId });
+
+/**
+ * Скопировать готовые ролики в папку пользователя: `null` — все («Скопировать снова»),
+ * список — только выбранные (этап 9). Ошибка копирования — в `ExportInfo.error`.
+ */
+export const exportClips = (jobId: string, clipIds: string[] | null): Promise<ExportInfo> =>
+  invoke<ExportInfo>("export_clips", { jobId, clipIds });
+
+/** Открыть файл или папку в программе по умолчанию (только ролики и папки программы). */
+export const openPath = (path: string): Promise<void> => invoke<void>("open_path", { path });
+
+/** Показать файл в Проводнике с выделением (только ролики и папки программы). */
+export const revealPath = (path: string): Promise<void> => invoke<void>("reveal_path", { path });
+
+/** Открыть `job.log` задачи в программе по умолчанию. */
+export const openJobLog = (jobId: string): Promise<void> => invoke<void>("open_job_log", { jobId });
+
+/** Открыть ссылку в браузере по умолчанию (только страницы получения ключей AI). */
+export const openUrl = (url: string): Promise<void> => invoke<void>("open_url", { url });
+
+/** Адрес файла `out/*.mp4` для `<video>` (asset protocol; другие пути не отдаются). */
+export const previewSrc = (path: string): string => convertFileSrc(path);
 
 /** Модели whisper из таблицы приложения. */
 export const listModels = (): Promise<ModelInfo[]> => invoke<ModelInfo[]>("list_models");
@@ -602,10 +693,6 @@ export const setApiKey = (provider: LlmProvider, key: string | null): Promise<vo
 export const testApiKey = (provider: LlmProvider): Promise<ApiKeyCheck> =>
   invoke<ApiKeyCheck>("test_api_key", { provider });
 
-/** Только debug: clips.json задачи. */
-export const getClips = (jobId: string): Promise<ClipsFile> =>
-  invoke<ClipsFile>("get_clips", { jobId });
-
 /** Только debug: быстрое превью клипа (360p, без кропа и субтитров); возвращает путь к файлу. */
 export const exportClipPreview = (jobId: string, clipId: string): Promise<string> =>
   invoke<string>("export_clip_preview", { jobId, clipId });
@@ -627,14 +714,6 @@ export const exportSubtitlePreview = (
 
 /** Только debug: папка шрифтов субтитров (для `mpv --sub-fonts-dir`). */
 export const subtitleFontsDir = (): Promise<string> => invoke<string>("subtitle_fonts_dir");
-
-/** Только debug: открыть файл из папки задачи в программе по умолчанию. */
-export const openPath = (jobId: string, path: string): Promise<void> =>
-  invoke<void>("open_path", { jobId, path });
-
-/** Только debug: `out/render.json` задачи (постоянная команда — этап 7). */
-export const getRenderReport = (jobId: string): Promise<RenderReport> =>
-  invoke<RenderReport>("get_render_report", { jobId });
 
 export const getSettings = (): Promise<Settings> => invoke<Settings>("get_settings");
 

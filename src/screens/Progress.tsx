@@ -8,30 +8,40 @@ import { useJob } from "../hooks/useJob";
 import { errorText, formatBytes, formatDateTime } from "../lib/format";
 import {
   cancelJob,
+  createJob,
   importModel,
   jobDir,
   listModels,
+  openJobLog,
   pickModelFile,
   runPipeline,
-  STAGES,
   type JobState,
   type ModelInfo,
+  type ProgressEvent,
   type Stage,
   type StageStatus,
 } from "../lib/ipc";
 import {
+  EXPORT_LABEL,
   fileName,
   formatEta,
+  isExporting,
   JOB_STATUS_LABELS,
   restartableStages,
   STAGE_LABELS,
+  VISIBLE_STAGES,
 } from "../lib/jobs";
 import { useAppStore } from "../store/app";
 
-/** Временный экран прогресса (этап 2): этапы, полоса текущего, отмена и повтор. */
+/**
+ * Экран прогресса: этапы, копирование в папку, отмена, ошибки с действиями. Когда задача
+ * становится `done`, сам переходит на экран результатов. Финальный вид — этап 9.
+ */
 export function Progress() {
   const jobId = useAppStore((s) => s.jobId);
   const goImport = useAppStore((s) => s.goImport);
+  const openJob = useAppStore((s) => s.openJob);
+  const openResults = useAppStore((s) => s.openResults);
   const { job, progress, loadError } = useJob(jobId);
 
   const [busy, setBusy] = useState(false);
@@ -49,6 +59,11 @@ export function Progress() {
       cancelled = true;
     };
   }, [jobId]);
+
+  // Готово — сразу к роликам.
+  useEffect(() => {
+    if (job?.status === "done") openResults(job.jobId);
+  }, [job?.status, job?.jobId, openResults]);
 
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -80,68 +95,85 @@ export function Progress() {
   }
 
   const running = job.status === "running";
-  const modelError =
-    job.status === "error" &&
-    (job.error?.code === "model_download" || job.error?.code === "model_corrupt");
+  const exporting = isExporting(job);
+  const code = job.status === "error" ? job.error?.code : undefined;
+  const modelError = code === "model_download" || code === "model_corrupt";
   const restartable = restartableStages(job);
-  const current =
-    progress && progress.stage === job.stage && job.stages[job.stage] === "running"
-      ? progress
-      : null;
+
+  /** Исходник изменился: та же задача не запустится — новая из того же файла. */
+  const recreate = async () => {
+    const fresh = await createJob(job.sourcePath, job.options);
+    await runPipeline(fresh.jobId);
+    openJob(fresh.jobId);
+  };
 
   return (
     <Shell onBack={goImport}>
       <div className="flex flex-col gap-1">
         <p className="text-sm tracking-wide text-zinc-400 uppercase">
-          {JOB_STATUS_LABELS[job.status]}
+          {exporting ? EXPORT_LABEL : JOB_STATUS_LABELS[job.status]}
         </p>
         <h2 className="text-2xl font-semibold break-all">{fileName(job.sourcePath)}</h2>
         <p className="text-xs text-zinc-500">Создана {formatDateTime(job.createdAt)}</p>
       </div>
 
       <ol className="flex flex-col gap-1 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3">
-        {STAGES.map((stage) => {
+        {VISIBLE_STAGES.map((stage) => {
           const status = job.stages[stage];
-          const live = current && stage === job.stage ? current : null;
-          return (
-            <li key={stage} className="rounded-xl px-3 py-2">
-              <div className="flex items-center gap-3">
-                <StageIcon status={status} />
-                <span className={status === "pending" ? "text-zinc-500" : "text-zinc-100"}>
-                  {STAGE_LABELS[stage]}
-                </span>
-                {status === "running" && (
-                  <span className="ml-auto font-mono text-sm text-zinc-300 tabular-nums">
-                    {Math.floor(live?.pct ?? 0)} %
-                    {live?.etaSec != null && (
-                      <span className="text-zinc-500"> · осталось {formatEta(live.etaSec)}</span>
-                    )}
-                  </span>
-                )}
-              </div>
-              {status === "running" && (
-                <div className="mt-2 ml-8 flex flex-col gap-1">
-                  <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
-                    <div
-                      className="h-full rounded-full bg-violet-500 transition-[width] duration-200"
-                      style={{ width: `${live?.pct ?? 0}%` }}
-                    />
-                  </div>
-                  {live?.message && <p className="text-xs text-zinc-400">{live.message}</p>}
-                </div>
-              )}
-            </li>
-          );
+          const live =
+            progress && progress.stage === stage && status === "running" ? progress : null;
+          return <StageRow key={stage} label={STAGE_LABELS[stage]} status={status} live={live} />;
         })}
+        <StageRow
+          label={EXPORT_LABEL}
+          status={exporting ? "running" : job.status === "done" ? "done" : "pending"}
+          live={exporting && progress?.stage === "export" ? progress : null}
+        />
       </ol>
 
       {job.status === "error" && job.error && (
-        <p
+        <div
           role="alert"
-          className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200 select-text"
+          className="flex flex-col gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"
         >
-          {STAGE_LABELS[job.error.stage]}: {job.error.message}
-        </p>
+          <p className="select-text">
+            <span className="text-red-300">{STAGE_LABELS[job.error.stage]}:</span>{" "}
+            {job.error.message}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            {code === "source_changed" ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void act(recreate)}
+                className="btn-primary disabled:opacity-50"
+              >
+                Создать задачу заново
+              </button>
+            ) : (
+              !modelError && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(() => runPipeline(job.jobId))}
+                  className="btn-primary disabled:opacity-50"
+                >
+                  Повторить
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={() => void act(() => openJobLog(job.jobId))}
+              className="btn-secondary"
+            >
+              Открыть журнал
+            </button>
+            <button type="button" onClick={goImport} className="btn-secondary">
+              Новое видео
+            </button>
+          </div>
+        </div>
       )}
       {modelError && (
         <ModelErrorActions
@@ -168,11 +200,13 @@ export function Progress() {
             onClick={() => void act(() => cancelJob(job.jobId))}
             className="btn-secondary disabled:opacity-50"
           >
-            {busy ? "Отмена…" : "Отменить"}
+            {busy ? "Отмена…" : exporting ? "Остановить копирование" : "Отменить"}
           </button>
         ) : (
           <>
-            {job.status !== "done" && !modelError && (
+            {(job.status === "cancelled" ||
+              job.status === "interrupted" ||
+              job.status === "idle") && (
               <button
                 type="button"
                 disabled={busy}
@@ -182,29 +216,31 @@ export function Progress() {
                 {job.status === "idle" ? "Начать" : "Продолжить"}
               </button>
             )}
-            <div className="flex items-center gap-2">
-              <select
-                value={restartFrom}
-                onChange={(e) => setRestartFrom(e.target.value as Stage | "")}
-                aria-label="Этап для повтора"
-                className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-sm"
-              >
-                <option value="">Повторить с этапа…</option>
-                {restartable.map((s) => (
-                  <option key={s} value={s}>
-                    {STAGE_LABELS[s]}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={busy || !restartFrom}
-                onClick={() => restartFrom && void act(() => runPipeline(job.jobId, restartFrom))}
-                className="btn-secondary disabled:opacity-50"
-              >
-                Повторить
-              </button>
-            </div>
+            {import.meta.env.DEV && (
+              <div className="flex items-center gap-2">
+                <select
+                  value={restartFrom}
+                  onChange={(e) => setRestartFrom(e.target.value as Stage | "")}
+                  aria-label="Этап для повтора"
+                  className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-sm"
+                >
+                  <option value="">dev: повторить с этапа…</option>
+                  {restartable.map((s) => (
+                    <option key={s} value={s}>
+                      {STAGE_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={busy || !restartFrom}
+                  onClick={() => restartFrom && void act(() => runPipeline(job.jobId, restartFrom))}
+                  className="btn-secondary disabled:opacity-50"
+                >
+                  Повторить
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
@@ -213,10 +249,10 @@ export function Progress() {
         <p className="font-mono text-xs break-all text-amber-300/80 select-text">dev: {dir}</p>
       )}
       {import.meta.env.DEV && job.stages.transcribe === "done" && (
-        <TranscriptDev key={job.updatedAt} jobId={job.jobId} />
+        <TranscriptDev key={`transcript-${job.updatedAt}`} jobId={job.jobId} />
       )}
       {import.meta.env.DEV && job.stages.highlights === "done" && (
-        <ClipsDev key={job.updatedAt} jobId={job.jobId} />
+        <ClipsDev key={`clips-${job.updatedAt}`} jobId={job.jobId} />
       )}
       {import.meta.env.DEV && job.stages.highlights === "done" && (
         <SubtitlesDev
@@ -235,6 +271,44 @@ export function Progress() {
         />
       )}
     </Shell>
+  );
+}
+
+function StageRow({
+  label,
+  status,
+  live,
+}: {
+  label: string;
+  status: StageStatus;
+  live: ProgressEvent | null;
+}) {
+  return (
+    <li className="rounded-xl px-3 py-2">
+      <div className="flex items-center gap-3">
+        <StageIcon status={status} />
+        <span className={status === "pending" ? "text-zinc-500" : "text-zinc-100"}>{label}</span>
+        {status === "running" && (
+          <span className="ml-auto font-mono text-sm text-zinc-300 tabular-nums">
+            {Math.floor(live?.pct ?? 0)} %
+            {live?.etaSec != null && (
+              <span className="text-zinc-500"> · осталось {formatEta(live.etaSec)}</span>
+            )}
+          </span>
+        )}
+      </div>
+      {status === "running" && (
+        <div className="mt-2 ml-8 flex flex-col gap-1">
+          <div className="h-2 overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className="h-full rounded-full bg-violet-500 transition-[width] duration-200"
+              style={{ width: `${live?.pct ?? 0}%` }}
+            />
+          </div>
+          {live?.message && <p className="text-xs text-zinc-400">{live.message}</p>}
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -309,7 +383,7 @@ function Shell({ onBack, children }: { onBack: () => void; children: ReactNode }
     <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <header className="flex items-center gap-4 px-8 pt-6">
         <button type="button" onClick={onBack} className="btn-secondary py-1.5">
-          ← Назад
+          ← На главную
         </button>
         <h1 className="text-lg font-semibold tracking-tight">Обработка</h1>
       </header>

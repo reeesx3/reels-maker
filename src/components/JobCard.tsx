@@ -1,8 +1,19 @@
 import { useEffect, useState } from "react";
 
 import { formatDateTime } from "../lib/format";
-import type { JobState } from "../lib/ipc";
-import { fileName, JOB_STATUS_LABELS, STAGE_LABELS } from "../lib/jobs";
+import { getJobResult, type JobResult, type JobState } from "../lib/ipc";
+import { clipsWord, fileName, JOB_STATUS_LABELS, STAGE_LABELS } from "../lib/jobs";
+
+/** Подтверждение удаления сбрасывается через несколько секунд. */
+function useConfirm(ms = 5000): [boolean, (v: boolean) => void] {
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    if (!confirming) return;
+    const t = setTimeout(() => setConfirming(false), ms);
+    return () => clearTimeout(t);
+  }, [confirming, ms]);
+  return [confirming, setConfirming];
+}
 
 interface JobCardProps {
   job: JobState;
@@ -14,15 +25,8 @@ interface JobCardProps {
 
 /** Карточка незавершённой задачи на экране Import. */
 export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProps) {
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useConfirm(4000);
   const running = job.status === "running";
-
-  // Подтверждение удаления сбрасывается через несколько секунд.
-  useEffect(() => {
-    if (!confirming) return;
-    const t = setTimeout(() => setConfirming(false), 4000);
-    return () => clearTimeout(t);
-  }, [confirming]);
 
   return (
     <li className="flex items-center gap-4 rounded-2xl border border-zinc-800 bg-zinc-900/60 px-5 py-4">
@@ -49,10 +53,10 @@ export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProp
           <button
             type="button"
             disabled={busy}
-            onClick={onContinue}
+            onClick={job.status === "error" ? onOpen : onContinue}
             className="btn-primary disabled:opacity-50"
           >
-            Продолжить
+            {job.status === "error" ? "Открыть" : "Продолжить"}
           </button>
           <button
             type="button"
@@ -67,6 +71,76 @@ export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProp
             {confirming ? "Точно удалить?" : "Удалить"}
           </button>
         </>
+      )}
+    </li>
+  );
+}
+
+interface DoneJobCardProps {
+  job: JobState;
+  busy: boolean;
+  onOpen: () => void;
+  onDelete: () => void;
+}
+
+/** Карточка готовой задачи: число роликов, «Открыть результаты», «Удалить». */
+export function DoneJobCard({ job, busy, onOpen, onDelete }: DoneJobCardProps) {
+  const [confirming, setConfirming] = useConfirm(8000);
+  const [result, setResult] = useState<JobResult | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getJobResult(job.jobId)
+      .then((r) => !cancelled && setResult(r))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [job.jobId, job.updatedAt]);
+
+  const done = result?.items.filter((i) => i.status === "done").length ?? null;
+  const exportDir = result?.export?.files.length ? result.export.dir : null;
+
+  return (
+    <li className="flex flex-col gap-3 rounded-2xl border border-zinc-800 bg-zinc-900/60 px-5 py-4">
+      <div className="flex items-center gap-4">
+        <div className="min-w-0 flex-1">
+          <p className="truncate font-medium" title={job.sourcePath}>
+            {fileName(job.sourcePath)}
+          </p>
+          <p className="text-sm text-zinc-400">
+            {formatDateTime(job.updatedAt)}
+            {done !== null && ` · ${done > 0 ? clipsWord(done) : "роликов нет"}`}
+          </p>
+        </div>
+        <button type="button" disabled={busy} onClick={onOpen} className="btn-primary">
+          Открыть результаты
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => (confirming ? onDelete() : setConfirming(true))}
+          className={
+            confirming
+              ? "btn bg-red-600 text-white hover:bg-red-500 disabled:opacity-50"
+              : "btn-secondary disabled:opacity-50"
+          }
+        >
+          {confirming ? "Удалить задачу" : "Удалить"}
+        </button>
+      </div>
+      {confirming && (
+        <p className="text-xs text-zinc-400">
+          Будут удалены данные задачи в папке программы.{" "}
+          {exportDir ? (
+            <>
+              Скопированные ролики в <span className="break-all text-zinc-300">{exportDir}</span>{" "}
+              останутся.
+            </>
+          ) : (
+            "Скопированные ролики останутся."
+          )}
+        </p>
       )}
     </li>
   );
