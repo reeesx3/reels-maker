@@ -260,6 +260,7 @@ pub fn run() {
         commands::export_clip_preview,
         commands::export_subtitle_preview,
         commands::subtitle_fonts_dir,
+        commands::facetrack_extract,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);

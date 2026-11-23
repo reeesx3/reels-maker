@@ -153,6 +153,25 @@ export interface Track {
   keyframes: TrackKeyframe[];
 }
 
+/** Кадр для детекции лиц (этап `facetrack`). */
+export interface FrameRef {
+  /** Время от начала клипа, с. */
+  t: number;
+  /** Абсолютный путь к JPEG в `frames/<clipId>/`. */
+  file: string;
+}
+
+/** Кадры и склейки клипа. */
+export interface ExtractedClip {
+  clipId: string;
+  frameW: number;
+  frameH: number;
+  frames: FrameRef[];
+  /** Склейки, с от начала клипа. */
+  cuts: number[];
+  ms: number;
+}
+
 /** state.json */
 export type Stage =
   "probe" | "audio" | "transcribe" | "highlights" | "facetrack" | "subtitles" | "render";
@@ -696,6 +715,17 @@ export const testApiKey = (provider: LlmProvider): Promise<ApiKeyCheck> =>
 /** Только debug: быстрое превью клипа (360p, без кропа и субтитров); возвращает путь к файлу. */
 export const exportClipPreview = (jobId: string, clipId: string): Promise<string> =>
   invoke<string>("export_clip_preview", { jobId, clipId });
+
+/** Только debug: кадры всех клипов задачи шириной `width` в `frames/<clipId><suffix>/`. */
+export const facetrackExtract = (
+  jobId: string,
+  width: number,
+  suffix?: string,
+): Promise<ExtractedClip[]> =>
+  invoke<ExtractedClip[]>("facetrack_extract", { jobId, width, suffix: suffix ?? null });
+
+/** URL кадра `frames/<clipId>/*.jpg` для `<img>` / `Image` (asset protocol). */
+export const frameSrc = (path: string): string => convertFileSrc(path);
 
 /** Пресеты стиля субтитров (экран Import, этап 9). */
 export const listSubtitleStyles = (): Promise<SubtitleStyleInfo[]> =>

@@ -344,6 +344,33 @@ pub async fn export_clip_preview(
     .map(|p| p.display().to_string())
 }
 
+/// Только debug: извлечь кадры всех клипов задачи шириной `width` в
+/// `frames/<clipId><suffix>/` (замеры моделей и размеров кадра на этапе 8).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn facetrack_extract(
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    job_id: String,
+    width: u32,
+    suffix: Option<String>,
+) -> CmdResult<Vec<crate::pipeline::facetrack::extract::Extracted>> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    let suffix = suffix.unwrap_or_default();
+    if suffix.contains(['/', '\\', '.']) {
+        return Err("недопустимый суффикс".into());
+    }
+    crate::pipeline::facetrack::debug_extract(
+        &sidecars,
+        &dir,
+        std::path::Path::new(&job.source_path),
+        width,
+        &suffix,
+    )
+    .await
+}
+
 /// Пресеты стиля субтитров (экран Import, этап 9).
 #[tauri::command]
 pub fn list_subtitle_styles() -> Vec<crate::pipeline::subtitles::styles::SubtitleStyleInfo> {

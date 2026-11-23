@@ -16,6 +16,9 @@ pub mod transcribe;
 /// Поиск ярких моментов → clips.json.
 pub mod highlights;
 
+/// Слежение за лицом: кадры и склейки → рамки лиц (WebView) → track/<clipId>.json.
+pub mod facetrack;
+
 /// Генерация субтитров → subs/<clipId>.ass.
 pub mod subtitles;
 
