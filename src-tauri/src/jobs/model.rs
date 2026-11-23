@@ -54,10 +54,10 @@ impl Stage {
             Self::Probe => "Анализ видео",
             Self::Audio => "Извлечение звука",
             Self::Transcribe => "Распознавание речи",
-            Self::Highlights => "Поиск моментов",
+            Self::Highlights => "Выбор лучших моментов",
             Self::Facetrack => "Кадрирование",
             Self::Subtitles => "Субтитры",
-            Self::Render => "Рендер",
+            Self::Render => "Создание роликов",
         }
     }
 
@@ -162,6 +162,11 @@ pub enum FailureCode {
     ModelCorrupt,
     /// Не хватает места на диске.
     DiskFull,
+    /// Исходник не найден (удалён, флешка или сетевой диск отключены) — «Повторить»
+    /// после подключения.
+    SourceMissing,
+    /// Исходник изменился после создания задачи — «Создать задачу заново».
+    SourceChanged,
 }
 
 /// `error` в `state.json`: текст по-русски, для пользователя.
@@ -269,11 +274,17 @@ impl JobState {
 
     /// Начать запуск. С `from` — с этого этапа (он и следующие сбрасываются), без —
     /// с первого не `done`. Этапы с первого запускаемого и дальше всегда сбрасываются:
-    /// их выходы зависят от предыдущих. Возвращает первый этап; `None` — делать нечего,
-    /// задача помечена `done`.
+    /// их выходы зависят от предыдущих. Если раньше `from` остался недоделанный этап,
+    /// запуск начинается с него (иначе после конца задача осталась бы с `pending`-этапом
+    /// и не стала `done`). Возвращает первый этап; `None` — делать нечего, задача
+    /// помечена `done`.
     pub fn start(&mut self, from: Option<Stage>) -> Option<Stage> {
         self.error = None;
-        let Some(first) = from.or_else(|| self.first_unfinished()) else {
+        let first = match (from, self.first_unfinished()) {
+            (Some(f), Some(u)) => Some(f.min(u)),
+            (f, u) => f.or(u),
+        };
+        let Some(first) = first else {
             self.status = JobStatus::Done;
             return None;
         };
@@ -323,6 +334,12 @@ impl JobState {
     /// сняли), становится `interrupted`, её `running`-этап — `pending`. Возвращает этот
     /// этап (его недописанные файлы надо удалить) или `None`, если менять нечего.
     pub fn recover(&mut self) -> Option<Stage> {
+        // Упали во время копирования в папку пользователя: все этапы готовы, ролики в
+        // `out/` целы — задача готова, копирование можно повторить с экрана результатов.
+        if self.status == JobStatus::Running && self.first_unfinished().is_none() {
+            self.status = JobStatus::Done;
+            return None;
+        }
         let running_stage = Stage::ALL
             .into_iter()
             .find(|s| self.stages.get(*s) == StageStatus::Running);
@@ -463,6 +480,26 @@ mod tests {
         assert_eq!(j.start(Some(Stage::Highlights)), Some(Stage::Highlights));
         assert_eq!(j.stage, Stage::Highlights);
         assert_eq!(statuses(&j), [D, D, D, P, P, P, P]);
+    }
+
+    /// Ошибка этапа 2: запуск «с рендера», когда раньше остался `pending`-этап, после
+    /// успеха давал `cancelled`. Теперь запуск начинается с недоделанного этапа.
+    #[test]
+    fn from_stage_after_pending_stage_starts_from_pending() {
+        let mut j = job();
+        j.start(None);
+        for s in Stage::ALL {
+            j.stage_started(s);
+            j.stage_done(s);
+        }
+        j.stages.set(Stage::Facetrack, StageStatus::Pending);
+        assert_eq!(j.start(Some(Stage::Render)), Some(Stage::Facetrack));
+        assert_eq!(statuses(&j), [D, D, D, D, P, P, P]);
+        for s in Stage::Facetrack.and_after() {
+            j.stage_started(s);
+            j.stage_done(s);
+        }
+        assert_eq!(j.status, JobStatus::Done);
     }
 
     #[test]

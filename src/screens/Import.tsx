@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AboutDialog } from "../components/AboutDialog";
+import { ApiKeysDialog } from "../components/ApiKeysDialog";
 import { DropZone } from "../components/DropZone";
-import { JobCard } from "../components/JobCard";
+import { DoneJobCard, JobCard } from "../components/JobCard";
 import { DevPanel } from "../dev/DevPanel";
 import { errorText } from "../lib/format";
 import {
@@ -41,13 +42,16 @@ export function Import() {
   const selectSource = useAppStore((s) => s.selectSource);
   const setError = useAppStore((s) => s.setError);
   const setHwInfo = useAppStore((s) => s.setHwInfo);
-  const resetSource = useAppStore((s) => s.resetSource);
   const openJob = useAppStore((s) => s.openJob);
+  const openResults = useAppStore((s) => s.openResults);
 
   const [hwError, setHwError] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [keysOpen, setKeysOpen] = useState(false);
   const [jobs, setJobs] = useState<JobState[]>([]);
   const [busy, setBusy] = useState(false);
+  /** Идущая задача, из-за которой не стартовала новая («Открыть» рядом с ошибкой). */
+  const [blockingJob, setBlockingJob] = useState<string | null>(null);
 
   useEffect(() => {
     getHwInfo()
@@ -55,18 +59,25 @@ export function Import() {
       .catch((err: unknown) => setHwError(errorText(err)));
   }, [setHwInfo]);
 
-  const refreshJobs = useCallback(() => {
-    listJobs()
-      .then(setJobs)
-      .catch((err: unknown) => console.error("Не удалось прочитать задачи", err));
+  const refreshJobs = useCallback(async (): Promise<JobState[]> => {
+    try {
+      const list = await listJobs();
+      setJobs(list);
+      return list;
+    } catch (err) {
+      console.error("Не удалось прочитать задачи", err);
+      return [];
+    }
   }, []);
 
   // Список задач перечитывается при каждой смене состояния любой задачи.
   useEffect(() => {
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
-    refreshJobs();
-    onJobState(() => refreshJobs())
+    listJobs()
+      .then((list) => !disposed && setJobs(list))
+      .catch((err: unknown) => console.error("Не удалось прочитать задачи", err));
+    onJobState(() => void refreshJobs())
       .then((fn) => (disposed ? fn() : (unlisten = fn)))
       .catch((err: unknown) => console.error("Не удалось подписаться на задачи", err));
     return () => {
@@ -76,64 +87,82 @@ export function Import() {
   }, [refreshJobs]);
 
   const unfinished = jobs.filter((j) => j.status !== "done");
+  const finished = jobs
+    .filter((j) => j.status === "done")
+    .sort((a, b) => b.updatedAt - a.updatedAt);
 
-  /** Запустить задачу и открыть экран прогресса. */
-  const run = async (action: () => Promise<string>) => {
+  const showError = (text: string, blocking: JobState | null = null) => {
+    setError(text);
+    setBlockingJob(blocking?.jobId ?? null);
+  };
+
+  /** Перетащили или выбрали файл: сразу задача и обработка, без промежуточных кнопок. */
+  const start = async (path: string) => {
+    selectSource(path);
+    if (!VIDEO_PATH_RE.test(path)) {
+      showError(`«${fileName(path)}» — не видеофайл. Поддерживаются: ${EXTENSIONS_LABEL}.`);
+      return;
+    }
+    const running = (await refreshJobs()).find((j) => j.status === "running");
+    if (running) {
+      showError(`Уже идёт обработка «${fileName(running.sourcePath)}»`, running);
+      return;
+    }
     setBusy(true);
     setError(null);
+    setBlockingJob(null);
     try {
-      openJob(await action());
+      const job = await createJob(path, DEFAULT_JOB_OPTIONS);
+      try {
+        await runPipeline(job.jobId);
+      } catch (err) {
+        // Не стартовала (например, другая задача успела начаться) — пустую задачу убираем.
+        await deleteJob(job.jobId).catch(() => undefined);
+        throw err;
+      }
+      openJob(job.jobId);
     } catch (err) {
-      setError(errorText(err));
-      refreshJobs();
+      const list = await refreshJobs();
+      showError(errorText(err), list.find((j) => j.status === "running") ?? null);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleStart = (path: string) =>
-    run(async () => {
-      const job = await createJob(path, DEFAULT_JOB_OPTIONS);
-      await runPipeline(job.jobId);
-      resetSource();
-      return job.jobId;
-    });
-
-  const handleContinue = (jobId: string) =>
-    run(async () => {
+  const handleContinue = async (jobId: string) => {
+    setBusy(true);
+    setError(null);
+    try {
       await runPipeline(jobId);
-      return jobId;
-    });
+      openJob(jobId);
+    } catch (err) {
+      const list = await refreshJobs();
+      showError(errorText(err), list.find((j) => j.status === "running") ?? null);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleDelete = async (jobId: string) => {
     try {
       await deleteJob(jobId);
     } catch (err) {
-      setError(errorText(err));
+      showError(errorText(err));
     }
-    refreshJobs();
-  };
-
-  const acceptPath = (path: string) => {
-    if (VIDEO_PATH_RE.test(path)) {
-      selectSource(path);
-    } else {
-      resetSource();
-      setError(`«${fileName(path)}» — не видеофайл. Поддерживаются: ${EXTENSIONS_LABEL}.`);
-    }
+    void refreshJobs();
   };
 
   const handleDrop = (paths: string[]) => {
     const first = paths[0];
-    if (first) acceptPath(first);
+    if (first && !busy) void start(first);
   };
 
   const handlePick = async () => {
     try {
       const path = await pickVideoFile();
-      if (path) acceptPath(path);
+      if (path) await start(path);
     } catch (err) {
-      setError(`Не удалось открыть диалог выбора файла: ${errorText(err)}`);
+      showError(`Не удалось открыть диалог выбора файла: ${errorText(err)}`);
     }
   };
 
@@ -146,76 +175,78 @@ export function Import() {
             Вертикальные ролики 9:16 с субтитрами из горизонтального видео
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setAboutOpen(true)}
-          className="ml-auto cursor-pointer text-sm text-zinc-400 hover:text-zinc-200"
-        >
-          О программе
-        </button>
+        <div className="ml-auto flex gap-4">
+          <button
+            type="button"
+            onClick={() => setKeysOpen(true)}
+            className="cursor-pointer text-sm text-zinc-400 hover:text-zinc-200"
+          >
+            Ключи AI
+          </button>
+          <button
+            type="button"
+            onClick={() => setAboutOpen(true)}
+            className="cursor-pointer text-sm text-zinc-400 hover:text-zinc-200"
+          >
+            О программе
+          </button>
+        </div>
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col items-center gap-4 overflow-y-auto px-8 py-6 [overflow-anchor:none] [&>:first-child]:mt-auto [&>:last-child]:mb-auto">
         <DropZone onDrop={handleDrop}>
-          {sourcePath ? (
-            <div className="flex w-full flex-col items-center gap-4">
-              <p className="text-sm tracking-wide text-zinc-400 uppercase">Выбран файл</p>
-              <p className="text-2xl font-semibold break-all">{fileName(sourcePath)}</p>
-              <p className="w-full rounded-xl bg-zinc-950/70 px-4 py-3 text-left font-mono text-sm break-all whitespace-pre-wrap text-zinc-300 select-text">
-                {sourcePath}
-              </p>
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleStart(sourcePath)}
-                  className="btn-primary disabled:opacity-50"
-                >
-                  Начать
+          <div className="flex flex-col items-center gap-4">
+            <svg
+              aria-hidden
+              viewBox="0 0 24 24"
+              className="size-14 text-zinc-500"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="2" y="5" width="15" height="14" rx="2" />
+              <path d="m17 10 5-3v10l-5-3" />
+            </svg>
+            {busy ? (
+              <p className="text-2xl font-semibold">Запуск обработки…</p>
+            ) : (
+              <>
+                <p className="text-2xl font-semibold">Перетащите видео сюда</p>
+                <p className="text-sm text-zinc-400">
+                  {EXTENSIONS_LABEL} · обработка начнётся сразу, ролики появятся в папке «Видео»
+                </p>
+                <p className="text-sm text-zinc-500">или</p>
+                <button type="button" onClick={() => void handlePick()} className="btn-primary">
+                  Выбрать файл
                 </button>
-                <button type="button" onClick={resetSource} className="btn-secondary">
-                  Сбросить
-                </button>
-              </div>
-              <p className="text-xs text-zinc-500">Перетащите другой файл, чтобы заменить</p>
-            </div>
-          ) : (
-            <div className="flex flex-col items-center gap-4">
-              <svg
-                aria-hidden
-                viewBox="0 0 24 24"
-                className="size-14 text-zinc-500"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={1.5}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <rect x="2" y="5" width="15" height="14" rx="2" />
-                <path d="m17 10 5-3v10l-5-3" />
-              </svg>
-              <p className="text-2xl font-semibold">Перетащите видео сюда</p>
-              <p className="text-sm text-zinc-400">{EXTENSIONS_LABEL}</p>
-              <p className="text-sm text-zinc-500">или</p>
-              <button type="button" onClick={() => void handlePick()} className="btn-primary">
-                Выбрать файл
-              </button>
-            </div>
-          )}
+              </>
+            )}
+          </div>
         </DropZone>
 
         {error && (
-          <p
+          <div
             role="alert"
-            className="w-full max-w-3xl rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"
+            className="flex w-full max-w-3xl items-center gap-4 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"
           >
-            {error}
-          </p>
+            <p className="flex-1">{error}</p>
+            {blockingJob && (
+              <button
+                type="button"
+                onClick={() => openJob(blockingJob)}
+                className="btn-secondary py-1.5"
+              >
+                Открыть
+              </button>
+            )}
+          </div>
         )}
 
         {unfinished.length > 0 && (
           <section className="flex w-full max-w-3xl flex-col gap-3">
-            <h2 className="text-sm tracking-wide text-zinc-400 uppercase">Незавершённые задачи</h2>
+            <h2 className="text-sm tracking-wide text-zinc-400 uppercase">Незавершённые</h2>
             <ul className="flex flex-col gap-2">
               {unfinished.map((job) => (
                 <JobCard
@@ -231,6 +262,23 @@ export function Import() {
           </section>
         )}
 
+        {finished.length > 0 && (
+          <section className="flex w-full max-w-3xl flex-col gap-3">
+            <h2 className="text-sm tracking-wide text-zinc-400 uppercase">Готовые</h2>
+            <ul className="flex flex-col gap-2">
+              {finished.map((job) => (
+                <DoneJobCard
+                  key={job.jobId}
+                  job={job}
+                  busy={busy}
+                  onOpen={() => openResults(job.jobId)}
+                  onDelete={() => void handleDelete(job.jobId)}
+                />
+              ))}
+            </ul>
+          </section>
+        )}
+
         {import.meta.env.DEV && <DevPanel sourcePath={sourcePath} />}
       </main>
 
@@ -239,6 +287,7 @@ export function Import() {
       </footer>
 
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
+      {keysOpen && <ApiKeysDialog onClose={() => setKeysOpen(false)} />}
     </div>
   );
 }

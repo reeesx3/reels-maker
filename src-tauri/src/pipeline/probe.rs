@@ -512,7 +512,10 @@ pub fn check_usable(info: &SourceInfo, options: &JobOptions) -> Result<(), Stage
     }
     if info.duration_sec < options.min_sec {
         return Err(StageError::with_detail(
-            format!("Видео короче {} с", options.min_sec),
+            format!(
+                "Видео короче {} с — из него не сделать ролик",
+                options.min_sec
+            ),
             format!("длительность {:.2} с", info.duration_sec),
         ));
     }
@@ -720,7 +723,10 @@ mod tests {
         );
 
         // Короче minSec (фикстура — 3 с).
-        assert_eq!(stage_message(check_usable(&ok, &opts)), "Видео короче 15 с");
+        assert_eq!(
+            stage_message(check_usable(&ok, &opts)),
+            "Видео короче 15 с — из него не сделать ролик"
+        );
         let short_opts = JobOptions {
             min_sec: 2.5,
             ..JobOptions::default()

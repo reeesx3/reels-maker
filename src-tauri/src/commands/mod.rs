@@ -322,31 +322,6 @@ pub async fn export_transcript_srt(
     Ok(path.display().to_string())
 }
 
-/// Только debug: `clips.json` задачи (dev-панель).
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub async fn get_clips(
-    jobs: State<'_, JobManager>,
-    job_id: String,
-) -> CmdResult<crate::pipeline::highlights::select::ClipsFile> {
-    use crate::pipeline::highlights::select::CLIPS_FILE;
-    let dir = jobs.job_dir(&job_id)?;
-    let text = std::fs::read_to_string(dir.join(CLIPS_FILE))
-        .map_err(|e| format!("нет {CLIPS_FILE}: {e}"))?;
-    serde_json::from_str(&text).map_err(|e| format!("{CLIPS_FILE}: {e}"))
-}
-
-/// Только debug: отчёт рендера `out/render.json` (dev-панель; постоянная команда — этап 7).
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub async fn get_render_report(
-    jobs: State<'_, JobManager>,
-    job_id: String,
-) -> CmdResult<crate::pipeline::render::report::RenderReport> {
-    let dir = jobs.job_dir(&job_id)?;
-    crate::pipeline::render::read_report(&dir)
-}
-
 /// Только debug: быстрое превью клипа (360p, без кропа и субтитров) в
 /// `preview/<clipId>.mp4`; возвращает путь.
 #[cfg(debug_assertions)]
@@ -410,23 +385,6 @@ pub fn subtitle_fonts_dir(fonts: State<'_, crate::FontsDir>) -> String {
         .to_string()
 }
 
-/// Только debug: открыть файл или папку из папки задачи (программа по умолчанию / Проводник).
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub async fn open_path(jobs: State<'_, JobManager>, job_id: String, path: String) -> CmdResult<()> {
-    let dir = jobs
-        .job_dir(&job_id)?
-        .canonicalize()
-        .map_err(|e| e.to_string())?;
-    let p = std::path::Path::new(&path)
-        .canonicalize()
-        .map_err(|e| format!("{path}: {e}"))?;
-    if !p.starts_with(&dir) || !(p.is_file() || p.is_dir()) {
-        return Err("открывать можно только файлы и папки из папки задачи".into());
-    }
-    crate::sidecar::open_in_shell(&p)
-}
-
 // Этапы 8–9: редактирование клипов и трека кадрирования.
 
 #[tauri::command]
@@ -441,12 +399,88 @@ pub fn save_track(job_id: String, track: Value) -> CmdResult<()> {
     not_implemented("8-9")
 }
 
-// Этап 7: экспорт.
+// Этап 7: результаты, экспорт, Проводник и браузер.
 
+/// Всё для экрана результатов: состояние, `clips.json`, `render.json`, `export.json` и
+/// сведённый список роликов.
 #[tauri::command]
-pub fn export_clips(job_id: String, clip_ids: Vec<String>) -> CmdResult<()> {
-    let _ = (job_id, clip_ids);
-    not_implemented("7")
+pub async fn get_job_result(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+) -> CmdResult<crate::jobs::result::JobResult> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    tokio::task::spawn_blocking(move || crate::jobs::result::build(job, &dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Скопировать готовые ролики в папку пользователя (`clipIds: null` — все готовые;
+/// выбранные — этап 9). Ошибка копирования — внутри `ExportInfo.error`.
+#[tauri::command]
+pub async fn export_clips(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+    clip_ids: Option<Vec<String>>,
+) -> CmdResult<crate::export::manifest::ExportInfo> {
+    jobs.export_clips(&job_id, clip_ids).await
+}
+
+/// Разрешённые для открытия места: папка задач и папки роликов из всех `export.json`.
+fn allowed_roots(jobs: &JobManager) -> Vec<std::path::PathBuf> {
+    let mut roots = vec![jobs.jobs_root().to_owned()];
+    for job in jobs.list_jobs() {
+        if let Ok(dir) = jobs.job_dir(&job.job_id)
+            && let Some(info) = crate::export::manifest::read(&dir)
+        {
+            roots.push(info.dir.into());
+        }
+    }
+    roots
+}
+
+/// Открыть файл или папку в программе по умолчанию (только ролики и папки программы).
+#[tauri::command]
+pub async fn open_path(jobs: State<'_, JobManager>, path: String) -> CmdResult<()> {
+    let jobs = jobs.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let p = crate::shell::allowed(std::path::Path::new(&path), &allowed_roots(&jobs))?;
+        crate::shell::open(&p)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Показать файл в Проводнике с выделением (только ролики и папки программы).
+#[tauri::command]
+pub async fn reveal_path(jobs: State<'_, JobManager>, path: String) -> CmdResult<()> {
+    let jobs = jobs.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let p = crate::shell::allowed(std::path::Path::new(&path), &allowed_roots(&jobs))?;
+        crate::shell::reveal(&p)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Открыть `job.log` задачи в программе по умолчанию.
+#[tauri::command]
+pub async fn open_job_log(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<()> {
+    let path = jobs.job_dir(&job_id)?.join(crate::jobs::log::LOG_FILE);
+    if !path.is_file() {
+        return Err("Журнал задачи не найден".into());
+    }
+    tokio::task::spawn_blocking(move || crate::shell::open(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Открыть ссылку в браузере (только страницы получения ключей AI).
+#[tauri::command]
+pub async fn open_url(url: String) -> CmdResult<()> {
+    tokio::task::spawn_blocking(move || crate::shell::open_url(&url))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // Этап 4: ключи AI (dev-панель; онбординг и экран настроек этапа 10 используют их же).

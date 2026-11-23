@@ -37,8 +37,12 @@ impl JobLog {
 
     /// Одна запись: `2026-11-21 15:30:12.345Z [audio] текст`.
     pub fn write(&self, stage: Option<Stage>, text: &str) {
+        self.write_tag(stage.map_or("job", Stage::as_str), text);
+    }
+
+    /// Запись с произвольной меткой (`[export] …`).
+    pub fn write_tag(&self, tag: &str, text: &str) {
         let stamp = Utc::from_ms(now_ms()).log_stamp();
-        let tag = stage.map_or("job", Stage::as_str);
         let mut entry = String::new();
         for (i, line) in text.lines().enumerate() {
             if i == 0 {

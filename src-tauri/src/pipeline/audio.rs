@@ -192,6 +192,34 @@ pub fn read_source(dir: &Path) -> Result<SourceInfo, StageError> {
     })
 }
 
+/// Размер `audio.wav`: 16 кГц × 16 бит моно + заголовок, с запасом 10 % и 64 МБ на
+/// следующие этапы (транскрипт, субтитры).
+pub fn wav_space_needed(duration_sec: f64) -> u64 {
+    let wav = (duration_sec.max(0.0) * 16_000.0 * 2.0) as u64 + 44;
+    wav + wav / 10 + 64 * 1024 * 1024
+}
+
+/// Хватит ли места под звук: иначе ошибка `disk_full` с цифрами.
+fn check_space(dir: &Path, duration_sec: f64) -> Result<(), StageError> {
+    let need = wav_space_needed(duration_sec);
+    match crate::models::disk::free_bytes(dir) {
+        Some(free) if free < need => Err(StageError::with_detail(
+            format!(
+                "Не хватает места на диске {} — нужно {}, свободно {}",
+                dir.components()
+                    .next()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                crate::models::human_mb(need),
+                crate::models::human_mb(free)
+            ),
+            format!("нужно {need} байт, свободно {free}"),
+        )
+        .with_code(crate::jobs::model::FailureCode::DiskFull)),
+        _ => Ok(()),
+    }
+}
+
 pub struct AudioStage;
 
 impl StageRunner for AudioStage {
@@ -210,6 +238,7 @@ impl StageRunner for AudioStage {
                 .audio
                 .as_ref()
                 .ok_or_else(|| StageError::failed("В видео нет звука — нечего распознавать"))?;
+            check_space(&ctx.dir, source.duration_sec)?;
             let delay = audio.start_time.unwrap_or(0.0) - source.start_time.unwrap_or(0.0);
             if delay.abs() > 0.001 {
                 ctx.log.write(
@@ -414,5 +443,15 @@ mod tests {
         for flag in ["-vn", "-sn", "-dn", "-nostdin", "-y", "-hide_banner"] {
             assert!(s.contains(&flag.to_owned()), "нет {flag}");
         }
+    }
+}
+
+#[cfg(test)]
+mod space_tests {
+    #[test]
+    fn wav_space_for_ten_minutes() {
+        // 598 с → 19,1 МБ wav (как на TED EN) + 10 % + 64 МБ.
+        let need = super::wav_space_needed(598.0);
+        assert!((85_000_000..90_000_000).contains(&need), "{need}");
     }
 }

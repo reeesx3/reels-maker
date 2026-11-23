@@ -6,7 +6,7 @@
 import { useEffect, useState } from "react";
 
 import { errorText, formatBitrate, formatBytes } from "../lib/format";
-import { getRenderReport, jobDir, openPath, runPipeline, type RenderReport } from "../lib/ipc";
+import { getJobResult, jobDir, openPath, runPipeline, type RenderReport } from "../lib/ipc";
 
 const lufs = (v: number | null | undefined) => (v == null ? "—" : v.toFixed(1));
 
@@ -31,8 +31,8 @@ export function RenderDev({
       .then((d) => !cancelled && setDir(d))
       .catch(() => undefined);
     if (rendered) {
-      getRenderReport(jobId)
-        .then((r) => !cancelled && setReport(r))
+      getJobResult(jobId)
+        .then((r) => !cancelled && setReport(r.render))
         .catch((err: unknown) => !cancelled && setError(errorText(err)));
     }
     return () => {
@@ -51,7 +51,7 @@ export function RenderDev({
 
   const open = (rel: string) => {
     setError(null);
-    openPath(jobId, `${dir}\\${rel.replaceAll("/", "\\")}`).catch((err: unknown) =>
+    openPath(`${dir}\\${rel.replaceAll("/", "\\")}`).catch((err: unknown) =>
       setError(errorText(err)),
     );
   };

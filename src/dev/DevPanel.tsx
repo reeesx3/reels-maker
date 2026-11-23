@@ -13,9 +13,9 @@ import {
   formatFps,
   formatMb,
 } from "../lib/format";
+import { ApiKeysPanel } from "../components/ApiKeysDialog";
 import { getHwInfo, probeFile, type HwInfo, type SourceInfo } from "../lib/ipc";
 import { useAppStore } from "../store/app";
-import { ApiKeysDev } from "./HighlightsDev";
 import { WhisperDev } from "./WhisperDev";
 
 type ProbeState = { path: string; info: SourceInfo } | { path: string; error: string };
@@ -75,7 +75,10 @@ export function DevPanel({ sourcePath }: { sourcePath: string | null }) {
       {refreshError && <p className="mb-3 text-red-300">{refreshError}</p>}
       {hwInfo ? <HwCard hw={hwInfo} /> : <p className="text-zinc-400">Определяю железо…</p>}
       {hwInfo && <WhisperDev hw={hwInfo} />}
-      <ApiKeysDev />
+      <div className="mt-5 border-t border-zinc-800 pt-4">
+        <h3 className="mb-2 font-medium text-zinc-300">Ключи AI</h3>
+        <ApiKeysPanel />
+      </div>
 
       {sourcePath && (
         <div className="mt-5 border-t border-zinc-800 pt-4">

@@ -1,11 +1,15 @@
 mod about;
 mod commands;
+mod export;
 mod hw;
 mod jobs;
 mod models;
 mod net;
 mod pipeline;
+mod power;
+mod run_info;
 mod settings;
+mod shell;
 mod sidecar;
 #[cfg(test)]
 mod test_util;
@@ -17,10 +21,10 @@ use std::time::Duration;
 use tauri::Manager;
 
 use hw::HwService;
-use jobs::JobManager;
 use jobs::events::TauriEvents;
 use jobs::stages::{Pipeline, StubConfig};
 use jobs::store::JobStore;
+use jobs::{JobHooks, JobManager};
 use models::ModelManager;
 use pipeline::highlights::HighlightDeps;
 use pipeline::highlights::params::HighlightParams;
@@ -108,10 +112,11 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(Session::default()),
     );
 
-    let jobs = JobManager::new(
+    let events = Arc::new(TauriEvents::new(app.handle().clone()));
+    let jobs = JobManager::with_hooks(
         JobStore::new(jobs_root),
         sidecars.clone(),
-        Arc::new(TauriEvents(app.handle().clone())),
+        events.clone(),
         Pipeline::standard(
             &StubConfig::from_env(),
             TranscribeDeps {
@@ -138,6 +143,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 debug: RenderDebug::from_env(),
             },
         ),
+        JobHooks {
+            keep_awake: Arc::new(power::SystemKeepAwake),
+            export: Some(Arc::new(export::ExportConfig::from_env)),
+            run_info: Some(Arc::new(run_info::AppRunInfo {
+                hw: hw.clone(),
+                version: app_version.clone(),
+            })),
+        },
     );
     // Задачи, которые шли при падении приложения, → interrupted.
     let recovered = jobs.recover_on_startup();
@@ -150,6 +163,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(models);
     app.manage(gpu_state);
     app.manage(jobs);
+    app.manage(events);
     app.manage(api_keys);
     app.manage(llm);
     app.manage(FontsDir(fonts_dir));
@@ -176,6 +190,11 @@ macro_rules! handlers {
             commands::update_clip,
             commands::save_track,
             commands::export_clips,
+            commands::get_job_result,
+            commands::open_path,
+            commands::reveal_path,
+            commands::open_url,
+            commands::open_job_log,
             commands::get_settings,
             commands::set_settings,
             commands::list_models,
@@ -195,6 +214,10 @@ macro_rules! handlers {
 /// Job Object, а `running` в `state.json` исправит восстановление при следующем старте.
 fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     static CLOSING: AtomicBool = AtomicBool::new(false);
+    if let tauri::WindowEvent::Focused(true) = event {
+        window.state::<Arc<TauriEvents>>().focused();
+        return;
+    }
     let tauri::WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
@@ -234,12 +257,9 @@ pub fn run() {
         commands::reset_whisper_gpu,
         commands::get_transcript,
         commands::export_transcript_srt,
-        commands::get_clips,
-        commands::get_render_report,
         commands::export_clip_preview,
         commands::export_subtitle_preview,
         commands::subtitle_fonts_dir,
-        commands::open_path,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);

@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::events::MemEvents;
+use super::events::{MemEvents, ProgressEvent, ProgressStage};
 use super::model::StageStatus;
 use super::stages::{StageFuture, StageRunner};
 use super::*;
@@ -15,6 +15,10 @@ enum Behavior {
     Fail,
     /// Ждать отмены (имитация долгого процесса).
     Hang,
+    /// Паника внутри этапа.
+    Panic,
+    /// Удалить исходник (флешку выдернули) и упасть.
+    FailRemovingSource,
 }
 
 struct FakeStage {
@@ -55,6 +59,11 @@ impl StageRunner for FakeStage {
                     ctx.cancel.cancelled().await;
                     return Err(StageError::Cancelled);
                 }
+                Behavior::Panic => panic!("сбой этапа {}", self.stage),
+                Behavior::FailRemovingSource => {
+                    std::fs::remove_file(&ctx.job.source_path).unwrap();
+                    return Err(StageError::failed("Не удалось выполнить этап"));
+                }
             }
             fsio::write_output(&ctx.dir.join(self.marker()), b"ok").unwrap();
             Ok(())
@@ -72,6 +81,11 @@ struct Fixture {
 
 impl Fixture {
     fn new(tag: &str) -> Self {
+        Self::with_hooks(tag, |_| JobHooks::default())
+    }
+
+    /// `hooks(tmp)` — службы раннера с путями во временной папке.
+    fn with_hooks(tag: &str, hooks: impl FnOnce(&Path) -> JobHooks) -> Self {
         let tmp = TempDir::new(tag);
         let src_dir = tmp.path().join("Мои видео");
         std::fs::create_dir_all(&src_dir).unwrap();
@@ -95,11 +109,12 @@ impl Fixture {
                 .collect(),
         );
         let events = Arc::new(MemEvents::default());
-        let manager = JobManager::new(
+        let manager = JobManager::with_hooks(
             JobStore::new(tmp.path().join("jobs")),
             Sidecars::new(tmp.path().join("bin")),
             events.clone(),
             pipeline,
+            hooks(tmp.path()),
         );
         Self {
             source: source.to_string_lossy().into_owned(),
@@ -335,10 +350,19 @@ async fn source_changed_is_an_error() {
         JobStatus::Error
     );
 
-    std::fs::remove_file(&f.source).unwrap();
+    let state = f.manager.get_job(&job.job_id).unwrap();
     assert_eq!(
-        f.manager.run_pipeline(&job.job_id, None).unwrap_err(),
-        store::SOURCE_CHANGED
+        state.error.unwrap().code,
+        Some(model::FailureCode::SourceChanged)
+    );
+
+    std::fs::remove_file(&f.source).unwrap();
+    let err = f.manager.run_pipeline(&job.job_id, None).unwrap_err();
+    assert!(err.starts_with("Исходный файл не найден"), "{err}");
+    let state = f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(
+        state.error.unwrap().code,
+        Some(model::FailureCode::SourceMissing)
     );
 }
 
@@ -384,4 +408,257 @@ fn recover_on_startup_after_crash() {
     assert!(log.contains("[audio] приложение было закрыто"), "{log}");
     // Повторно — нечего восстанавливать.
     assert_eq!(f.manager.recover_on_startup(), 0);
+}
+
+/// Ошибка этапа 2: перед запрошенным диапазоном остался `pending`-этап → после успеха
+/// задача была `cancelled`. Теперь недоделанный этап выполняется, задача `done`.
+#[tokio::test]
+async fn from_stage_with_earlier_pending_stage_ends_done() {
+    let f = Fixture::new("jobs-pending-before");
+    let job = f.create();
+    f.manager.run_pipeline(&job.job_id, None).unwrap();
+    f.wait_idle().await;
+    let mut state = f.manager.get_job(&job.job_id).unwrap();
+    state.stages.set(Stage::Facetrack, StageStatus::Pending);
+    f.manager.inner.store.save(&state).unwrap();
+
+    f.manager
+        .run_pipeline(&job.job_id, Some(Stage::Render))
+        .unwrap();
+    f.wait_idle().await;
+    let state = f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    assert_eq!(statuses(&state), [D; 7]);
+    assert_eq!(f.runs(Stage::Facetrack), 2);
+    assert_eq!(f.runs(Stage::Render), 2);
+    assert_eq!(f.runs(Stage::Highlights), 1);
+}
+
+#[test]
+fn recover_after_crash_during_export_keeps_outputs() {
+    let f = Fixture::new("jobs-recover-export");
+    let mut job = f.create();
+    job.start(None);
+    for s in Stage::ALL {
+        job.stage_started(s);
+        job.stage_done(s);
+    }
+    // Копирование в папку: все этапы готовы, задача ещё running.
+    job.status = JobStatus::Running;
+    f.manager.inner.store.save(&job).unwrap();
+    let dir = f.dir(&job);
+    std::fs::write(dir.join("fake-render.txt"), b"ok").unwrap();
+
+    assert_eq!(f.manager.recover_on_startup(), 1);
+    let state = f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    assert_eq!(statuses(&state), [D; 7]);
+    assert!(dir.join("fake-render.txt").is_file());
+    assert_eq!(f.manager.recover_on_startup(), 0);
+}
+
+// --- Экспорт после рендера, запрос питания ---
+
+/// Готовые «ролики» задачи: `clips.json`, `out/render.json`, `out/c01.mp4` (фейковые этапы
+/// их не трогают — их выходы только маркеры).
+fn write_rendered(dir: &Path) {
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::fs::write(
+        dir.join("clips.json"),
+        r#"{"schemaVersion":1,"meta":{"providers":["heuristic"],"models":[],"promptVersion":"4.2","chunks":1,"createdAt":1},"clips":[{"id":"c01","startWord":0,"endWord":1,"start":0.0,"end":20.0,"title":"Заголовок","hook":"h","score":50,"reason":"r","provider":"heuristic","status":"candidate"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("out/c01.mp4"), vec![7u8; 4096]).unwrap();
+    std::fs::write(
+        dir.join("out/render.json"),
+        r#"{"schemaVersion":1,"createdAt":1,"encoder":"libx264","parallel":2,"warnings":[],"clips":[{"id":"c01","status":"done","file":"out/c01.mp4","durationSec":20.0,"sizeBytes":4096,"hdr":null,"ms":5}]}"#,
+    )
+    .unwrap();
+}
+
+struct Hooked {
+    f: Fixture,
+    root: PathBuf,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+    delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    acquired: Arc<AtomicUsize>,
+    released: Arc<AtomicUsize>,
+}
+
+fn hooked(tag: &str) -> Hooked {
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    let fail = Arc::new(AtomicBool::new(false));
+    let delay_ms = Arc::new(AtomicU64::new(0));
+    let keep = crate::power::CountingKeepAwake::default();
+    let (acquired, released) = (keep.acquired.clone(), keep.released.clone());
+    let root = Arc::new(Mutex::new(PathBuf::new()));
+    let (fail2, delay2, root2) = (fail.clone(), delay_ms.clone(), root.clone());
+    let f = Fixture::with_hooks(tag, move |tmp| {
+        *root2.lock().unwrap() = tmp.join("Видео 'тест'").join("Reels Maker");
+        let root3 = root2.clone();
+        JobHooks {
+            keep_awake: Arc::new(keep),
+            export: Some(Arc::new(move || {
+                let ms = delay2.load(Ordering::SeqCst);
+                if ms > 0 {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+                crate::export::ExportConfig {
+                    roots: vec![root3.lock().unwrap().clone()],
+                    fail: fail2.load(Ordering::SeqCst),
+                }
+            })),
+            run_info: None,
+        }
+    });
+    let root = root.lock().unwrap().clone();
+    Hooked {
+        f,
+        root,
+        fail,
+        delay_ms,
+        acquired,
+        released,
+    }
+}
+
+#[tokio::test]
+async fn export_runs_after_render_and_job_is_done() {
+    let h = hooked("jobs-export");
+    let job = h.f.create();
+    write_rendered(&h.f.dir(&job));
+    h.f.manager.run_pipeline(&job.job_id, None).unwrap();
+    h.f.wait_idle().await;
+
+    let state = h.f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    let info = crate::export::manifest::read(&h.f.dir(&job)).unwrap();
+    assert_eq!(info.error, None);
+    assert_eq!(info.files.len(), 1);
+    assert!(
+        info.files[0].path.ends_with("01 — Заголовок.mp4"),
+        "{}",
+        info.files[0].path
+    );
+    assert!(info.dir.starts_with(&h.root.display().to_string()));
+
+    // Во время копирования задача running со всеми этапами done; прогресс — "export".
+    {
+        let states = h.f.events.states.lock().unwrap();
+        let n = states.len();
+        assert_eq!(states[n - 2].status, JobStatus::Running);
+        assert_eq!(statuses(&states[n - 2]), [D; 7]);
+        assert_eq!(states[n - 1].status, JobStatus::Done);
+        let progress = h.f.events.progress.lock().unwrap();
+        let export: Vec<&ProgressEvent> = progress
+            .iter()
+            .filter(|e| e.stage == ProgressStage::Export)
+            .collect();
+        assert_eq!(export.last().unwrap().pct, 100.0);
+    }
+    assert_eq!(h.acquired.load(Ordering::SeqCst), 1);
+    assert_eq!(h.released.load(Ordering::SeqCst), 1);
+
+    let log = std::fs::read_to_string(h.f.dir(&job).join(log::LOG_FILE)).unwrap();
+    assert!(log.contains("[export] скопировано 1"), "{log}");
+    assert!(log.contains("итог: готово"), "{log}");
+    assert!(log.contains("роликов: 1 из 1"), "{log}");
+    assert!(log.contains("моменты: heuristic"), "{log}");
+    assert!(log.contains("скопировано 1"), "{log}");
+
+    // Повтор только с highlights: снова экспорт в ту же папку.
+    h.f.manager
+        .run_pipeline(&job.job_id, Some(Stage::Highlights))
+        .unwrap();
+    h.f.wait_idle().await;
+    let again = crate::export::manifest::read(&h.f.dir(&job)).unwrap();
+    assert_eq!(again.dir, info.dir);
+    assert_eq!(again.files[0].path, info.files[0].path);
+}
+
+#[tokio::test]
+async fn export_failure_keeps_job_done_and_retry_copies() {
+    let h = hooked("jobs-export-fail");
+    h.fail.store(true, Ordering::SeqCst);
+    let job = h.f.create();
+    write_rendered(&h.f.dir(&job));
+    h.f.manager.run_pipeline(&job.job_id, None).unwrap();
+    h.f.wait_idle().await;
+    let state = h.f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    assert_eq!(state.error, None);
+    let info = crate::export::manifest::read(&h.f.dir(&job)).unwrap();
+    assert!(info.error.unwrap().message.contains("REELS_EXPORT_FAIL"));
+
+    // «Скопировать снова».
+    h.fail.store(false, Ordering::SeqCst);
+    let info = h.f.manager.export_clips(&job.job_id, None).await.unwrap();
+    assert_eq!(info.error, None);
+    assert_eq!(info.files.len(), 1);
+    assert!(std::path::Path::new(&info.files[0].path).is_file());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_during_export_leaves_job_done() {
+    let h = hooked("jobs-export-cancel");
+    h.delay_ms.store(400, Ordering::SeqCst);
+    let job = h.f.create();
+    write_rendered(&h.f.dir(&job));
+    h.f.manager.run_pipeline(&job.job_id, None).unwrap();
+    // Ждём фазу копирования: все этапы done, задача running.
+    for _ in 0..500 {
+        let s = h.f.manager.get_job(&job.job_id).unwrap();
+        if s.status == JobStatus::Running && s.first_unfinished().is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    h.f.manager.cancel_job(&job.job_id).await;
+    let state = h.f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    let info = crate::export::manifest::read(&h.f.dir(&job)).unwrap();
+    assert_eq!(info.error.unwrap().message, crate::export::CANCELLED);
+    let dir = std::path::Path::new(&info.dir);
+    let leftovers: Vec<_> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    assert_eq!(h.released.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn panic_in_stage_releases_slot_and_power() {
+    let h = hooked("jobs-panic");
+    h.f.set(Stage::Audio, Behavior::Panic);
+    let job = h.f.create();
+    h.f.manager.run_pipeline(&job.job_id, None).unwrap();
+    h.f.wait_idle().await;
+    assert_eq!(h.acquired.load(Ordering::SeqCst), 1);
+    assert_eq!(h.released.load(Ordering::SeqCst), 1);
+    assert!(!h.f.manager.is_running());
+    // Состояние осталось running — его исправит восстановление при старте.
+    assert_eq!(h.f.manager.recover_on_startup(), 1);
+    assert_eq!(
+        h.f.manager.get_job(&job.job_id).unwrap().status,
+        JobStatus::Interrupted
+    );
+}
+
+#[tokio::test]
+async fn stage_failure_caused_by_missing_source() {
+    let f = Fixture::new("jobs-source-gone");
+    f.set(Stage::Audio, Behavior::FailRemovingSource);
+    let job = f.create();
+    f.manager.run_pipeline(&job.job_id, None).unwrap();
+    f.wait_idle().await;
+    let state = f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Error);
+    let err = state.error.unwrap();
+    assert_eq!(err.stage, Stage::Audio);
+    assert_eq!(err.code, Some(model::FailureCode::SourceMissing));
+    assert!(
+        err.message.starts_with("Исходный файл не найден"),
+        "{}",
+        err.message
+    );
 }

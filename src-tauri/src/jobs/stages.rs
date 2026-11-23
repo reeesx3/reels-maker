@@ -172,21 +172,13 @@ impl StageCtx {
 
 /// Настройки заглушек. Читаются из окружения один раз при старте; тесты передают их
 /// напрямую (переменные окружения в параллельных тестах мешали бы друг другу).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct StubConfig {
-    /// Длительность одного этапа-заглушки (`REELS_STUB_SEC`, по умолчанию 4).
-    pub sec: f64,
+    /// Длительность одного этапа-заглушки (`REELS_STUB_SEC`). `None` (по умолчанию) —
+    /// заглушка проходит мгновенно: только пишет маркер, без ffmpeg.
+    pub sec: Option<f64>,
     /// Только debug: этап, который падает на середине (`REELS_STUB_FAIL=<stage>`).
     pub fail: Option<Stage>,
-}
-
-impl Default for StubConfig {
-    fn default() -> Self {
-        Self {
-            sec: 4.0,
-            fail: None,
-        }
-    }
 }
 
 impl StubConfig {
@@ -194,8 +186,7 @@ impl StubConfig {
         let sec = std::env::var("REELS_STUB_SEC")
             .ok()
             .and_then(|v| v.trim().replace(',', ".").parse::<f64>().ok())
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or(4.0);
+            .filter(|s| s.is_finite() && *s > 0.0);
         #[cfg(debug_assertions)]
         let fail = std::env::var("REELS_STUB_FAIL")
             .ok()
@@ -206,8 +197,9 @@ impl StubConfig {
     }
 }
 
-/// Заглушка этапа: настоящий ffmpeg генерирует тестовый сигнал `sec` секунд и никуда
-/// его не пишет (`-f null`), прогресс идёт в событие. Фильтр `realtime` держит
+/// Заглушка этапа. Без `sec` — мгновенно пишет маркер (так `facetrack` проходит в
+/// обычной работе до этапа 8). С `sec` настоящий ffmpeg генерирует тестовый сигнал
+/// `sec` секунд и никуда его не пишет (`-f null`), прогресс идёт в событие. Фильтр `realtime` держит
 /// генерацию в реальном времени: без него `testsrc2` считается в ~150 раз быстрее, а
 /// `-re` с lavfi делает начальный рывок на ~0,5 с. `-stats_period 0.25` — 4 обновления
 /// прогресса в секунду. В конце атомарно пишется маркер `stub-<stage>.txt`.
@@ -265,7 +257,18 @@ impl StageRunner for StubStage {
         Box::pin(async move {
             let fail = self.cfg.fail == Some(self.stage);
             let stage = self.stage;
-            ctx.run_ffmpeg(&Self::args(self.cfg.sec), self.cfg.sec, |pct| {
+            let Some(sec) = self.cfg.sec else {
+                if fail {
+                    return Err(StageError::with_detail(
+                        format!("Тестовый сбой этапа «{}» (REELS_STUB_FAIL)", stage.label()),
+                        format!("REELS_STUB_FAIL={stage}"),
+                    ));
+                }
+                return write_output(&ctx.dir.join(self.marker()), b"stub\n").map_err(|e| {
+                    StageError::with_detail("Не удалось записать результат этапа", e.to_string())
+                });
+            };
+            ctx.run_ffmpeg(&Self::args(sec), sec, |pct| {
                 if fail && pct >= 50.0 {
                     Err(StageError::with_detail(
                         format!("Тестовый сбой этапа «{}» (REELS_STUB_FAIL)", stage.label()),

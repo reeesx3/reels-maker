@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::clock::{Utc, now_ms, to_ms};
 use super::fsio::write_atomic;
-use super::model::{JobOptions, JobState, SourceFingerprint};
+use super::model::{FailureCode, JobOptions, JobState, SourceFingerprint};
 
 pub const STATE_FILE: &str = "state.json";
 const STATE_TMP_SUFFIX: &str = ".tmp";
 
 /// Сообщение пользователю, если исходник пропал или изменился.
-pub const SOURCE_CHANGED: &str = "Исходный файл перемещён или изменён — создайте задачу заново";
+pub const SOURCE_CHANGED: &str =
+    "Исходный файл изменился после создания задачи — обработайте его заново";
 pub const JOB_NOT_FOUND: &str = "Задача не найдена";
 
 #[derive(Debug, Clone)]
@@ -29,6 +30,11 @@ impl JobStore {
 
     /// Папка задачи. `jobId` приходит из фронтенда, поэтому проверяем его формат:
     /// иначе `..\..\` позволил бы выйти за пределы папки задач.
+    /// Папка всех задач.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn job_dir(&self, job_id: &str) -> Result<PathBuf, String> {
         if is_valid_job_id(job_id) {
             Ok(self.root.join(job_id))
@@ -144,11 +150,27 @@ pub fn fingerprint(path: &Path) -> Option<SourceFingerprint> {
 }
 
 /// Исходник на месте и не изменился.
-pub fn check_source(state: &JobState) -> Result<(), String> {
+/// Исходник не найден: удалён, флешка или сетевой диск отключены.
+pub fn source_missing(path: &str) -> String {
+    format!(
+        "Исходный файл не найден: {path}. Если он на флешке или сетевом диске — подключите его и нажмите «Повторить»"
+    )
+}
+
+/// Что не так с исходником: `None` — на месте и не изменился.
+pub fn source_problem(state: &JobState) -> Option<(String, FailureCode)> {
     match fingerprint(Path::new(&state.source_path)) {
-        Some(fp) if fp == state.source => Ok(()),
-        _ => Err(SOURCE_CHANGED.into()),
+        Some(fp) if fp == state.source => None,
+        Some(_) => Some((SOURCE_CHANGED.into(), FailureCode::SourceChanged)),
+        None => Some((
+            source_missing(&state.source_path),
+            FailureCode::SourceMissing,
+        )),
     }
+}
+
+pub fn check_source(state: &JobState) -> Result<(), String> {
+    source_problem(state).map_or(Ok(()), |(m, _)| Err(m))
 }
 
 /// `20261121-153012-a1b2`: время UTC + 4 hex-символа.
@@ -320,6 +342,9 @@ mod tests {
 
         // Файла нет.
         std::fs::remove_file(&src).unwrap();
-        assert_eq!(check_source(&job).unwrap_err(), SOURCE_CHANGED);
+        assert_eq!(
+            source_problem(&job),
+            Some((source_missing(&job.source_path), FailureCode::SourceMissing))
+        );
     }
 }
