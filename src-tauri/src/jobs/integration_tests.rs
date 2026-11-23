@@ -44,7 +44,10 @@ impl Env {
 }
 
 fn stub(sec: f64) -> StubConfig {
-    StubConfig { sec, fail: None }
+    StubConfig {
+        sec: Some(sec),
+        fail: None,
+    }
 }
 
 fn short_options() -> JobOptions {
@@ -215,7 +218,7 @@ async fn cancel_kills_ffmpeg_within_a_second() {
 async fn stub_fail_then_retry_reaches_done() {
     let env = Env::new("int-fail", 3.0, true).await;
     let failing = env.manager(StubConfig {
-        sec: 1.0,
+        sec: Some(1.0),
         fail: Some(Stage::Transcribe),
     });
     let job = failing.create_job(&env.source, short_options()).unwrap();

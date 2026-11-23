@@ -385,3 +385,50 @@ fn recover_on_startup_after_crash() {
     // Повторно — нечего восстанавливать.
     assert_eq!(f.manager.recover_on_startup(), 0);
 }
+
+/// Ошибка этапа 2: перед запрошенным диапазоном остался `pending`-этап → после успеха
+/// задача была `cancelled`. Теперь недоделанный этап выполняется, задача `done`.
+#[tokio::test]
+async fn from_stage_with_earlier_pending_stage_ends_done() {
+    let f = Fixture::new("jobs-pending-before");
+    let job = f.create();
+    f.manager.run_pipeline(&job.job_id, None).unwrap();
+    f.wait_idle().await;
+    let mut state = f.manager.get_job(&job.job_id).unwrap();
+    state.stages.set(Stage::Facetrack, StageStatus::Pending);
+    f.manager.inner.store.save(&state).unwrap();
+
+    f.manager
+        .run_pipeline(&job.job_id, Some(Stage::Render))
+        .unwrap();
+    f.wait_idle().await;
+    let state = f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    assert_eq!(statuses(&state), [D; 7]);
+    assert_eq!(f.runs(Stage::Facetrack), 2);
+    assert_eq!(f.runs(Stage::Render), 2);
+    assert_eq!(f.runs(Stage::Highlights), 1);
+}
+
+#[test]
+fn recover_after_crash_during_export_keeps_outputs() {
+    let f = Fixture::new("jobs-recover-export");
+    let mut job = f.create();
+    job.start(None);
+    for s in Stage::ALL {
+        job.stage_started(s);
+        job.stage_done(s);
+    }
+    // Копирование в папку: все этапы готовы, задача ещё running.
+    job.status = JobStatus::Running;
+    f.manager.inner.store.save(&job).unwrap();
+    let dir = f.dir(&job);
+    std::fs::write(dir.join("fake-render.txt"), b"ok").unwrap();
+
+    assert_eq!(f.manager.recover_on_startup(), 1);
+    let state = f.manager.get_job(&job.job_id).unwrap();
+    assert_eq!(state.status, JobStatus::Done);
+    assert_eq!(statuses(&state), [D; 7]);
+    assert!(dir.join("fake-render.txt").is_file());
+    assert_eq!(f.manager.recover_on_startup(), 0);
+}

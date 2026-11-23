@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use super::model::{JobState, Stage};
 use crate::pipeline::progress::EtaEstimator;
@@ -18,12 +18,47 @@ pub const PROGRESS_EVENT: &str = "job://progress";
 /// Не чаще 10 событий прогресса в секунду на задачу.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Чей прогресс: этап конвейера или копирование готовых роликов в папку пользователя
+/// (`"export"` — не этап: в `state.json` его нет, `state.stage` остаётся `render`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressStage {
+    Stage(Stage),
+    Export,
+}
+
+impl ProgressStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stage(s) => s.as_str(),
+            Self::Export => "export",
+        }
+    }
+}
+
+impl From<Stage> for ProgressStage {
+    fn from(s: Stage) -> Self {
+        Self::Stage(s)
+    }
+}
+
+impl PartialEq<Stage> for ProgressStage {
+    fn eq(&self, other: &Stage) -> bool {
+        *self == Self::Stage(*other)
+    }
+}
+
+impl Serialize for ProgressStage {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
 /// Событие `job://progress`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressEvent {
     pub job_id: String,
-    pub stage: Stage,
+    pub stage: ProgressStage,
     /// 0–100.
     pub pct: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,7 +98,7 @@ impl JobEvents for TauriEvents {
 /// ограничение частоты останется общим на задачу.
 pub struct Progress {
     job_id: String,
-    stage: Stage,
+    stage: ProgressStage,
     events: Arc<dyn JobEvents>,
     inner: Mutex<ProgressInner>,
 }
@@ -71,19 +106,32 @@ pub struct Progress {
 struct ProgressInner {
     eta: EtaEstimator,
     last_emit: Option<Instant>,
+    /// Последний текст: финальные 100 % ([`Progress::finish`]) идут с ним.
+    last_message: Option<String>,
 }
 
 impl Progress {
-    pub fn new(job_id: String, stage: Stage, events: Arc<dyn JobEvents>) -> Self {
+    pub fn new(
+        job_id: String,
+        stage: impl Into<ProgressStage>,
+        events: Arc<dyn JobEvents>,
+    ) -> Self {
         Self {
             job_id,
-            stage,
+            stage: stage.into(),
             events,
             inner: Mutex::new(ProgressInner {
                 eta: EtaEstimator::new(Instant::now()),
                 last_emit: None,
+                last_message: None,
             }),
         }
+    }
+
+    /// 100 % с последним текстом этапа (например, «Готово 4 из 5 — 1 не удалось»).
+    pub fn finish(&self) {
+        let last = self.inner.lock().ok().and_then(|i| i.last_message.clone());
+        self.report(100.0, last.as_deref());
     }
 
     /// Начать новую фазу этапа (например, загрузка модели → распознавание): процент
@@ -116,6 +164,9 @@ impl Progress {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
+        if let Some(m) = message {
+            inner.last_message = Some(m.to_owned());
+        }
         let eta_sec = inner.eta.update(pct, now);
         let forced = pct <= 0.0 || pct >= 100.0;
         let due = inner
@@ -199,7 +250,7 @@ mod tests {
     fn serializes_camel_case_without_empty_fields() {
         let e = ProgressEvent {
             job_id: "j".into(),
-            stage: Stage::Transcribe,
+            stage: Stage::Transcribe.into(),
             pct: 12.5,
             eta_sec: None,
             message: None,
@@ -208,6 +259,27 @@ mod tests {
         assert_eq!(
             v,
             serde_json::json!({"jobId": "j", "stage": "transcribe", "pct": 12.5})
+        );
+        let e = ProgressEvent {
+            stage: ProgressStage::Export,
+            ..e
+        };
+        assert_eq!(serde_json::to_value(&e).unwrap()["stage"], "export");
+    }
+
+    #[test]
+    fn finish_keeps_last_message() {
+        let events = Arc::new(MemEvents::default());
+        let p = Progress::new("j".into(), Stage::Render, events.clone());
+        p.report(50.0, Some("Готово 4 из 5 — 1 не удалось"));
+        p.report(90.0, None);
+        p.finish();
+        let got = events.progress.lock().unwrap();
+        let last = got.last().unwrap();
+        assert_eq!(last.pct, 100.0);
+        assert_eq!(
+            last.message.as_deref(),
+            Some("Готово 4 из 5 — 1 не удалось")
         );
     }
 }

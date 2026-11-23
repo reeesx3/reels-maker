@@ -226,7 +226,20 @@ impl JobManager {
     pub fn recover_on_startup(&self) -> usize {
         let mut count = 0;
         for mut state in self.inner.store.list() {
+            let was = state.status;
             let Some(stage) = state.recover() else {
+                if state.status != was {
+                    // Упали во время копирования: этапы готовы, задача → done.
+                    if let Ok(dir) = self.inner.store.job_dir(&state.job_id) {
+                        JobLog::open(&dir).write(
+                            None,
+                            "приложение было закрыто во время копирования в папку — ролики готовы, \
+                             копирование можно повторить",
+                        );
+                    }
+                    self.save(&mut state);
+                    count += 1;
+                }
                 continue;
             };
             let Ok(dir) = self.inner.store.job_dir(&state.job_id) else {
@@ -278,7 +291,7 @@ impl JobManager {
 
             match result {
                 Ok(()) => {
-                    ctx.progress.report(100.0, None);
+                    ctx.progress.finish();
                     state.stage_done(stage);
                     self.save(&mut state);
                     log.write(Some(stage), &format!("готово за {secs:.1} с"));
