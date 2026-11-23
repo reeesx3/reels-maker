@@ -304,7 +304,10 @@ async fn probe_rejects_unusable_sources() {
     );
 
     let short = Env::new("int-probe-short", 3.0, true).await;
-    assert_eq!(probe_error(&short).await, "Видео короче 15 с");
+    assert_eq!(
+        probe_error(&short).await,
+        "Видео короче 15 с — из него не сделать ролик"
+    );
 
     let not_video = Env::new("int-probe-text", 1.0, true).await;
     std::fs::write(&not_video.source, "это не видео").unwrap();
