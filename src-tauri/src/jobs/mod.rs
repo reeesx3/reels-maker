@@ -671,6 +671,8 @@ fn file_name(path: &str) -> String {
 }
 
 #[cfg(test)]
+mod e2e_tests;
+#[cfg(test)]
 mod integration_tests;
 #[cfg(test)]
 mod tests;
