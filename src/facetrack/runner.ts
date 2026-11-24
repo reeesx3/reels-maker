@@ -5,16 +5,17 @@
  * - Запросы приходят по клипу (`facetrack://request`), как только готовы его кадры; при
  *   монтировании забираются и уже отправленные (`facetrack_pending`) — событие без
  *   слушателя теряется.
- * - Кадры обрабатываются по одному в главном потоке; следующий JPEG грузится, пока
- *   детектируется текущий. Детекция кадра — ~5 мс (GPU), между кадрами цикл ждёт загрузку
- *   картинки, и интерфейс успевает отвечать. Таймеров в цикле нет: в свёрнутом окне
- *   Chromium их замедляет.
+ * - Кадры клипа раздаются пулу детекторов (главный поток + Web Worker, `pool.ts`); JPEG
+ *   декодируются с запасом вперёд, пока детекторы заняты. Детекция в главном потоке —
+ *   ~5 мс (GPU), между кадрами цикл ждёт картинку, и интерфейс успевает отвечать. Таймеров
+ *   в цикле нет: в свёрнутом окне Chromium их замедляет.
  * - `facetrack_progress` — не чаще 4 раз в секунду: прогресс этапа и «пульс» для его
  *   таймаута. Ошибка загрузки MediaPipe — `facetrack_progress(…, error)`: этап не ждёт.
  * - `facetrack://cancel` или ответ «Устаревший запуск…» — цикл этого запуска прекращается.
  */
 import {
   facetrackPending,
+  onJobState,
   facetrackProgress,
   frameSrc,
   onFacetrackCancel,
@@ -25,7 +26,9 @@ import {
   type FacetrackRequest,
   type FrameRef,
 } from "../lib/ipc";
-import { detectFaces, loadDetector, loadImage, type LoadedDetector } from "./detector";
+import { loadImage } from "./detector";
+import type { FaceBox } from "./models";
+import { createPool, type Pool, type Slot } from "./pool";
 
 /** Модель и порог по замеру этапа 8 (full-range, 320 px, GPU → CPU). Rust отбирает рамки
  * сам (≥ 0,7 начинает дорожку, ≥ 0,45 продолжает) — сюда приходят все от 0,3. */
@@ -33,6 +36,13 @@ const MODEL = "full" as const;
 const MODEL_NAME = "blaze_face_full_range";
 const MIN_SCORE = 0.3;
 const PROGRESS_MS = 250;
+/** Второй детектор в Web Worker (`pool.ts`). */
+const USE_WORKER = !(import.meta.env.DEV && localStorage.getItem("facetrack.worker") === "off");
+/** Делегат Worker: CPU (WASM) не делит GPU с главным потоком. */
+const WORKER_DELEGATE =
+  import.meta.env.DEV && localStorage.getItem("facetrack.workerDelegate") === "gpu" ? "gpu" : "cpu";
+/** Сколько кадров декодировать вперёд. */
+const AHEAD = 4;
 
 interface Run {
   jobId: string;
@@ -44,20 +54,37 @@ interface Run {
 
 let run: Run | null = null;
 let pumping = false;
-let detector: Promise<LoadedDetector> | null = null;
+let pool: Promise<Pool> | null = null;
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const isStale = (err: unknown) => errorText(err).includes("Устаревший запуск");
 const round = (v: number) => Math.round(v * 10000) / 10000;
+const roundBox = (b: FaceBox): FaceBox => ({
+  x: round(b.x),
+  y: round(b.y),
+  w: round(b.w),
+  h: round(b.h),
+  score: round(b.score),
+});
 
-function getDetector(): Promise<LoadedDetector> {
-  if (!detector) {
-    detector = loadDetector(MODEL, "gpu", MIN_SCORE).catch((err: unknown) => {
-      detector = null;
-      throw err;
-    });
+function getPool(): Promise<Pool> {
+  if (!pool) {
+    pool = createPool(MODEL, MIN_SCORE, USE_WORKER, WORKER_DELEGATE).then(
+      (p) => {
+        console.info(
+          "[facetrack] детекторы:",
+          p.slots.map((x) => `${x.name} ${x.delegate}`).join(", "),
+          p.notes.join("; "),
+        );
+        return p;
+      },
+      (err: unknown) => {
+        pool = null;
+        throw err;
+      },
+    );
   }
-  return detector;
+  return pool;
 }
 
 function handleRequest(req: FacetrackRequest) {
@@ -96,9 +123,9 @@ async function pump() {
 }
 
 async function processClip(r: Run, clip: FacetrackClipRequest) {
-  let d: LoadedDetector;
+  let p: Pool;
   try {
-    d = await getDetector();
+    p = await getPool();
   } catch (err) {
     r.stopped = true;
     await facetrackProgress(
@@ -110,54 +137,82 @@ async function processClip(r: Run, clip: FacetrackClipRequest) {
     ).catch(() => undefined);
     return;
   }
-  const frames: FaceFrame[] = [];
-  let last = performance.now();
   const files = clip.frames;
+  const n = files.length;
+  const results: FaceBox[][] = new Array<FaceBox[]>(n);
+  const loading = new Map<number, Promise<HTMLImageElement | null>>();
   const load = (f: FrameRef | undefined): Promise<HTMLImageElement | null> =>
     f ? loadImage(frameSrc(f.file)).catch(() => null) : Promise.resolve(null);
-  let next = load(files[0]);
-  for (const [i, f] of files.entries()) {
-    const img = await next;
-    if (r.stopped) return;
-    next = load(files[i + 1]);
-    let faces: FaceFrame["faces"] = [];
-    if (img) {
+  /** Кадр `i` и запас вперёд: декодирование идёт, пока детекторы заняты. */
+  const take = (i: number) => {
+    for (let k = i; k < Math.min(n, i + AHEAD); k += 1) {
+      if (!loading.has(k)) loading.set(k, load(files[k]));
+    }
+    const img = loading.get(i) ?? load(files[i]);
+    loading.delete(i);
+    return img;
+  };
+  let next = 0;
+  let done = 0;
+  let last = performance.now();
+  let failure: string | null = null;
+  const slots = [...p.slots];
+
+  const lane = async (slot: Slot): Promise<number> => {
+    let mine = 0;
+    while (!r.stopped && failure === null) {
+      const i = next;
+      if (i >= n) return mine;
+      next += 1;
+      const img = await take(i);
+      if (r.stopped) return mine;
       try {
-        faces = detectFaces(d.detector, img).map((b) => ({
-          x: round(b.x),
-          y: round(b.y),
-          w: round(b.w),
-          h: round(b.h),
-          score: round(b.score),
-        }));
+        results[i] = img ? (await slot.detect(img)).map(roundBox) : [];
       } catch (err) {
-        r.stopped = true;
-        detector = null;
-        await facetrackProgress(
-          r.jobId,
-          r.runId,
-          clip.clipId,
-          i,
-          `ошибка распознавания лиц (${errorText(err)})`,
-        ).catch(() => undefined);
-        return;
+        if (slot.name === "worker" && slots.length > 1) {
+          // Worker упал — кадр повторяется в главном потоке, дальше без Worker.
+          slots.splice(slots.indexOf(slot), 1);
+          p.slots = p.slots.filter((s) => s !== slot);
+          console.warn("[facetrack] Worker:", errorText(err));
+          const main = slots[0];
+          results[i] = img && main ? (await main.detect(img)).map(roundBox) : [];
+        } else {
+          failure = `ошибка распознавания лиц (${errorText(err)})`;
+          return mine;
+        }
+      }
+      done += 1;
+      mine += 1;
+      const now = performance.now();
+      if (now - last >= PROGRESS_MS) {
+        last = now;
+        facetrackProgress(r.jobId, r.runId, clip.clipId, done).catch((err: unknown) => {
+          if (isStale(err)) r.stopped = true;
+        });
       }
     }
-    frames.push({ t: f.t, faces });
-    const now = performance.now();
-    if (now - last >= PROGRESS_MS) {
-      last = now;
-      facetrackProgress(r.jobId, r.runId, clip.clipId, i + 1).catch((err: unknown) => {
-        if (isStale(err)) r.stopped = true;
-      });
-    }
+    return mine;
+  };
+  const t0 = performance.now();
+  const counts = await Promise.all(slots.map(lane));
+  console.info(
+    `[facetrack] ${clip.clipId}: ${n} кадров за ${(performance.now() - t0).toFixed(0)} мс, ` +
+      slots.map((x, k) => `${x.name} ${counts[k]}`).join(", "),
+  );
+  if (r.stopped) return;
+  if (failure !== null) {
+    r.stopped = true;
+    pool = null;
+    await facetrackProgress(r.jobId, r.runId, clip.clipId, done, failure).catch(() => undefined);
+    return;
   }
+  const frames: FaceFrame[] = files.map((f, i) => ({ t: f.t, faces: results[i] ?? [] }));
   try {
     await saveFaces(r.jobId, r.runId, clip.clipId, {
       frameW: clip.frameW,
       frameH: clip.frameH,
       model: MODEL_NAME,
-      delegate: d.delegate,
+      delegate: p.slots[0]?.delegate ?? "cpu",
       frames,
     });
   } catch (err) {
@@ -172,6 +227,13 @@ export function startFacetrackListener(): () => void {
   const unlisten = [
     onFacetrackRequest((req) => alive && handleRequest(req)),
     onFacetrackCancel((ev) => alive && stopRun(ev.jobId, ev.runId)),
+    // Прогрев детектора, пока идут ранние этапы (распознавание речи — минуты): иначе
+    // загрузка WASM и компиляция шейдеров (~2–5 с вместе с ffmpeg) ложатся на «Кадрирование».
+    onJobState((state) => {
+      if (alive && state.status === "running" && state.stages.facetrack !== "done") {
+        getPool().catch(() => undefined);
+      }
+    }),
   ];
   facetrackPending()
     .then((req) => {

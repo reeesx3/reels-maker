@@ -221,7 +221,7 @@ mod tests {
         assert_eq!(
             g,
             "[0:v]scale=1440:1080:flags=bicubic,setsar=1,split=2[f0][s0];\
-             [f0]fps=5,scale=320:-2:flags=bicubic[f];\
+             [f0]fps=4,scale=320:-2:flags=bicubic[f];\
              [s0]scale=160:-2:flags=fast_bilinear,scdet=threshold=10:sc_pass=1,\
              metadata=mode=print:file=C\\\\:/Users/Иван/jobs/x/frames/c01/cuts.txt[s]"
         );

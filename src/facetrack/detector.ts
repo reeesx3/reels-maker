@@ -5,22 +5,9 @@
  */
 import { FaceDetector, type Detection } from "@mediapipe/tasks-vision";
 
-export type FaceModel = "short" | "full";
-export type Delegate = "gpu" | "cpu";
+import { MODEL_FILES, type Delegate, type FaceBox, type FaceModel } from "./models";
 
-export const MODEL_FILES: Record<FaceModel, string> = {
-  short: "blaze_face_short_range.tflite",
-  full: "blaze_face_full_range.tflite",
-};
-
-/** Рамка лица в долях кадра 0–1. */
-export interface FaceBox {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-  score: number;
-}
+export { MODEL_FILES, type Delegate, type FaceBox, type FaceModel } from "./models";
 
 export interface LoadedDetector {
   detector: FaceDetector;
@@ -79,7 +66,7 @@ export async function loadDetector(
 /** Рамки лиц на кадре в долях кадра. */
 export function detectFaces(
   detector: FaceDetector,
-  image: HTMLImageElement | ImageBitmap,
+  image: HTMLImageElement | HTMLCanvasElement | ImageBitmap,
 ): FaceBox[] {
   const w = image instanceof HTMLImageElement ? image.naturalWidth : image.width;
   const h = image instanceof HTMLImageElement ? image.naturalHeight : image.height;

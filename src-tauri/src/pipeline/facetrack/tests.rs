@@ -109,8 +109,8 @@ async fn extraction_finds_cut_to_the_frame() {
     .await
     .unwrap();
     assert_eq!((ex.frame_w, ex.frame_h), (320, 180));
-    assert_eq!(ex.frames.len(), 50, "5 к/с × 10 с");
-    assert_eq!(ex.frames[1].t, 0.2);
+    assert_eq!(ex.frames.len(), 40, "4 к/с × 10 с");
+    assert_eq!(ex.frames[1].t, 0.25);
     assert_eq!(ex.cuts.len(), 1, "{:?}", ex.cuts);
     assert!(
         (ex.cuts[0] - (CUT - 1.0)).abs() < 0.021,
