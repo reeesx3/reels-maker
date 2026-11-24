@@ -80,9 +80,9 @@ fn weight(stage: ProgressStage) -> f64 {
             Stage::Audio => 4.0,
             Stage::Transcribe => 55.0,
             Stage::Highlights => 8.0,
-            Stage::Facetrack => 0.0,
+            Stage::Facetrack => 5.0,
             Stage::Subtitles => 1.0,
-            Stage::Render => 26.0,
+            Stage::Render => 21.0,
         },
         ProgressStage::Export => 5.0,
     }

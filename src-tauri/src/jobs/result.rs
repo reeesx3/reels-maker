@@ -47,6 +47,9 @@ pub struct ResultItem {
     pub size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_sec: Option<f64>,
+    /// Кадрирование ролика (этап 8): центр, трек лица, размытый фон.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crop: Option<crate::pipeline::facetrack::model::ClipCrop>,
     /// По-русски.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -112,6 +115,7 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
                 exported,
                 size_bytes: report.and_then(|r| r.size_bytes).filter(|_| done),
                 duration_sec: report.and_then(|r| r.duration_sec).filter(|_| done),
+                crop: report.and_then(|r| r.crop).filter(|_| done),
                 error,
             });
         }
