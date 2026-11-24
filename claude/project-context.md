@@ -21,7 +21,10 @@
   - Точные версии и хэши — `src-tauri/binaries/VERSIONS.md` (+ машиночитаемый `versions.json`).
 - Транскрипция: whisper.cpp локально (по умолчанию), Groq Whisper large-v3-turbo — опциональный режим «Турбо».
 - Выбор моментов: цепочка **Gemini `gemini-3.1-flash-lite`** (бесплатный ключ, `thinkingLevel: low`) → **Groq `openai/gpt-oss-120b`** (строгий `json_schema`, `reasoning_effort: low`) → **локальная эвристика** (без сети). Ключи — в Windows Credential Manager. Отказ всех AI — не ошибка: клипы выбирает эвристика, пользователь видит причину (`meta.fallbackReason`).
-- Лица: MediaPipe Face Detector (JS) в WebView, только по выбранным фрагментам.
+- Лица: **MediaPipe Face Detector** (`@mediapipe/tasks-vision` 1.2.2, Apache-2.0) в WebView, только по выбранным
+  фрагментам: модель BlazeFace **full-range** (float16, v1), кадры 320 px 4 к/с, делегат GPU (WebGL) с откатом на CPU,
+  два детектора — главный поток и Web Worker. WASM и модель грузятся с собственного источника приложения (без CDN и
+  сети). В WebView — только детекция; дорожки лиц, главное лицо, траектория «штатив с доводкой», `track`/`blur` — Rust.
 - Субтитры: ASS (подсветка текущего слова, три пресета), рисует libass внутри ffmpeg; шрифты
   Montserrat ExtraBold / Bold и Inter SemiBold (статические TTF, OFL 1.1) в `resources/fonts/`,
   метрики — `ttf-parser`.
@@ -38,14 +41,18 @@ reels-maker/
 │  ├─ components/            # DropZone, AboutDialog, JobCard (+ DoneJobCard), ApiKeysDialog (+ ApiKeysPanel)
 │  │                         #   (+ Player, ClipCard, Trimmer, SubtitleEditor... — этап 9)
 │  ├─ hooks/                 # useJob — подписка на job://state и job://progress
-│  ├─ dev/                   # DevPanel, WhisperDev, HighlightsDev, SubtitlesDev, RenderDev — только в dev-сборке
-│  │                         #   (import.meta.env.DEV); ключи AI — тот же ApiKeysPanel
-│  ├─ facetrack/             # MediaPipe + сглаживание траектории
+│  ├─ dev/                   # DevPanel, WhisperDev, HighlightsDev, SubtitlesDev, RenderDev, FacetrackDev — только в
+│  │                         #   dev-сборке (import.meta.env.DEV); ключи AI — тот же ApiKeysPanel
+│  ├─ facetrack/             # детекция лиц для этапа facetrack: runner (запросы этапа, слушатель в App, прогрев),
+│  │                         #   pool (главный поток + Worker), detector (MediaPipe), worker (module worker),
+│  │                         #   models, bench (только dev: замеры моделей через CDP)
 │  ├─ lib/ipc.ts             # единственная точка вызова Tauri (правило ESLint) + все типы контрактов
 │  ├─ lib/                   # format.ts, jobs.ts — вспомогательные функции UI
 │  └─ store/                 # Zustand (app.ts: экран "import" | "progress" | "results" и задача)
+├─ public/mediapipe/         # models/blaze_face_full_range.tflite (в git); wasm/ — копия из node_modules (не в git)
 ├─ scripts/
 │  ├─ fetch-ffmpeg.ps1       # скачать закреплённый ffmpeg, проверить SHA256
+│  ├─ copy-mediapipe.mjs     # WASM MediaPipe из node_modules → public/mediapipe/wasm/ (predev/prebuild)
 │  ├─ build-whisper.ps1      # собрать whisper.cpp (нужны VS Build Tools, CMake, Git, Vulkan SDK) + патчи,
 │  │                         #   манифест UTF-8, Silero VAD; -NoBuild — только шаги после сборки
 │  ├─ patches/               # патчи к whisper.cpp (whisper.cpp-<тег>-*.patch)
@@ -65,7 +72,9 @@ reels-maker/
 │  │  │                      #   генератор, filter_path — путь в фильтре ffmpeg, preview — debug) — готов;
 │  │  │                      #   render/ (params, graph — граф фильтров, encoder, args, loudness, pool,
 │  │  │                      #   fallback — откат энкодера, verify — проверка файла, clip — render_clip,
-│  │  │                      #   report — render.json) — готов; progress (парсер -progress и ETA)
+│  │  │                      #   report — render.json) — готов; facetrack/ (extract — кадры и склейки, model — файлы,
+│  │  │                      #   params, track — чистый расчёт трека, source — FaceSource/FacetrackHub/WebView,
+│  │  │                      #   stage — раннер, debug — для FacetrackDev) — готов; progress (парсер -progress и ETA)
 │  │  ├─ models/             # модели whisper: таблица, загрузка (Range, повторы, зеркало), SHA256, импорт
 │  │  ├─ jobs/               # задачи: mod (JobManager: этапы, экспорт после рендера, запрос питания, итог в job.log),
 │  │  │                      #   model (state.json и переходы), store, stages (трейт этапа, StageCtx, заглушки),
@@ -85,7 +94,8 @@ reels-maker/
 │  │  └─ settings.rs         # ключи API в Windows Credential Manager (keyring-core) + настройки (этап 10)
 │  ├─ examples/
 │  │  ├─ highlights_eval.rs  # оценка выбора моментов на готовом транскрипте → отчёт Markdown
-│  │  └─ render_args.rs      # аргументы ffmpeg рендера → scripts/render-check/ (для render-check.ps1)
+│  │  ├─ render_args.rs      # аргументы ffmpeg рендера → scripts/render-check/ (для render-check.ps1)
+│  │  └─ facetrack_eval.rs   # пересчёт треков по сохранённым *.faces.json (калибровка TrackParams)
 │  ├─ binaries/              # в git только .gitkeep, VERSIONS.md, versions.json
 │  │  ├─ ffmpeg/             # ffmpeg.exe, ffprobe.exe, их DLL, LICENSE.txt
 │  │  └─ whisper/            # whisper-cli.exe, whisper.dll, ggml*.dll, ggml-silero-v6.2.0.bin, LICENSE.txt
@@ -106,10 +116,9 @@ reels-maker/
 - `<appData>/whisper-gpu.json` — запомненный сбой GPU в whisper (`{ key, mode: "cpu" | "noCoopmat", reason, atMs }`); ключ — ключ кэша `hw` + модель, при смене ключа запись не действует. Сброс — «Перепроверить GPU» в dev-панели.
 - `<localAppData>/models/` — модели whisper, общие для всех задач: `<file>.bin`, `<file>.bin.verified` (отметка о проверенном SHA256: размер + mtime), `<file>.bin.part` (недокачанный, переживает отмену — для докачки). Не входят в выходы этапов.
 - Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
-  `state.json` (пишет только `JobManager`) · `job.log` · `export.json` (пишет экспорт; не выход этапа — при перезапуске не удаляется) · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` · `track/<clipId>.json` · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4` + `out/render.json` (выход этапа `render` — папка `out/`)
-  Пока этап — заглушка, вместо его выходов пишется маркер `stub-<stage>.txt`. Заглушка `facetrack` (до этапа 8) проходит мгновенно: только маркер, без ffmpeg; пауза — только с `REELS_STUB_SEC`. На экране прогресса строки «Кадрирование» нет.
+  `state.json` (пишет только `JobManager`) · `job.log` · `export.json` (пишет экспорт; не выход этапа — при перезапуске не удаляется) · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`, превью кадрирования `<clipId>.track.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` (`00000.jpg, …` — кадры детекции 320 px, 4 к/с, `t = номер / 4`; `cuts.txt` — вывод `scdet`) · `track/` (`<clipId>.json`, `<clipId>.faces.json`, `index.json`; выходы этапа `facetrack` — папки `frames/` и `track/`) · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4` + `out/render.json` (выход этапа `render` — папка `out/`)
 - **Папка роликов:** `<Видео>\Reels Maker\<имя исходника без расширения>\` (`FOLDERID_Videos`, может быть в OneDrive); недоступна → `<Документы>\Reels Maker\…`; недоступна и она → ролики остаются в `out/` задачи (ошибка экспорта с текстом). Имя папки занято не этой задачей → ` (2)`, ` (3)`…; своя папка — из `export.json`. Файлы `01 — <title>.mp4`, `02 — …` (номер — позиция в `clips.json`), имена очищаются под Windows (≤ 80 символов, путь ≤ 240 UTF-16). Выбор папки — этап 10.
-- **Превью в WebView** — asset protocol Tauri (`tauri` feature `protocol-asset`), область только `$APPLOCALDATA/jobs/*/out/*.mp4` (`*` не проходит через `\`, `..` отвергается; Range-запросы — 206). CSP включена (`media-src`/`img-src` — `asset:`, `http://asset.localhost`; в `devCsp` — ещё `ws://localhost:1420` для Vite).
+- **Превью и кадры в WebView** — asset protocol Tauri (`tauri` feature `protocol-asset`), область только `$APPLOCALDATA/jobs/*/out/*.mp4` и `$APPLOCALDATA/jobs/*/frames/*/*.jpg` (`*` не проходит через `\`, `..` отвергается; Range-запросы — 206; `cuts.txt`, `track/`, `state.json`, `job.log`, `audio.wav` — 403, проверено). Кадры грузятся через `Image` с `crossOrigin = "anonymous"` (asset protocol — другой источник, иначе WebGL MediaPipe кадр не берёт; Tauri отдаёт CORS-заголовки). Debug-превью кадрирования добавляется в область во время работы (`asset_protocol_scope().allow_file`, только debug). CSP включена: `script-src 'self' 'wasm-unsafe-eval'` (WASM MediaPipe), `connect-src 'self' ipc: http://ipc.localhost` (`'self'` — `fetch` WASM и модели; к asset `fetch` по-прежнему закрыт), `media-src`/`img-src` — `asset:`, `http://asset.localhost`; Worker — `'self'` через `default-src`; в `devCsp` — ещё `ws://localhost:1420` для Vite. `'unsafe-eval'` нет.
 - **Сон:** пока задача `running`, держится запрос `PowerRequestSystemRequired` («Reels Maker обрабатывает видео», видно в `powercfg /requests`); снимается при любом выходе из обработки (охранник в `RunGuard`, и при панике). Экран гаснуть может.
 - Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
 - Ключи API — Windows Credential Manager: служба `ReelsMaker`, записи `gemini_api_key`, `groq_api_key` (в «Диспетчере учётных данных» — `ReelsMaker:gemini_api_key`, хранение Local). Полный ключ на фронтенд не уходит; в `job.log`, `highlights.raw.json`, тексты ошибок и панику не попадает (проверено тестом).
@@ -186,9 +195,27 @@ type LlmProvider = "gemini" | "groq"
 type ApiKeyStatus = { provider: LlmProvider, set: boolean, masked: string | null /*"AIza…x4Q"*/, fromEnv: boolean }
 type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quota" | "network" | "other",
                       message: string }   // по-русски
-// track/<clipId>.json
-{ clipId: string, srcW: number, srcH: number, cropW: number, cropH: number,
-  mode: "track" | "blur", keyframes: { t: number /*от начала клипа*/, x: number }[] }
+// track/<clipId>.faces.json — сырые рамки (пишет Rust по save_faces), выход этапа facetrack
+{ schemaVersion: 1, clipId: string, frameW: number, frameH: number,   // размер кадра детекции
+  srcW: number, srcH: number,                                          // кадр рендера (после поворота и SAR)
+  model: string /*"blaze_face_full_range"*/, delegate: "gpu" | "cpu",  // делегат главного детектора
+  cuts: number[],                                                      // склейки, с от начала клипа
+  frames: { t: number, faces: { x: number, y: number, w: number, h: number, score: number }[] }[] }
+  // рамки в долях кадра 0–1, все от уверенности 0,3 (отбор — в Rust); frames — все кадры frames/<clipId>/
+// track/<clipId>.json — трек кропа (читает рендер)
+{ schemaVersion: 1, clipId: string, srcW: number, srcH: number, cropW: number, cropH: number,
+  mode: "track" | "blur",
+  keyframes: { t: number /*с от начала клипа*/, x: number /*левый край кропа, px кадра srcW×srcH*/ }[],
+             // кусочно-линейно; склейка — пара точек через 1 мс между кадрами исходника; при blur пусто
+  faceShare: number,                   // доля кадров клипа с главным лицом, 0–1 (основа решения mode)
+  cuts: number[] }
+// Нет файла (старые задачи, детектор не ответил, ошибка) или srcW/srcH/cropW не совпали с кадром рендера → центр.
+// track/index.json — сводка этапа (пишется последним)
+{ schemaVersion: 1, runId: string, model?: string, delegate?: "gpu" | "cpu",
+  fallbackReason?: string,             // по-русски: почему клипы без трека по центру (детектор не ответил…)
+  clips: { clipId: string, mode: "center" | "track" | "blur",
+           reason?: string }[] }       // почему центр не из-за fallbackReason (исходник уже вертикальный…)
+type ClipCrop = "center" | "track" | "blur"
 
 // source.json = SourceInfo (pipeline::probe)
 { durationSec: number, width: number, height: number,          // как закодировано (до поворота)
@@ -227,6 +254,7 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
            loudness?: { mode: "linear" | "dynamic" | "skipped",
                         inputI: number | null, outputI: number | null, truePeak: number | null },
            hdr: "pq" | "hlg" | null, tonemapped?: boolean,
+           crop?: ClipCrop,             // этап 8; у старых отчётов нет
            ms: number,                  // время рендера клипа, включая замер громкости
            error?: string }[] }         // по-русски; подробности — в job.log
 // Этап done, если готов хотя бы один ролик; ни одного → ошибка этапа. clips.json рендер не меняет.
@@ -251,6 +279,7 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
            file?: string,               // абсолютный путь out/<id>.mp4 (превью, «Открыть»)
            exported?: string,           // абсолютный путь копии (только если файл существует)
            sizeBytes?: number, durationSec?: number,
+           crop?: ClipCrop,             // кадрирование готового ролика
            error?: string }[] }         // по-русски; render "done", а файла нет → error
 
 // HwInfo (get_hw_info, кэш <appData>/hw.json)
@@ -280,6 +309,8 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
 
 - `job://progress`: `{ jobId, stage, pct, etaSec?, message? }` — не чаще 10 раз в секунду на задачу, 0 и 100 отправляются всегда; финальные 100 % идут с последним текстом этапа. ETA — только после ≥3 % и ≥2 с, сглаженная. `stage: "export"` — копирование в папку пользователя (не этап; задача в это время `running`, все этапы `done`).
 - `job://state`: полный `JobState` при каждой смене статуса задачи или этапа.
+- `facetrack://request`: `{ jobId, runId, clips: { clipId, frameW, frameH, frames: { t, file }[] }[] }` — кадры клипа готовы (по одному событию на клип, как только извлечены). Слушатель — на уровне `App`.
+- `facetrack://cancel`: `{ jobId, runId }` — этап закончил, отменён или перестал ждать: детекция этого запуска прекращается.
 - Только debug: `model://progress` — `{ modelId, phase: "waiting" | "download" | "verify", done, total }` при загрузке модели из dev-панели.
 
 **IPC-команды:**
@@ -297,19 +328,23 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
 - `open_path(path)` (программа по умолчанию, `ShellExecuteW`) · `reveal_path(path)` (Проводник с выделением, `SHOpenFolderAndSelectItems`) — только пути внутри папки задач и папок из `export.json` (канонизация: `..`, другой диск, ссылки наружу — ошибка «Открывать можно только ролики и папки программы»).
 - `open_url(url)` — только `https://aistudio.google.com/…` и `https://console.groq.com/…`.
 - `open_job_log(jobId)` — `job.log` задачи в программе по умолчанию («Открыть журнал»).
-- Позже: `update_clip(jobId, clip)` · `save_track(jobId, track)` · `get_settings` / `set_settings`
+- `save_faces(jobId, runId, clipId, faces: { frameW, frameH, model, delegate, frames })` — рамки клипа от детектора; Rust пишет `faces.json`, считает и пишет `track.json`. Чужой `jobId`/`runId` или закрытый сеанс — ошибка «Устаревший запуск кадрирования — ответ отброшен».
+- `facetrack_progress(jobId, runId, clipId, done, error?)` — обработано `done` кадров клипа (прогресс этапа и «пульс» для таймаута; не чаще 4 раз в секунду) или `error` (по-русски) — детектор не работает, этап больше не ждёт.
+- `facetrack_pending() -> FacetrackRequest | null` — необработанные запросы текущего сеанса (фронтенд забирает их при монтировании: событие без слушателя теряется).
+- Позже: `update_clip(jobId, clip)` · `get_settings` / `set_settings`
 
 **Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import. Запуск «с этапа X», когда раньше остался недоделанный этап, начинается с недоделанного.
+**Кадрирование (`facetrack`):** этап открывает сеанс с новым `runId`; кадры и склейки клипов извлекаются пулом (3), запрос по клипу уходит фронтенду сразу. Фронтенд (слушатель в `App`; детектор прогревается, как только задача пошла) шлёт `facetrack_progress` и `save_faces`. Отмена / закрытие окна → `facetrack://cancel`, этап возвращает отмену сразу, `frames/` и `track/` удаляются. Нет первого ответа 30 с, тишина 15 с или `error` → этап `done`, клипы без трека по центру, причина — `track/index.json` → предупреждение рендера «Кадрирование по центру: не удалось найти лица — <причина> (N из M роликов)». Исходник уже 9:16 (или запас по ширине < 4 %) — все клипы по центру без детекции.
 **Экспорт:** сразу после успешного `render` в этом же запуске `JobManager` копирует ролики (задача `running`, все этапы `done`, прогресс `stage: "export"`, тот же токен отмены). Ошибка, отмена или закрытие окна во время копирования → задача `done`, итог в `export.json` (`.part` удалены). Падение приложения во время копирования → при старте задача `done`. Ошибка этапа при пропавшем/изменённом исходнике получает код `source_missing`/`source_changed`.
 **`job.log`:** в начале запуска — версия, ОС, CPU/ОЗУ, GPU с драйверами, энкодер, модель whisper, опции, исходник; в конце — «итог»: результат, время каждого этапа и экспорта, роликов готово из скольких, источник моментов, папка и итог копирования. Без ключей и текста транскрипта.
 **Панель задач:** прогресс на кнопке (общий по весам этапов, красный при ошибке — снимается при фокусе окна), по окончании (`done`/`error`) при окне не в фокусе — мигание (`request_user_attention`).
 
-**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и строки «dev:» экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `export_subtitle_preview(jobId, clipId, styleId?) -> { video, videoWithSubs, ass }` (ASS выбранным стилем — без стиля стилем задачи — в `preview/`, не в `subs/`; кроп по центру 9:16 540×960, `-ss`/`-t` до входа, `libx264 ultrafast`, без субтитров и с вшитыми), `subtitle_fonts_dir() -> string` (для команды mpv `--sub-fonts-dir`). Убраны на этапе 7: `get_clips`, `get_render_report` (→ `get_job_result`), `open_path(jobId, path)` (→ постоянная `open_path(path)`).
+**Только debug** (`cfg(debug_assertions)`): `probe_file(path) -> SourceInfo`, `job_dir(jobId) -> string` — для dev-панели и строки «dev:» экрана прогресса; `download_model(modelId) -> ModelInfo`, `delete_model(modelId)`, `whisper_gpu_info() -> WhisperGpuInfo` (выбор устройства и `whisper-gpu.json`), `reset_whisper_gpu()`, `get_transcript(jobId) -> Transcript`, `export_transcript_srt(jobId) -> path` (SRT «одно слово — одна реплика» рядом с `transcript.json`), `export_clip_preview(jobId, clipId) -> path` (`-ss` до входа, 360p, `libx264 ultrafast`, без кропа и субтитров → `preview/<clipId>.mp4`), `export_subtitle_preview(jobId, clipId, styleId?) -> { video, videoWithSubs, ass }` (ASS выбранным стилем — без стиля стилем задачи — в `preview/`, не в `subs/`; кроп по центру 9:16 540×960, `-ss`/`-t` до входа, `libx264 ultrafast`, без субтитров и с вшитыми), `subtitle_fonts_dir() -> string` (для команды mpv `--sub-fonts-dir`), `facetrack_extract(jobId, width, suffix?)` (кадры клипов другой ширины в `frames/<clipId><suffix>/` — замеры моделей), `get_track(jobId, clipId) -> TrackView` (трек, `faces.json`, промежуточные данные расчёта, кадры), `recompute_track(jobId, clipId, params?)` (пересчёт по `faces.json` без детекции с подменой `TrackParams`, пишет `track.json`), `export_track_preview(jobId, clipId) -> path` (360p, рамка кропа поверх полного кадра → `preview/<clipId>.track.mp4`). Убраны на этапе 7: `get_clips`, `get_render_report` (→ `get_job_result`), `open_path(jobId, path)` (→ постоянная `open_path(path)`).
 **Отладочные переменные окружения:**
 
 - `REELS_HW_FORCE_CPU=1` (только debug) — GPU и аппаратные энкодеры считаются недоступными, кэш `hw.json` не используется.
-- `REELS_STUB_SEC=<сек>` — длительность этапа-заглушки (без переменной заглушка мгновенная).
-- `REELS_STUB_FAIL=<stage>` (только debug) — заглушка этого этапа падает на середине.
+- `REELS_FACETRACK=center|blur|off` (только debug) — кадрирование: все по центру / все размытый фон / фронтенд не вызывается (проверка пути «нет ответа» → центр с предупреждением).
+- `REELS_FACETRACK_TIMEOUT=<сек>` (только debug) — сколько ждать фронтенд (по умолчанию 30 с до первого ответа, 15 с между ответами).
 - `REELS_WHISPER_MODEL=<id>` — модель whisper вместо рекомендованной (выбор в настройках — этап 10).
 - `REELS_WHISPER_GPU=1` (только debug) — whisper на первой GPU Vulkan, даже встроенной (проверка пути GPU без дискретной карты).
 - `REELS_WHISPER_BREAK_GPU=1` (только debug) — заведомо неверное устройство Vulkan → проверка отката на CPU.
@@ -388,6 +423,14 @@ type ApiKeyCheck  = { ok: boolean, code: "ok" | "invalid_key" | "region" | "quot
   - Новые модули: `pipeline/render/`, `jobs/ffmpeg_run.rs` (на нём теперь и `StageCtx::run_ffmpeg`); `job.log` — записи с меткой клипа; `examples/render_args.rs`, `scripts/render-check.ps1` + `scripts/render-check/`; на фронтенде `src/dev/RenderDev.tsx`, типы `RenderReport`, `ClipRenderReport`, `ColorInfo` в `ipc.ts`.
   - Зависимостей не добавлено.
   - Отладка: `REELS_RENDER_ENCODER`, `REELS_RENDER_PARALLEL`, `REELS_RENDER_BREAK_HW`, `REELS_RENDER_FAIL`.
+- **24.11.2026** — итоги этапа 8 (слежение за лицом):
+  - Этап `facetrack` подключён в `Pipeline::standard` (зависимости — `FacetrackDeps`: источник рамок `FaceSource`, `FacetrackParams`, отладка); заглушек в стандартном конвейере больше нет (`StubStage` — только тесты, `REELS_STUB_SEC` / `REELS_STUB_FAIL` убраны). Детекция — MediaPipe в WebView (главный поток + Web Worker), трек — Rust; рендер — `CropPlan::Track` (выражение `x(t)`) и `CropPlan::Blur`.
+  - Контракты: новые `track/<clipId>.faces.json`, `track/index.json`, `ClipCrop`; `track/<clipId>.json` + `schemaVersion`, `faceShare`, `cuts`; `render.json` и `JobResult.items` + `crop`.
+  - IPC: `save_track` заменён на `save_faces`; новые `facetrack_progress`, `facetrack_pending`; debug — `facetrack_extract`, `get_track`, `recompute_track`, `export_track_preview`. События `facetrack://request`, `facetrack://cancel`.
+  - Данные: `frames/<clipId>/` (JPEG 320 px 4 к/с + `cuts.txt`), `track/`; asset protocol + `frames/*/*.jpg`; CSP + `'wasm-unsafe-eval'`, `connect-src 'self'`.
+  - Новые модули: `pipeline/facetrack/`, `examples/facetrack_eval.rs`; на фронтенде `src/facetrack/` (runner, pool, detector, worker, models, bench), `src/dev/FacetrackDev.tsx`; `public/mediapipe/`, `scripts/copy-mediapipe.mjs`.
+  - Зависимости: npm `@mediapipe/tasks-vision` 1.2.2 (Apache-2.0); крейтов нет. Версии, размеры и SHA256 WASM и модели — `binaries/VERSIONS.md` / `versions.json`, лицензия — `resources/licenses/MediaPipe-Apache-2.0.txt`, «О программе».
+  - Отладка: `REELS_FACETRACK`, `REELS_FACETRACK_TIMEOUT`.
 - **23.11.2026** — итоги этапа 7 (сквозной MVP):
   - Drop или выбор файла сразу создаёт задачу и запускает обработку; после `render` ролики копируются в `<Видео>\Reels Maker\<имя>\` (экспорт — не этап, `export/`); экран результатов `Results` с превью 9:16 (asset protocol, область `jobs/*/out/*.mp4`, CSP включена); диалог ключей AI `components/ApiKeysDialog` в release; история готовых задач на Import.
   - Контракты: `export.json` (= `ExportInfo`), `JobResult`; `state.json` `error.code` + `source_missing`, `source_changed`; `job://progress` + `stage: "export"`, финальные 100 % с последним текстом этапа.
