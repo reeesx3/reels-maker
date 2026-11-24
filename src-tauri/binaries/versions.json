@@ -75,5 +75,43 @@
       "license": "OFL-1.1",
       "licenseFile": "Inter-OFL.txt"
     }
-  ]
+  ],
+  "mediapipe": {
+    "name": "MediaPipe Tasks Vision (Face Detector)",
+    "package": "@mediapipe/tasks-vision",
+    "version": "1.2.2",
+    "sourceUrl": "https://github.com/google-ai-edge/mediapipe",
+    "license": "Apache-2.0",
+    "licenseFile": "MediaPipe-Apache-2.0.txt",
+    "files": [
+      {
+        "file": "mediapipe/wasm/vision_wasm_internal.js",
+        "size": 334128,
+        "sha256": "f2b9c17131ea79716ec6bf07b117a087b2749a6f8a1e2f1f2e77a9382092db5b"
+      },
+      {
+        "file": "mediapipe/wasm/vision_wasm_internal.wasm",
+        "size": 14603354,
+        "sha256": "f5bd25147ac89d506074293ce2675969b10e827180db95a0d9689c2ed80764ab"
+      },
+      {
+        "file": "mediapipe/wasm/vision_wasm_module_internal.js",
+        "size": 334166,
+        "sha256": "72fba0ac8a4034ce9d63f68389df1dead52069409ea621688eedf97f01d4362f"
+      },
+      {
+        "file": "mediapipe/wasm/vision_wasm_module_internal.wasm",
+        "size": 14603372,
+        "sha256": "b8927a2eebfe80dd98a426a210a9e820c8215168c06f3bcf5d4d09080f623db5"
+      }
+    ],
+    "model": {
+      "name": "BlazeFace full-range (float16, версия 1)",
+      "file": "mediapipe/models/blaze_face_full_range.tflite",
+      "url": "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_full_range/float16/1/blaze_face_full_range.tflite",
+      "size": 1083786,
+      "sha256": "3698b18f063835bc609069ef052228fbe86d9c9a6dc8dcb7c7c2d69aed2b181b",
+      "license": "Apache-2.0"
+    }
+  }
 }

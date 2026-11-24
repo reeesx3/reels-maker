@@ -101,6 +101,34 @@ Autobuild-теги BtbN со временем удаляются. CI (этап 1
 `Montserrat ExtraBold` (Bold=0) → `Montserrat-ExtraBold`; `Montserrat` (Bold=-1) → `Montserrat-Bold`;
 `Inter SemiBold` (Bold=0) → `Inter-SemiBold`.
 
+## MediaPipe (детекция лиц, этап 8)
+
+Не sidecar: WASM и модель лежат во фронтенде (`dist/mediapipe/`), грузятся WebView с собственного
+источника приложения — без CDN и сети. WASM копирует из `node_modules` скрипт
+`scripts/copy-mediapipe.mjs` (`predev`/`prebuild`), в git его нет; модель — в git
+(`public/mediapipe/models/`).
+
+| Поле      | Значение                                                                |
+| --------- | ----------------------------------------------------------------------- |
+| Пакет     | `@mediapipe/tasks-vision` `1.2.2` (npm, точная версия в `package.json`) |
+| Исходники | <https://github.com/google-ai-edge/mediapipe>                           |
+| Лицензия  | Apache-2.0 (`resources/licenses/MediaPipe-Apache-2.0.txt`)              |
+
+| Файл                                              | Размер, байт | SHA256                                                             |
+| ------------------------------------------------- | ------------ | ------------------------------------------------------------------ |
+| `mediapipe/wasm/vision_wasm_internal.js`          | 334 128      | `f2b9c17131ea79716ec6bf07b117a087b2749a6f8a1e2f1f2e77a9382092db5b` |
+| `mediapipe/wasm/vision_wasm_internal.wasm`        | 14 603 354   | `f5bd25147ac89d506074293ce2675969b10e827180db95a0d9689c2ed80764ab` |
+| `mediapipe/wasm/vision_wasm_module_internal.js`   | 334 166      | `72fba0ac8a4034ce9d63f68389df1dead52069409ea621688eedf97f01d4362f` |
+| `mediapipe/wasm/vision_wasm_module_internal.wasm` | 14 603 372   | `b8927a2eebfe80dd98a426a210a9e820c8215168c06f3bcf5d4d09080f623db5` |
+| `mediapipe/models/blaze_face_full_range.tflite`   | 1 083 786    | `3698b18f063835bc609069ef052228fbe86d9c9a6dc8dcb7c7c2d69aed2b181b` |
+
+`vision_wasm_internal.*` — детектор в главном потоке, `vision_wasm_module_internal.*` — второй
+детектор в Web Worker (module worker грузит ES-модульный вариант). Модель — BlazeFace
+full-range, float16, версия 1:
+<https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_full_range/float16/1/blaze_face_full_range.tflite>
+(версия 1 совпадает с `latest` на 24.11.2026). Short-range сравнивалась и не взята: на средних
+планах находила лицо в 18–62 % кадров (таблица — `claude/implementation-plan.md`, этап 8).
+
 ## Размер установщика (NSIS)
 
 | Дата       | Состав                                                | Размер        |

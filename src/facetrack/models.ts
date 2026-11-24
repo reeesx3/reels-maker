@@ -1,10 +1,10 @@
 /** Модели и типы детектора лиц — общие для главного потока и Web Worker. */
-export type FaceModel = "short" | "full";
+/** Замер этапа 8: short-range на средних планах находила лицо в 18–62 % кадров — только full. */
+export type FaceModel = "full";
 export type Delegate = "gpu" | "cpu";
 
 /** Файлы моделей в `public/mediapipe/models/` (BlazeFace float16, версия 1). */
 export const MODEL_FILES: Record<FaceModel, string> = {
-  short: "blaze_face_short_range.tflite",
   full: "blaze_face_full_range.tflite",
 };
 
