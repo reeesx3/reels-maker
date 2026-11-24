@@ -38,9 +38,11 @@ const MIN_SCORE = 0.3;
 const PROGRESS_MS = 250;
 /** Второй детектор в Web Worker (`pool.ts`). */
 const USE_WORKER = !(import.meta.env.DEV && localStorage.getItem("facetrack.worker") === "off");
-/** Делегат Worker: CPU (WASM) не делит GPU с главным потоком. */
+/** Делегат Worker — тот же GPU, что у главного потока: у делегатов разные оценки
+ * уверенности (на общих планах CPU чаще даёт ложные лица ≥ 0,6), а пороги трека подобраны на
+ * GPU. CPU — только откат, если GPU не поднялся. */
 const WORKER_DELEGATE =
-  import.meta.env.DEV && localStorage.getItem("facetrack.workerDelegate") === "gpu" ? "gpu" : "cpu";
+  import.meta.env.DEV && localStorage.getItem("facetrack.workerDelegate") === "cpu" ? "cpu" : "gpu";
 /** Сколько кадров декодировать вперёд. */
 const AHEAD = 4;
 
