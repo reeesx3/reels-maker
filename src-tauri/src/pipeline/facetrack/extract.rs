@@ -5,8 +5,10 @@
 //! ([`FramePlan::square`](crate::pipeline::render::graph::FramePlan)), поэтому доли кадра
 //! детекции совпадают с долями кадра кропа. Граф делится (`split`):
 //! - кадры: `fps` → `scale=<width>:-2` → JPEG `frames/<clipId>/00000.jpg, …`;
-//! - склейки: на **полной** частоте уменьшенная копия → `scdet` (кадры склеек проходят
-//!   дальше) → `metadata=print` в файл: время склейки — точная метка кадра.
+//! - склейки: на **полной** частоте уменьшенная копия → `scdet` → `metadata=print` только
+//!   кадров с меткой склейки (`lavfi.scd.time`) в файл: время склейки — точная метка кадра.
+//!   Все кадры идут дальше в `null`: с `sc_pass=1` у клипа без склеек выход `null` не получал
+//!   ни одного кадра, и ffmpeg завершался ошибкой.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -64,8 +66,8 @@ pub fn extract_graph(square: Option<(u32, u32)>, p: &ExtractParams, cuts_file: &
     format!(
         "[0:v]{sq}split=2[f0][s0];\
          [f0]fps={fps},scale={w}:-2:flags=bicubic[f];\
-         [s0]scale={sw}:-2:flags=fast_bilinear,scdet=threshold={t}:sc_pass=1,\
-         metadata=mode=print:file={cuts}[s]",
+         [s0]scale={sw}:-2:flags=fast_bilinear,scdet=threshold={t},\
+         metadata=mode=print:key=lavfi.scd.time:file={cuts}[s]",
         fps = p.fps,
         w = p.width,
         sw = p.scene_width,
@@ -222,8 +224,8 @@ mod tests {
             g,
             "[0:v]scale=1440:1080:flags=bicubic,setsar=1,split=2[f0][s0];\
              [f0]fps=4,scale=320:-2:flags=bicubic[f];\
-             [s0]scale=160:-2:flags=fast_bilinear,scdet=threshold=10:sc_pass=1,\
-             metadata=mode=print:file=C\\\\:/Users/Иван/jobs/x/frames/c01/cuts.txt[s]"
+             [s0]scale=160:-2:flags=fast_bilinear,scdet=threshold=10,\
+             metadata=mode=print:key=lavfi.scd.time:file=C\\\\:/Users/Иван/jobs/x/frames/c01/cuts.txt[s]"
         );
         let g = extract_graph(None, &ExtractParams::default(), Path::new("c.txt"));
         assert!(g.starts_with("[0:v]split=2"));

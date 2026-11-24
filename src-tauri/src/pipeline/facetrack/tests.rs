@@ -117,6 +117,23 @@ async fn extraction_finds_cut_to_the_frame() {
         "склейка {:?}",
         ex.cuts
     );
+    // Клип без склеек (одна сцена): кадры есть, склеек нет, ffmpeg не падает.
+    let calm = ClipSource {
+        id: "c02".into(),
+        start: 0.5,
+        len: 4.0,
+    };
+    let ex = extract_clip(
+        &env,
+        &calm,
+        &dir.join("frames/c02"),
+        &CancellationToken::new(),
+        &|_| {},
+    )
+    .await
+    .unwrap_or_else(|e| panic!("клип без склеек: {}", e.stderr()));
+    assert_eq!(ex.frames.len(), 16);
+    assert!(ex.cuts.is_empty(), "{:?}", ex.cuts);
 }
 
 /// Центр белого прямоугольника по строке `row` кадра шириной `w` (серые байты).

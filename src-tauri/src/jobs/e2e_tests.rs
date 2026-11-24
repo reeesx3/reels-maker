@@ -291,8 +291,17 @@ async fn standard_pipeline_with_export_and_reexport() {
     let render = result.render.expect("render.json");
     assert!(
         render.clips.iter().all(|c| c.crop == Some(ClipCrop::Track)),
-        "{:?}",
-        render.clips
+        "{:?}
+{}",
+        render.clips.iter().map(|c| c.crop).collect::<Vec<_>>(),
+        log.lines()
+            .filter(|l| l.contains("[facetrack]") || l.contains("кадрирование"))
+            .filter(|l| !l.contains("$ ffmpeg"))
+            .collect::<Vec<_>>()
+            .join(
+                "
+"
+            )
     );
     assert!(
         render.warnings.iter().all(|w| !w.contains("Кадрирование")),
