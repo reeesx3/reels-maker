@@ -18,7 +18,7 @@ pub mod report;
 pub mod verify;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -133,7 +133,7 @@ impl ClipJob for PoolJob {
     }
 }
 
-fn read_clips(dir: &Path) -> Result<ClipsFile, StageError> {
+pub(crate) fn read_clips(dir: &Path) -> Result<ClipsFile, StageError> {
     let text = std::fs::read_to_string(dir.join(CLIPS_FILE)).map_err(|e| {
         StageError::with_detail(
             "Нет списка клипов — сначала нужно выбрать моменты",
@@ -152,7 +152,7 @@ fn read_clips(dir: &Path) -> Result<ClipsFile, StageError> {
     Ok(clips)
 }
 
-fn read_source(dir: &Path) -> Result<SourceInfo, StageError> {
+pub(crate) fn read_source(dir: &Path) -> Result<SourceInfo, StageError> {
     let text = std::fs::read_to_string(dir.join(SOURCE_FILE)).map_err(|e| {
         StageError::with_detail(
             "Нет сведений о видео — перезапустите обработку с начала",
@@ -250,6 +250,7 @@ impl RenderStage {
                 start: c.start,
                 len: c.end - c.start,
                 ass,
+                crop: CropPlan::Center,
             });
         }
         let missing = missing_fonts(&deps.fonts_dir);
@@ -269,7 +270,12 @@ impl RenderStage {
         });
         let caps = filter_caps(&ctx.sidecars).await;
         let rate = target_rate(&source, p);
-        let frame = plan_frame(&source, &CropPlan::Center);
+        let frame = plan_frame(&source);
+        let ids: Vec<String> = specs.iter().map(|c| c.id.clone()).collect();
+        let crops = crate::pipeline::facetrack::crops_for_render(&ctx.dir, &ids, &frame);
+        for (spec, plan) in specs.iter_mut().zip(crops.plans) {
+            spec.crop = plan;
+        }
         let pool = p.pool(&hw, chosen, specs.len());
         let parallel = deps.debug.parallel.unwrap_or(pool.size);
         let x264_threads = deps.debug.parallel.map_or(pool.x264_threads, |n| {
@@ -285,7 +291,8 @@ impl RenderStage {
                     .to_owned(),
             );
         }
-        if frame.upscaled(p) {
+        warnings.extend(crops.warnings);
+        if frame.upscaled(p) && specs.iter().any(|c| c.crop != CropPlan::Blur) {
             warnings.push(format!(
                 "Исходник {}×{}: кадр 9:16 — {}×{}, ролики растянуты до {}×{} и могут быть мягкими",
                 source.display_width,
@@ -330,6 +337,9 @@ impl RenderStage {
             hdr,
             if hdr.is_some() { Some(mapper) } else { None },
         ));
+        for n in &crops.notes {
+            log(n);
+        }
         for w in &warnings {
             log(&format!("предупреждение: {w}"));
         }
@@ -406,6 +416,7 @@ impl RenderStage {
                     loudness: Some(d.loudness.clone()),
                     hdr,
                     tonemapped: Some(d.tonemapped),
+                    crop: Some(spec.crop.kind()),
                     ms: d.ms,
                     error: None,
                 },

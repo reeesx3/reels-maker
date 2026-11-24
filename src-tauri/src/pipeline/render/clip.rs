@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::args::{measure_args, render_args};
 use super::encoder::{Encoder, EncoderFailure, classify_failure, video_args};
 use super::fallback::{AttemptError, EncoderState, encode_with_fallback};
-use super::graph::{FramePlan, Rate, ToneMapper, VideoGraphIn, audio_graph, video_graph};
+use super::graph::{CropPlan, FramePlan, Rate, ToneMapper, VideoGraphIn, audio_graph, video_graph};
 use super::loudness::{LoudnessPlan, LoudnessReport, LoudnormStats, parse_loudnorm};
 use super::params::RenderParams;
 use super::verify::{VerifyReport, VerifySpec, verify_file};
@@ -58,6 +58,8 @@ pub struct ClipSpec {
     pub len: f64,
     /// `subs/<id>.ass`.
     pub ass: PathBuf,
+    /// Кадрирование (этап 8): центр, трек лица или размытый фон.
+    pub crop: CropPlan,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,6 +208,7 @@ pub async fn render_clip(
         &VideoGraphIn {
             src: &env.source,
             frame: env.frame,
+            crop: &clip.crop,
             rate: env.rate,
             mapper: env.mapper,
             ass: &clip.ass,

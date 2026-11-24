@@ -31,7 +31,7 @@ impl HwProvider for FixedHw {
     }
 }
 
-fn deps(debug: RenderDebug) -> RenderDeps {
+pub(crate) fn deps(debug: RenderDebug) -> RenderDeps {
     RenderDeps {
         hw: Arc::new(FixedHw(crate::test_util::hw_info())),
         fonts_dir: repo_fonts_dir(),
@@ -40,14 +40,14 @@ fn deps(debug: RenderDebug) -> RenderDeps {
     }
 }
 
-fn x264() -> RenderDebug {
+pub(crate) fn x264() -> RenderDebug {
     RenderDebug {
         encoder: Some(Encoder::X264),
         ..RenderDebug::default()
     }
 }
 
-fn options() -> JobOptions {
+pub(crate) fn options() -> JobOptions {
     JobOptions {
         min_sec: 1.0,
         max_sec: 30.0,
@@ -56,7 +56,7 @@ fn options() -> JobOptions {
 }
 
 /// ASS 1080×1920 без событий.
-const ASS_HEAD: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\
+pub(crate) const ASS_HEAD: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: 1080\nPlayResY: 1920\n\
 WrapStyle: 2\nScaledBorderAndShadow: yes\nYCbCr Matrix: TV.709\n\n[V4+ Styles]\n\
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, \
 Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, \
@@ -74,7 +74,7 @@ fn ass_boxes() -> String {
     )
 }
 
-async fn ffmpeg(args: &[&str]) {
+pub(crate) async fn ffmpeg(args: &[&str]) {
     let a: Vec<OsString> = args.iter().map(OsString::from).collect();
     let out = sidecars()
         .run(
@@ -88,7 +88,7 @@ async fn ffmpeg(args: &[&str]) {
 }
 
 /// Исходник: видео `lavfi_v` + звук `lavfi_a` (или без звука), H.264/AAC в mp4.
-async fn make_source(path: &Path, lavfi_v: &str, lavfi_a: &str, extra_out: &[&str]) {
+pub(crate) async fn make_source(path: &Path, lavfi_v: &str, lavfi_a: &str, extra_out: &[&str]) {
     let p = path.to_string_lossy().into_owned();
     let mut a = vec![
         "-v", "error", "-y", "-f", "lavfi", "-i", lavfi_v, "-f", "lavfi", "-i", lavfi_a,
@@ -108,7 +108,7 @@ async fn make_source(path: &Path, lavfi_v: &str, lavfi_a: &str, extra_out: &[&st
     ffmpeg(&a).await;
 }
 
-fn clips_json(clips: &[(&str, f64, f64)]) -> String {
+pub(crate) fn clips_json(clips: &[(&str, f64, f64)]) -> String {
     let items: Vec<String> = clips
         .iter()
         .map(|(id, s, e)| {
@@ -124,7 +124,7 @@ fn clips_json(clips: &[(&str, f64, f64)]) -> String {
 }
 
 /// Папка задачи: source.json (настоящий probe), clips.json, subs/<id>.ass.
-async fn make_job(dir: &Path, source: &Path, clips: &[(&str, f64, f64)], ass: &str) {
+pub(crate) async fn make_job(dir: &Path, source: &Path, clips: &[(&str, f64, f64)], ass: &str) {
     std::fs::create_dir_all(dir.join(SUBS_DIR)).unwrap();
     run_probe(dir, source).await;
     std::fs::write(dir.join("clips.json"), clips_json(clips)).unwrap();
@@ -133,7 +133,7 @@ async fn make_job(dir: &Path, source: &Path, clips: &[(&str, f64, f64)], ass: &s
     }
 }
 
-async fn render(
+pub(crate) async fn render(
     dir: &Path,
     source: &Path,
     d: RenderDeps,
@@ -143,12 +143,12 @@ async fn render(
     (res, events)
 }
 
-fn log_text(dir: &Path) -> String {
+pub(crate) fn log_text(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("job.log")).unwrap_or_default()
 }
 
 /// Кадры выхода: серые `w×h` (байт на пиксель) или RGB.
-async fn frames(file: &Path, vf: &str, pix: &str, count: Option<u32>) -> Vec<u8> {
+pub(crate) async fn frames(file: &Path, vf: &str, pix: &str, count: Option<u32>) -> Vec<u8> {
     let raw = file.with_extension("raw");
     let f = file.to_string_lossy().into_owned();
     let r = raw.to_string_lossy().into_owned();

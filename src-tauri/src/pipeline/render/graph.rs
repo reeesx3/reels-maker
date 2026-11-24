@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use crate::pipeline::facetrack::model::{ClipCrop, Keyframe};
 use crate::pipeline::probe::{Hdr, SourceInfo, parse_rate};
 use crate::pipeline::subtitles::filter_path::{BT709_TAGS, subtitles_filter};
 
@@ -139,12 +140,82 @@ pub fn target_rate(src: &SourceInfo, p: &RenderParams) -> RatePlan {
     }
 }
 
-/// Где в кадре исходника вырезается 9:16. Этап 8 добавит `Track(keyframes)` (кроп по
-/// траектории лица: `crop` с выражением по времени или `sendcmd`) и `Blur` (размытый фон
-/// + вписанный кадр) — меняется только начало графа до `scale`.
+/// Где в кадре исходника вырезается 9:16 (этап 8). Меняется только начало графа до
+/// `scale=1080:1920`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CropPlan {
+    /// Кроп по центру.
     Center,
+    /// Кроп по траектории лица: ключевые кадры `t` (от начала клипа) → `x` левого края в
+    /// пикселях кадра после поворота и квадратного пикселя; между ними — линейно.
+    Track(Vec<Keyframe>),
+    /// Без кропа: размытый фон + кадр целиком по ширине.
+    Blur,
+}
+
+impl CropPlan {
+    pub fn kind(&self) -> ClipCrop {
+        match self {
+            Self::Center => ClipCrop::Center,
+            Self::Track(_) => ClipCrop::Track,
+            Self::Blur => ClipCrop::Blur,
+        }
+    }
+}
+
+/// Число для выражения ffmpeg: до 4 знаков, без хвостовых нулей.
+fn expr_num(v: f64) -> String {
+    let s = format!("{v:.4}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" { "0".into() } else { s.to_owned() }
+}
+
+/// Выражение `x(t)` по ключевым кадрам: кусочно-линейная функция без вложенных `if` —
+/// `x0 + Σ kᵢ·clip(t − tᵢ, 0, Δᵢ)` (каждый отрезок добавляет свой наклон только на своём
+/// промежутке). Глубина разбора не растёт с числом точек; прыжок на склейке — отрезок
+/// длиной 1 мс между кадрами исходника. Результат ограничен `[0, max_x]`.
+pub fn x_expr(keys: &[Keyframe], max_x: u32) -> String {
+    let Some(first) = keys.first() else {
+        return expr_num(f64::from(max_x) / 2.0);
+    };
+    let mut terms = Vec::new();
+    for w in keys.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let dt = b.t - a.t;
+        if dt <= 0.0 || (b.x - a.x).abs() < 1e-9 {
+            continue;
+        }
+        let k = (b.x - a.x) / dt;
+        let sign = if k < 0.0 { "-" } else { "+" };
+        terms.push(format!(
+            "{sign}{}*clip(t-{},0,{})",
+            expr_num(k.abs()),
+            expr_num(a.t),
+            expr_num(dt)
+        ));
+    }
+    format!(
+        "clip({}{},0,{max_x})",
+        expr_num(first.x),
+        group_terms(terms)
+    )
+}
+
+/// Сколько слагаемых подряд в одной цепочке: разбор выражений ffmpeg (`eval.c`) отвергает
+/// цепочку длиннее ~96 (защита стека на 100 уровней), группы в скобках — нет (проверено на
+/// 436 слагаемых).
+const EXPR_CHAIN: usize = 32;
+
+/// `+a-b+c…` → группы по [`EXPR_CHAIN`] в скобках, рекурсивно.
+fn group_terms(terms: Vec<String>) -> String {
+    if terms.len() <= EXPR_CHAIN {
+        return terms.concat();
+    }
+    let groups: Vec<String> = terms
+        .chunks(EXPR_CHAIN)
+        .map(|c| format!("+({})", c.concat().trim_start_matches('+')))
+        .collect();
+    group_terms(groups)
 }
 
 /// Геометрия кадра.
@@ -165,9 +236,10 @@ fn even_floor(x: f64) -> u32 {
     ((x / 2.0).floor().max(1.0) as u32) * 2
 }
 
-/// Кроп по центру 9:16 по чётным размерам. Автоповорот ffmpeg делается до фильтров,
+/// Кадр рендера и кроп 9:16 по центру по чётным размерам (`Track` двигает только `x`,
+/// `Blur` берёт кадр целиком). Автоповорот ffmpeg делается до фильтров,
 /// поэтому берётся размер для показа; SAR после поворота на 90° переворачивается.
-pub fn plan_frame(src: &SourceInfo, _crop: &CropPlan) -> FramePlan {
+pub fn plan_frame(src: &SourceInfo) -> FramePlan {
     let (dw, dh) = (src.display_width.max(2), src.display_height.max(2));
     let mut sar = src.sar_value();
     if src.rotation % 180 == 90 {
@@ -315,10 +387,32 @@ fn input_matrix(src: &SourceInfo) -> &'static str {
 pub struct VideoGraphIn<'a> {
     pub src: &'a SourceInfo,
     pub frame: FramePlan,
+    pub crop: &'a CropPlan,
     pub rate: Rate,
     pub mapper: ToneMapper,
     pub ass: &'a Path,
     pub fonts_dir: &'a Path,
+}
+
+/// Начало графа `blur`: размытый фон 1080×1920 (уменьшить → размыть → растянуть: размытие
+/// на малом размере дешёвое) + кадр целиком по ширине поверх. Нижний край кадра — над
+/// строкой субтитров (`blur_fg_bottom`), чтобы текст лежал на фоне и не закрывал лица.
+fn blur_chain(f: &FramePlan, p: &RenderParams) -> String {
+    let (bw, bh) = (p.width / 4, p.height / 4);
+    let fh = even_floor(f64::from(p.width) * f64::from(f.src_h) / f64::from(f.src_w.max(1)))
+        .min(p.height);
+    let top = p.blur_fg_bottom.saturating_sub(fh).min(p.height - fh) & !1;
+    format!(
+        "split=2[bg][fg];\
+         [bg]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=fast_bilinear,\
+         crop={bw}:{bh},boxblur={r}:2,eq=brightness={dim},scale={w}:{h}:flags=bilinear[bgs];\
+         [fg]scale={w}:{fh}:flags={sc}[fgs];[bgs][fgs]overlay=x=0:y={top},",
+        r = p.blur_radius,
+        dim = expr_num(-p.blur_dim),
+        w = p.width,
+        h = p.height,
+        sc = p.scaler,
+    )
 }
 
 /// Граф видео `[0:v]…[v]`. Возвращает и признак «HDR переведён в SDR».
@@ -328,18 +422,34 @@ pub fn video_graph(g: &VideoGraphIn<'_>, p: &RenderParams) -> (String, bool) {
     if let Some((w, h)) = f.square {
         s.push_str(&format!("scale={w}:{h}:flags={},setsar=1,", p.scaler));
     }
-    s.push_str(&format!(
-        "crop={}:{}:{}:{},",
-        f.crop_w, f.crop_h, f.crop_x, f.crop_y
-    ));
     let tone = tonemap_chain(g.src, g.mapper, p);
     let tonemapped = tone.is_some();
+    match g.crop {
+        CropPlan::Center => s.push_str(&format!(
+            "crop={}:{}:{}:{},",
+            f.crop_w, f.crop_h, f.crop_x, f.crop_y
+        )),
+        CropPlan::Track(keys) => s.push_str(&format!(
+            "crop=w={}:h={}:x='{}':y={},",
+            f.crop_w,
+            f.crop_h,
+            x_expr(keys, f.src_w - f.crop_w),
+            f.crop_y
+        )),
+        // Тонмаппинг до деления: дальше два потока.
+        CropPlan::Blur => {
+            if let Some(t) = &tone {
+                s.push_str(t);
+            }
+            s.push_str(&blur_chain(&f, p));
+        }
+    }
     let in_matrix = if tonemapped {
         "bt709"
     } else {
         input_matrix(g.src)
     };
-    if let Some(t) = tone {
+    if let (Some(t), false) = (tone, matches!(g.crop, CropPlan::Blur)) {
         s.push_str(&t);
     }
     s.push_str(&format!(
@@ -378,7 +488,7 @@ pub fn audio_prefix() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::pipeline::probe::{ColorInfo, ColorRange};
     use std::path::PathBuf;
@@ -413,7 +523,7 @@ mod tests {
     }
 
     fn crop(s: &SourceInfo) -> (u32, u32, u32, u32) {
-        let f = plan_frame(s, &CropPlan::Center);
+        let f = plan_frame(s);
         (f.crop_w, f.crop_h, f.crop_x, f.crop_y)
     }
 
@@ -445,7 +555,7 @@ mod tests {
         s.display_width = 1080;
         s.display_height = 1920;
         assert_eq!(crop(&s), (1080, 1920, 0, 0));
-        assert_eq!(plan_frame(&s, &CropPlan::Center).square, None);
+        assert_eq!(plan_frame(&s).square, None);
     }
 
     #[test]
@@ -453,7 +563,7 @@ mod tests {
         // PAL 16:9 анаморф: 720×576, SAR 64:45 → 1024×576.
         let mut s = src(720, 576);
         s.sar = Some("64:45".into());
-        let f = plan_frame(&s, &CropPlan::Center);
+        let f = plan_frame(&s);
         assert_eq!(f.square, Some((1024, 576)));
         assert_eq!((f.crop_w, f.crop_h, f.crop_x), (324, 576, 350));
         // После поворота на 90° SAR переворачивается: 576×720 с SAR 45:64 → 404×720.
@@ -461,13 +571,13 @@ mod tests {
         r.rotation = 270;
         r.display_width = 576;
         r.display_height = 720;
-        let f = plan_frame(&r, &CropPlan::Center);
+        let f = plan_frame(&r);
         assert_eq!(f.square, Some((404, 720)));
         assert_eq!((f.crop_w, f.crop_h), (404, 718));
         let p = RenderParams::default();
         assert!(f.upscaled(&p));
-        assert!(!plan_frame(&src(1920, 1080), &CropPlan::Center).upscaled(&p));
-        assert!(plan_frame(&src(1280, 720), &CropPlan::Center).upscaled(&p));
+        assert!(!plan_frame(&src(1920, 1080)).upscaled(&p));
+        assert!(plan_frame(&src(1280, 720)).upscaled(&p));
     }
 
     fn rate_of(r: &str, avg: &str) -> RatePlan {
@@ -525,13 +635,18 @@ mod tests {
     }
 
     fn graph(s: &SourceInfo, mapper: ToneMapper) -> (String, bool) {
+        graph_with(s, mapper, &CropPlan::Center)
+    }
+
+    fn graph_with(s: &SourceInfo, mapper: ToneMapper, crop: &CropPlan) -> (String, bool) {
         let p = RenderParams::default();
-        let frame = plan_frame(s, &CropPlan::Center);
+        let frame = plan_frame(s);
         let rate = target_rate(s, &p).rate;
         video_graph(
             &VideoGraphIn {
                 src: s,
                 frame,
+                crop,
                 rate,
                 mapper,
                 ass: &PathBuf::from(r"C:\Users\Иван Петров\John's jobs\x\subs\c01.ass"),
@@ -659,5 +774,191 @@ mod tests {
             ..FilterCaps::default()
         };
         assert_eq!(lp.tone_mapper(), ToneMapper::Libplacebo);
+    }
+
+    fn kf(t: f64, x: f64) -> Keyframe {
+        Keyframe { t, x }
+    }
+
+    #[test]
+    fn x_expr_is_flat_piecewise_linear() {
+        let keys = [
+            kf(0.0, 100.0),
+            kf(2.0, 100.0),
+            kf(4.0, 300.0),
+            kf(8.98, 300.0),
+            kf(8.981, 50.0),
+        ];
+        assert_eq!(
+            x_expr(&keys, 1314),
+            "clip(100+100*clip(t-2,0,2)-250000*clip(t-8.98,0,0.001),0,1314)"
+        );
+        assert_eq!(x_expr(&[], 1314), "657");
+    }
+
+    /// Вычислить `x_expr` так же, как ffmpeg (только `+`, `-`, `*`, `clip`).
+    fn eval_x(keys: &[Keyframe], t: f64) -> f64 {
+        let mut x = keys[0].x;
+        for w in keys.windows(2) {
+            let dt = w[1].t - w[0].t;
+            if dt > 0.0 {
+                x += (w[1].x - w[0].x) / dt * (t - w[0].t).clamp(0.0, dt);
+            }
+        }
+        x
+    }
+
+    #[test]
+    fn x_expr_matches_interpolation_and_jumps_between_frames() {
+        use crate::pipeline::facetrack::track::x_at;
+        let keys = [
+            kf(0.0, 600.0),
+            kf(1.5, 600.0),
+            kf(3.0, 450.5),
+            kf(9.98, 450.5),
+            kf(9.981, 1200.0),
+            kf(20.0, 1200.0),
+        ];
+        for i in 0..500 {
+            let t = f64::from(i) * 0.04;
+            assert!((eval_x(&keys, t) - x_at(&keys, t)).abs() < 1e-6, "t {t}");
+        }
+        // Кадры 25 к/с: 9,96 — старое положение, 10,0 — новое, промежуточных нет.
+        assert!((eval_x(&keys, 9.96) - 450.5).abs() < 1e-9);
+        assert!((eval_x(&keys, 10.0) - 1200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn x_expr_groups_long_chains() {
+        // 200 отрезков: ни одна цепочка «+…» не длиннее 32 слагаемых.
+        let keys: Vec<Keyframe> = (0..201)
+            .map(|i| kf(f64::from(i) * 0.1, f64::from(i % 7) * 10.0))
+            .collect();
+        let e = x_expr(&keys, 1314);
+        assert_eq!(e.matches("*clip(").count(), 200);
+        let mut depth_terms = vec![0usize];
+        for c in e.chars() {
+            match c {
+                '(' => depth_terms.push(0),
+                ')' => {
+                    depth_terms.pop();
+                }
+                '+' | '-' => *depth_terms.last_mut().unwrap() += 1,
+                _ => {}
+            }
+            assert!(depth_terms.iter().all(|n| *n <= 33), "{e}");
+        }
+        for i in 0..200 {
+            let t = f64::from(i) * 0.1 + 0.05;
+            assert!(
+                (eval_x(&keys, t) - crate::pipeline::facetrack::track::x_at(&keys, t)).abs() < 1e-6
+            );
+        }
+    }
+
+    #[test]
+    fn x_expr_length_on_busy_clip() {
+        // 30 с, движение каждые 0,5 с (60 отрезков) + 5 склеек: строка — единицы КБ.
+        let mut keys = Vec::new();
+        for i in 0..60 {
+            let t = f64::from(i) * 0.5;
+            keys.push(kf(t, 300.0 + 200.0 * (t * 1.3).sin()));
+        }
+        for c in [5.0, 10.0, 15.0, 20.0, 25.0] {
+            keys.push(kf(c + 0.0005, 1000.0));
+        }
+        keys.sort_by(|a, b| a.t.total_cmp(&b.t));
+        let e = x_expr(&keys, 1314);
+        assert!(e.len() < 4096, "{}", e.len());
+    }
+
+    #[test]
+    fn video_graph_track() {
+        let keys = vec![kf(0.0, 100.0), kf(2.0, 100.0), kf(4.0, 300.0)];
+        let (g, tm) = graph_with(&src(1920, 1080), ToneMapper::Zscale, &CropPlan::Track(keys));
+        assert!(!tm);
+        assert!(
+            g.starts_with(
+                "[0:v]crop=w=606:h=1080:x='clip(100+100*clip(t-2,0,2),0,1314)':y=0,\
+                 scale=1080:1920:flags=lanczos:"
+            ),
+            "{g}"
+        );
+    }
+
+    #[test]
+    fn video_graph_track_with_sar_and_hdr() {
+        let mut s = src(720, 576);
+        s.sar = Some("16:15".into());
+        let (g, _) = graph_with(
+            &s,
+            ToneMapper::Zscale,
+            &CropPlan::Track(vec![kf(0.0, 10.0)]),
+        );
+        assert!(
+            g.starts_with(
+                "[0:v]scale=768:576:flags=lanczos,setsar=1,crop=w=324:h=576:x='clip(10,0,444)':y=0,"
+            ),
+            "{g}"
+        );
+        let mut s = src(3840, 2160);
+        s.color = Some(ColorInfo {
+            space: Some("bt2020nc".into()),
+            primaries: Some("bt2020".into()),
+            transfer: Some("smpte2084".into()),
+            range: Some(ColorRange::Tv),
+            hdr: Some(Hdr::Pq),
+        });
+        let (g, tm) = graph_with(
+            &s,
+            ToneMapper::Zscale,
+            &CropPlan::Track(vec![kf(0.0, 10.0)]),
+        );
+        assert!(tm);
+        // Тонмаппинг — после кропа, как у центра.
+        let crop = g.find("crop=w=1214").unwrap();
+        let tone = g.find("zscale=tin=smpte2084").unwrap();
+        assert!(crop < tone, "{g}");
+    }
+
+    #[test]
+    fn video_graph_blur() {
+        let (g, tm) = graph_with(&src(1920, 1080), ToneMapper::Zscale, &CropPlan::Blur);
+        assert!(!tm);
+        assert_eq!(
+            g.split("scale=1080:1920:flags=lanczos:in_color_matrix")
+                .next()
+                .unwrap(),
+            "[0:v]split=2[bg][fg];\
+             [bg]scale=270:480:force_original_aspect_ratio=increase:flags=fast_bilinear,\
+             crop=270:480,boxblur=10:2,eq=brightness=-0.06,scale=1080:1920:flags=bilinear[bgs];\
+             [fg]scale=1080:606:flags=lanczos[fgs];[bgs][fgs]overlay=x=0:y=434,"
+        );
+        assert!(!g.contains("crop=606"));
+        assert!(g.ends_with("[v]"));
+
+        // HDR: тонмаппинг до деления на фон и кадр.
+        let mut s = src(3840, 2160);
+        s.color = Some(ColorInfo {
+            space: Some("bt2020nc".into()),
+            primaries: Some("bt2020".into()),
+            transfer: Some("arib-std-b67".into()),
+            range: Some(ColorRange::Tv),
+            hdr: Some(Hdr::Hlg),
+        });
+        let (g, tm) = graph_with(&s, ToneMapper::Zscale, &CropPlan::Blur);
+        assert!(tm);
+        assert!(
+            g.find("zscale=tin=arib-std-b67").unwrap() < g.find("split=2").unwrap(),
+            "{g}"
+        );
+        assert_eq!(g.matches("zscale=tin").count(), 1);
+
+        // Квадрат 1080×1080: кадр во всю ширину, низ у строки субтитров.
+        let (g, _) = graph_with(&src(1080, 1080), ToneMapper::Zscale, &CropPlan::Blur);
+        assert!(
+            g.contains("[fg]scale=1080:1080:flags=lanczos[fgs];[bgs][fgs]overlay=x=0:y=0,"),
+            "{g}"
+        );
     }
 }

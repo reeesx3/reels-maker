@@ -78,6 +78,12 @@ pub struct RenderParams {
     pub scaler: &'static str,
     /// Высота кропа меньше этой — предупреждение «апскейл».
     pub upscale_warn_below: u32,
+    /// `blur`: нижний край кадра поверх фона, px холста (строка субтитров — y 1100–1200).
+    pub blur_fg_bottom: u32,
+    /// `blur`: радиус `boxblur` на фоне в четверть размера (два прохода).
+    pub blur_radius: u32,
+    /// `blur`: на сколько затемнить фон (`eq=brightness`), 0–1.
+    pub blur_dim: f64,
     /// Потолок битрейта видео, кбит/с: при ≤ 30 fps и выше.
     pub maxrate_kbps: u32,
     pub maxrate_kbps_hfr: u32,
@@ -120,6 +126,9 @@ impl Default for RenderParams {
             min_fps: 23.0,
             scaler: "lanczos",
             upscale_warn_below: 1080,
+            blur_fg_bottom: 1040,
+            blur_radius: 10,
+            blur_dim: 0.06,
             maxrate_kbps: 12_000,
             maxrate_kbps_hfr: 16_000,
             bufsize_factor: 2.0,
