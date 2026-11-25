@@ -17,6 +17,28 @@ pub const LOG_FILE: &str = "job.log";
 /// Сколько последних строк stderr писать при ошибке.
 pub const STDERR_TAIL_LINES: usize = 50;
 
+/// Метка записи `job.log`: этап конвейера или работа вне конвейера (`proxy`, `edit`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogScope {
+    Stage(Stage),
+    Tag(&'static str),
+}
+
+impl LogScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stage(s) => s.as_str(),
+            Self::Tag(t) => t,
+        }
+    }
+}
+
+impl From<Stage> for LogScope {
+    fn from(s: Stage) -> Self {
+        Self::Stage(s)
+    }
+}
+
 #[derive(Debug)]
 pub struct JobLog {
     file: Mutex<Option<File>>,
@@ -38,6 +60,11 @@ impl JobLog {
     /// Одна запись: `2026-11-21 15:30:12.345Z [audio] текст`.
     pub fn write(&self, stage: Option<Stage>, text: &str) {
         self.write_tag(stage.map_or("job", Stage::as_str), text);
+    }
+
+    /// Запись с меткой этапа или работы вне конвейера.
+    pub fn write_scope(&self, scope: impl Into<LogScope>, text: &str) {
+        self.write_tag(scope.into().as_str(), text);
     }
 
     /// Запись с произвольной меткой (`[export] …`).
@@ -69,13 +96,13 @@ impl JobLog {
     /// Запуск с меткой (`c01: $ ffmpeg …`) — несколько процессов этапа идут параллельно.
     pub fn command_tagged<S: AsRef<OsStr>>(
         &self,
-        stage: Stage,
+        stage: impl Into<LogScope>,
         tag: Option<&str>,
         program: &str,
         args: &[S],
     ) {
-        self.write(
-            Some(stage),
+        self.write_scope(
+            stage,
             &format!("{}$ {program} {}", prefix(tag), format_args(args)),
         );
     }
@@ -87,7 +114,7 @@ impl JobLog {
 
     pub fn exit_tagged(
         &self,
-        stage: Stage,
+        stage: impl Into<LogScope>,
         tag: Option<&str>,
         code: Option<i32>,
         elapsed: Duration,
@@ -106,7 +133,7 @@ impl JobLog {
                 text.push_str(&tail);
             }
         }
-        self.write(Some(stage), &text);
+        self.write_scope(stage, &text);
     }
 }
 

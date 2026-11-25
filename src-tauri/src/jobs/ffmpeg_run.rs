@@ -7,8 +7,7 @@
 use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
-use super::log::{JobLog, tail_lines};
-use super::model::Stage;
+use super::log::{JobLog, LogScope, tail_lines};
 use super::stages::StageError;
 use crate::pipeline::progress::ProgressParser;
 use crate::sidecar::{CancellationToken, Output, Sidecar, SidecarError, Sidecars, SpawnOptions};
@@ -43,7 +42,8 @@ impl FfmpegError {
 pub struct FfmpegRun<'a> {
     pub sidecars: &'a Sidecars,
     pub log: &'a JobLog,
-    pub stage: Stage,
+    /// Метка в `job.log`: этап или работа вне конвейера (`proxy`, `edit`).
+    pub stage: LogScope,
     /// Метка в `job.log` (`c01`).
     pub tag: Option<&'a str>,
     pub cancel: CancellationToken,
@@ -82,7 +82,7 @@ impl FfmpegRun<'_> {
             .map_err(FfmpegError::Sidecar)?;
         let tag = self.prefix();
         self.log
-            .write(Some(self.stage), &format!("{tag}pid {}", proc.pid()));
+            .write_scope(self.stage, &format!("{tag}pid {}", proc.pid()));
 
         let mut aborted = None;
         let mut stalled = None;
@@ -137,12 +137,12 @@ impl FfmpegRun<'_> {
                 .unwrap_or_default();
             if let Some(e) = aborted {
                 self.log
-                    .write(Some(self.stage), &format!("{tag}процесс остановлен этапом"));
+                    .write_scope(self.stage, &format!("{tag}процесс остановлен этапом"));
                 return Err(FfmpegError::Aborted(e));
             }
             let after = stalled.unwrap_or_default();
-            self.log.write(
-                Some(self.stage),
+            self.log.write_scope(
+                self.stage,
                 &format!(
                     "{tag}процесс завис: {:.0} с без прогресса, убит\nstderr (хвост):\n{}",
                     after.as_secs_f64(),
@@ -169,7 +169,7 @@ impl FfmpegRun<'_> {
             }
             Err(SidecarError::Cancelled { .. }) => {
                 self.log
-                    .write(Some(self.stage), &format!("{tag}процесс убит: отмена"));
+                    .write_scope(self.stage, &format!("{tag}процесс убит: отмена"));
                 Err(FfmpegError::Cancelled)
             }
             Err(e) => Err(FfmpegError::Sidecar(e)),
@@ -180,6 +180,7 @@ impl FfmpegRun<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::model::Stage;
     use crate::test_util::{TempDir, sidecars};
 
     fn args(extra: &[&str]) -> Vec<OsString> {
@@ -210,7 +211,7 @@ mod tests {
         let run = FfmpegRun {
             sidecars: &sc,
             log: &log,
-            stage: Stage::Render,
+            stage: Stage::Render.into(),
             tag: Some("c07"),
             cancel: CancellationToken::new(),
             stall: Some(Duration::from_secs(5)),

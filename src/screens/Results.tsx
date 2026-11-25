@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ApiKeysDialog } from "../components/ApiKeysDialog";
+import { ClipEditor } from "../components/editor/ClipEditor";
 import { errorText, formatBytes } from "../lib/format";
 import {
   exportClips,
@@ -37,6 +38,8 @@ export function Results() {
   const [keysFor, setKeysFor] = useState<"retry" | "header" | null>(null);
   /** Видео сняты с экрана: перед перезапуском этапа WebView должен отпустить файлы `out/`. */
   const [released, setReleased] = useState(false);
+  /** Клип, открытый в редакторе. */
+  const [editing, setEditing] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!jobId) return;
@@ -297,6 +300,7 @@ export function Results() {
               item={item}
               released={released}
               onError={setActionError}
+              onEdit={() => setEditing(item.id)}
             />
           ))}
         </ul>
@@ -314,6 +318,9 @@ export function Results() {
         </p>
       )}
 
+      {editing && (
+        <ClipEditor jobId={job.jobId} clipId={editing} onClose={() => setEditing(null)} />
+      )}
       {keysFor && (
         <ApiKeysDialog
           onClose={closeKeys}
@@ -332,10 +339,12 @@ function ClipCard({
   item,
   released,
   onError,
+  onEdit,
 }: {
   item: JobResultItem;
   released: boolean;
   onError: (text: string) => void;
+  onEdit: () => void;
 }) {
   const target = item.exported ?? item.file;
 
@@ -375,6 +384,9 @@ function ClipCard({
       )}
       {item.status === "done" && (
         <div className="mt-auto flex flex-wrap gap-2">
+          <button type="button" onClick={onEdit} className="btn-primary flex-1 px-3 py-1.5">
+            Править
+          </button>
           <button
             type="button"
             onClick={() => void run(openPath)}

@@ -831,6 +831,127 @@ export const openUrl = (url: string): Promise<void> => invoke<void>("open_url", 
 /** Адрес файла `out/*.mp4` для `<video>` (asset protocol; другие пути не отдаются). */
 export const previewSrc = (path: string): string => convertFileSrc(path);
 
+// ---------------------------------------------------------------------------
+// Редактор клипа (этап 9)
+// ---------------------------------------------------------------------------
+
+/** Окно на шкале видео, с. */
+export interface TimeWindow {
+  start: number;
+  end: number;
+}
+
+/** Прокси клипа для превью (`proxy/<id>.mp4`): полный кадр в геометрии рендера, уменьшенный. */
+export interface ProxyInfo {
+  /** Абсолютный путь (asset protocol). */
+  file: string;
+  /** Окно исходника, которое покрывает прокси. */
+  window: TimeWindow;
+  width: number;
+  height: number;
+  /** Кадр рендера — координаты трека кропа. */
+  srcW: number;
+  srcH: number;
+}
+
+/** Слово строки субтитров превью на холсте 1080×1920. */
+export interface LayoutWord {
+  text: string;
+  /** Центр по горизонтали. */
+  x: number;
+  width: number;
+  scaleX: number;
+  /** Подсветка [on; off), с от начала клипа. */
+  on: number;
+  off: number;
+}
+
+export interface LayoutLine {
+  /** [start; end), с от начала клипа (те же сотые, что в ASS). */
+  start: number;
+  end: number;
+  words: LayoutWord[];
+  plate: { x: number; y: number; w: number; h: number } | null;
+}
+
+/** Стиль субтитров превью (размеры — на холсте). */
+export interface PreviewStyle {
+  id: SubtitleStyleId;
+  /** Файл шрифта — он же имя семейства `FontFace`. */
+  fontFile: string;
+  fontPath: string;
+  /** em в px холста. */
+  fontSize: number;
+  /** Высота строки (кегль ASS). */
+  cell: number;
+  text: string;
+  accent: string;
+  outline: number;
+  outlineColor: string;
+  shadow: number;
+  shadowColor: string;
+  blur: number;
+  bounce: { peak: number; upMs: number; endMs: number } | null;
+  plate: { color: string; radius: number } | null;
+  uppercase: boolean;
+  centerY: number;
+}
+
+/** Раскладка субтитров для превью — та же разбивка, что в ASS ролика. */
+export interface SubtitleLayout {
+  /** `null` — без субтитров. */
+  style: PreviewStyle | null;
+  lines: LayoutLine[];
+  canvasW: number;
+  canvasH: number;
+}
+
+export interface SourceGeom {
+  durationSec: number;
+  srcW: number;
+  srcH: number;
+  cropW: number;
+  cropH: number;
+  fps: number;
+}
+
+/** Кадрирование клипа так, как его сделает рендер. */
+export interface CropView {
+  mode: ClipCrop;
+  /** Левый край кропа по времени клипа; у `center` — одна точка. */
+  keyframes: TrackKeyframe[];
+  /** Параметры `blur` рендера (холст 1080×1920). */
+  blur: { fgBottom: number; radius: number; dim: number };
+}
+
+/** `get_clip_editor` — всё для редактора одним вызовом. */
+export interface ClipEditorData {
+  clip: Clip;
+  /** 1, 2, … — позиция в `clips.json`. */
+  index: number;
+  source: SourceGeom;
+  crop: CropView;
+  subtitles: SubtitleLayout;
+  /** `null` — прокси ещё нет (`ensureProxy`). */
+  proxy: ProxyInfo | null;
+  rendered: { file: string | null };
+}
+
+/** `style` — стиль субтитров вместо стиля задачи (превью другого стиля). */
+export const getClipEditor = (
+  jobId: string,
+  clipId: string,
+  style?: SubtitleStyleId,
+): Promise<ClipEditorData> =>
+  invoke<ClipEditorData>("get_clip_editor", { jobId, clipId, style: style ?? null });
+
+/** Прокси клипа: готовый или создать (ждёт готовности). */
+export const ensureProxy = (jobId: string, clipId: string): Promise<ProxyInfo> =>
+  invoke<ProxyInfo>("ensure_proxy", { jobId, clipId });
+
+/** Адрес файла программы для `<video>` / `FontFace` (asset protocol, только разрешённые пути). */
+export const assetSrc = (path: string): string => convertFileSrc(path);
+
 /** Модели whisper из таблицы приложения. */
 export const listModels = (): Promise<ModelInfo[]> => invoke<ModelInfo[]>("list_models");
 

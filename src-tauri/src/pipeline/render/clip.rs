@@ -18,8 +18,7 @@ use super::verify::{VerifyReport, VerifySpec, verify_file};
 use crate::hw::encoders::summarize_error;
 use crate::jobs::ffmpeg_run::{FfmpegError, FfmpegRun};
 use crate::jobs::fsio::{PART_SUFFIX, rename_with_retry, with_suffix};
-use crate::jobs::log::JobLog;
-use crate::jobs::model::Stage;
+use crate::jobs::log::{JobLog, LogScope};
 use crate::pipeline::probe::SourceInfo;
 use crate::sidecar::{CancellationToken, Sidecars};
 
@@ -30,7 +29,7 @@ const ENCODE_SHARE: f64 = 0.85;
 pub struct ClipEnv {
     pub sidecars: Sidecars,
     pub log: Arc<JobLog>,
-    pub stage: Stage,
+    pub stage: LogScope,
     pub source_path: PathBuf,
     pub source: SourceInfo,
     pub fonts_dir: PathBuf,
@@ -98,7 +97,7 @@ impl ClipEnv {
     }
 
     fn note(&self, tag: &str, text: &str) {
-        self.log.write(Some(self.stage), &format!("{tag}: {text}"));
+        self.log.write_scope(self.stage, &format!("{tag}: {text}"));
     }
 
     pub fn out_file(&self, id: &str) -> PathBuf {

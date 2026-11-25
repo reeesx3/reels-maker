@@ -1,4 +1,5 @@
 mod about;
+mod clips;
 mod commands;
 mod export;
 mod hw;
@@ -195,6 +196,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(llm);
     app.manage(FontsDir(fonts_dir));
     app.manage(facetrack_hub);
+    app.manage(clips::proxy::ProxyLocks::default());
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -233,6 +235,8 @@ macro_rules! handlers {
             commands::set_api_key,
             commands::test_api_key,
             commands::list_subtitle_styles,
+            commands::get_clip_editor,
+            commands::ensure_proxy,
             $($extra),*
         ]
     };

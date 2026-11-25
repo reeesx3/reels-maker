@@ -413,6 +413,72 @@ pub fn subtitle_fonts_dir(fonts: State<'_, crate::FontsDir>) -> String {
         .to_string()
 }
 
+// Этап 9: редактор клипа.
+
+/// Всё для редактора клипа одним вызовом.
+#[tauri::command]
+pub async fn get_clip_editor(
+    jobs: State<'_, JobManager>,
+    fonts: State<'_, crate::FontsDir>,
+    job_id: String,
+    clip_id: String,
+    style: Option<String>,
+) -> CmdResult<crate::clips::editor::ClipEditorData> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    let fonts_dir = fonts.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let set = crate::pipeline::subtitles::load_fonts(&fonts_dir)
+            .map_err(crate::clips::editor::stage_msg)?;
+        crate::clips::editor::build(&dir, &job, &clip_id, style.as_deref(), &set, &fonts_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Прокси клипа для превью: готовый или создать (ждёт готовности; параллельный вызов для
+/// того же клипа ждёт первый).
+#[tauri::command]
+pub async fn ensure_proxy(
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    locks: State<'_, crate::clips::proxy::ProxyLocks>,
+    job_id: String,
+    clip_id: String,
+) -> CmdResult<crate::clips::proxy::ProxyInfo> {
+    use crate::clips::editor::{base_bounds, stage_msg};
+    use crate::clips::proxy::{ProxyJob, ProxyParams, ensure};
+
+    let job = jobs.get_job(&job_id)?;
+    crate::jobs::store::check_source(&job)?;
+    let dir = jobs.job_dir(&job_id)?;
+    let clips = crate::pipeline::render::read_clips(&dir).map_err(stage_msg)?;
+    let clip = clips
+        .clips
+        .iter()
+        .find(|c| c.id == clip_id)
+        .ok_or_else(|| format!("Клипа {clip_id} нет в задаче"))?;
+    let source = crate::pipeline::render::read_source(&dir).map_err(stage_msg)?;
+    let log = crate::jobs::log::JobLog::open(&dir);
+    let params = ProxyParams::default();
+    let source_path = std::path::PathBuf::from(&job.source_path);
+    let pjob = ProxyJob {
+        sidecars: &sidecars,
+        log: &log,
+        job_dir: &dir,
+        source_path: &source_path,
+        source: &source,
+        fingerprint: job.source,
+        clip_id: &clip.id,
+        base: base_bounds(clip),
+        params: &params,
+        cancel: crate::sidecar::CancellationToken::new(),
+    };
+    ensure(&locks, &job_id, &pjob)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // Этапы 8–9: редактирование клипов и трека кадрирования.
 
 #[tauri::command]

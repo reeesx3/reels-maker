@@ -189,7 +189,7 @@ pub async fn extract_clip(
     let run = FfmpegRun {
         sidecars: &env.sidecars,
         log: &env.log,
-        stage: Stage::Facetrack,
+        stage: Stage::Facetrack.into(),
         tag: Some(&clip.id),
         cancel: cancel.clone(),
         stall: Some(std::time::Duration::from_secs(60)),

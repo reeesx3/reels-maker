@@ -29,7 +29,7 @@
         "img-src": "'self' data: asset: http://asset.localhost",
         "media-src": "'self' asset: http://asset.localhost",
         "connect-src": "'self' ipc: http://ipc.localhost",
-        "font-src": "'self'"
+        "font-src": "'self' asset: http://asset.localhost"
       },
       "devCsp": {
         "default-src": "'self'",
@@ -38,11 +38,16 @@
         "img-src": "'self' data: asset: http://asset.localhost",
         "media-src": "'self' asset: http://asset.localhost",
         "connect-src": "'self' ipc: http://ipc.localhost ws://localhost:1420",
-        "font-src": "'self'"
+        "font-src": "'self' asset: http://asset.localhost"
       },
       "assetProtocol": {
         "enable": true,
-        "scope": ["$APPLOCALDATA/jobs/*/out/*.mp4", "$APPLOCALDATA/jobs/*/frames/*/*.jpg"]
+        "scope": [
+          "$APPLOCALDATA/jobs/*/out/*.mp4",
+          "$APPLOCALDATA/jobs/*/frames/*/*.jpg",
+          "$APPLOCALDATA/jobs/*/proxy/*.mp4",
+          "$RESOURCE/fonts/*.ttf"
+        ]
       }
     }
   },

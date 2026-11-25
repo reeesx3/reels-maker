@@ -369,7 +369,7 @@ impl RenderStage {
             env: ClipEnv {
                 sidecars: ctx.sidecars.clone(),
                 log: ctx.log.clone(),
-                stage: Stage::Render,
+                stage: Stage::Render.into(),
                 source_path,
                 source,
                 fonts_dir: deps.fonts_dir.clone(),
