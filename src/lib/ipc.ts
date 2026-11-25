@@ -421,6 +421,10 @@ export interface JobState {
   stages: Record<Stage, StageStatus>;
   error?: StageFailure;
   options: JobOptions;
+  /** Длительность исходника, с (после `probe`). */
+  sourceDurationSec?: number;
+  /** Время этапов (и `"export"`) последнего успешного прохода, мс. */
+  stageMs?: Partial<Record<Stage | "export", number>>;
 }
 
 /**
@@ -1156,6 +1160,23 @@ export interface ClipEvent {
 }
 
 export const CLIP_EVENT = "clip://progress";
+
+/** Превью куска для «Добавить клип». */
+export const ensureProxyRange = (
+  jobId: string,
+  start: number,
+  end: number,
+): Promise<{ proxy: ProxyInfo; source: SourceGeom & { centerX: number; maxX: number } }> =>
+  invoke("ensure_proxy_range", { jobId, start, end });
+
+/** Что сейчас обрабатывается. */
+export interface Busy {
+  jobId: string;
+  fileName: string;
+  kind: "pipeline" | "rerender";
+}
+
+export const getBusy = (): Promise<Busy | null> => invoke<Busy | null>("get_busy");
 
 export const onClipProgress = (handler: (e: ClipEvent) => void): Promise<UnlistenFn> =>
   listen<ClipEvent>(CLIP_EVENT, (e) => handler(e.payload));

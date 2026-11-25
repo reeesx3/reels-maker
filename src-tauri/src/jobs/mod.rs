@@ -118,6 +118,16 @@ struct Inner {
     serial: AtomicU64,
 }
 
+/// Занятость для UI (`get_busy`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Busy {
+    pub job_id: String,
+    pub file_name: String,
+    /// `"pipeline"` — обработка, `"rerender"` — обновление роликов.
+    pub kind: &'static str,
+}
+
 /// Что занимает слот «одна обработка за раз».
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RunKind {
@@ -283,6 +293,18 @@ impl JobManager {
 
     fn running_id(&self) -> Option<String> {
         lock(&self.inner.running).as_ref().map(|r| r.job_id.clone())
+    }
+
+    /// Что занимает слот «одна обработка за раз»: задача, имя файла, вид работы.
+    pub fn busy(&self) -> Option<Busy> {
+        lock(&self.inner.running).as_ref().map(|r| Busy {
+            job_id: r.job_id.clone(),
+            file_name: r.file_name.clone(),
+            kind: match r.kind {
+                RunKind::Pipeline => "pipeline",
+                RunKind::Rerender => "rerender",
+            },
+        })
     }
 
     /// Идёт конвейер этой задачи (не перерендер клипов).

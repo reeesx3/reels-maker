@@ -306,3 +306,70 @@ pub fn rerender_clips(
 pub fn cancel_rerender(jobs: State<'_, JobManager>, job_id: String, clip_id: Option<String>) {
     jobs.cancel_rerender(&job_id, clip_id.as_deref());
 }
+
+/// Что сейчас обрабатывается (обработка задачи или обновление роликов); `null` — ничего.
+#[tauri::command]
+pub fn get_busy(jobs: State<'_, JobManager>) -> Option<crate::jobs::Busy> {
+    jobs.busy()
+}
+
+/// Превью куска для «Добавить клип»: прокси окна выбора (`proxy/_add.mp4`) и геометрия кадра.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RangePreview {
+    pub proxy: crate::clips::proxy::ProxyInfo,
+    pub source: crate::clips::editor::SourceGeom,
+}
+
+#[tauri::command]
+pub async fn ensure_proxy_range(
+    jobs: State<'_, JobManager>,
+    cache: State<'_, EditCache>,
+    sidecars: State<'_, crate::sidecar::Sidecars>,
+    locks: State<'_, crate::clips::proxy::ProxyLocks>,
+    job_id: String,
+    start: f64,
+    end: f64,
+) -> CmdResult<RangePreview> {
+    use crate::clips::proxy::{ProxyJob, ProxyParams, ensure};
+    if !(start.is_finite() && end.is_finite() && end > start) {
+        return Err("Неверный кусок".into());
+    }
+    let job = jobs.get_job(&job_id)?;
+    crate::jobs::store::check_source(&job)?;
+    let dir = jobs.job_dir(&job_id)?;
+    let data = cache.job_data(&dir)?;
+    let log = crate::jobs::log::JobLog::open(&dir);
+    let params = ProxyParams {
+        margin_sec: 2.0,
+        ..ProxyParams::default()
+    };
+    let source_path = std::path::PathBuf::from(&job.source_path);
+    let pj = ProxyJob {
+        sidecars: &sidecars,
+        log: &log,
+        job_dir: &dir,
+        source_path: &source_path,
+        source: &data.source,
+        fingerprint: job.source,
+        clip_id: "_add",
+        base: (start, end),
+        params: &params,
+        cancel: crate::sidecar::CancellationToken::new(),
+        low_priority: false,
+    };
+    let proxy = ensure(&locks, &job_id, &pj).await.map_err(|e| e.to_string())?;
+    let f = &data.frame;
+    Ok(RangePreview {
+        proxy,
+        source: crate::clips::editor::SourceGeom {
+            duration_sec: data.duration(),
+            src_w: f.src_w,
+            src_h: f.src_h,
+            crop_w: f.crop_w,
+            crop_h: f.crop_h,
+            center_x: f64::from(f.crop_x),
+            max_x: data.max_x(),
+        },
+    })
+}

@@ -18,6 +18,10 @@ export function ClipEditor({
   jobId: string;
   clipId: string;
   onClose: () => void;
+  /** Идёт обработка другой задачи — «Применить» недоступно (полный редактор — следующий шаг). */
+  busy?: unknown;
+  sourceProblem?: string | null;
+  onApply?: (clipId: string) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const api = useRef<PlayerApi | null>(null);

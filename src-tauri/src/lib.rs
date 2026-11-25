@@ -275,6 +275,8 @@ macro_rules! handlers {
             commands::set_style_for_all,
             commands::rerender_clips,
             commands::cancel_rerender,
+            commands::get_busy,
+            commands::ensure_proxy_range,
             $($extra),*
         ]
     };
