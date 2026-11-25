@@ -14,3 +14,6 @@ src-tauri/src/pipeline/highlights/fixtures/
 
 # Генерирует cargo run --example render_args — храним как есть
 scripts/render-check/render-args.json
+
+# Копия WASM MediaPipe из node_modules
+public/mediapipe/wasm/

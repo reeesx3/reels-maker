@@ -370,6 +370,9 @@ function ClipCard({
         {item.sizeBytes != null && ` · ${formatBytes(item.sizeBytes)}`} · оценка {item.score} ·{" "}
         {PROVIDER_LABELS[item.provider]}
       </p>
+      {item.status === "done" && item.crop === "blur" && (
+        <p className="text-xs text-sky-300">Лицо не найдено — размытый фон</p>
+      )}
       {item.status === "done" && (
         <div className="mt-auto flex flex-wrap gap-2">
           <button

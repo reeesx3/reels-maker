@@ -21,11 +21,8 @@ export const STAGE_LABELS: Record<Stage, string> = {
 /** Строка копирования в папку на экране прогресса (не этап конвейера). */
 export const EXPORT_LABEL = "Копирование в папку";
 
-/**
- * Этапы на экране прогресса. `facetrack` до этапа 8 — мгновенная заглушка (кроп по центру):
- * строка с мгновенной галочкой была бы шумом.
- */
-export const VISIBLE_STAGES: readonly Stage[] = STAGES.filter((s) => s !== "facetrack");
+/** Этапы на экране прогресса — все. */
+export const VISIBLE_STAGES: readonly Stage[] = STAGES;
 
 export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
   idle: "Не запущена",

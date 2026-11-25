@@ -17,11 +17,13 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use super::events::MemEvents;
-use super::stages::StubConfig;
 use super::*;
 use crate::export::manifest;
 use crate::hw::{HwInfo, HwProvider};
 use crate::models::ModelManager;
+use crate::pipeline::facetrack::model::{ClipCrop, FaceBox};
+use crate::pipeline::facetrack::source::fake::{Behavior, FakeFaceSource};
+use crate::pipeline::facetrack::stage::{FacetrackDebug, FacetrackDeps};
 use crate::pipeline::highlights::HighlightDeps;
 use crate::pipeline::highlights::params::HighlightParams;
 use crate::pipeline::highlights::run::{Force, LlmSettings, Session};
@@ -119,8 +121,20 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
     );
     llm.force = Some(Force::Heuristic);
     let fonts = crate::pipeline::subtitles::fonts::repo_fonts_dir();
+    // «Лицо» слева от центра на всех кадрах: все клипы — трек.
+    let faces = FakeFaceSource::new(
+        Behavior::Answer,
+        Arc::new(|_, _| {
+            vec![FaceBox {
+                x: 0.25,
+                y: 0.2,
+                w: 0.1,
+                h: 0.18,
+                score: 0.9,
+            }]
+        }),
+    );
     let pipeline = Pipeline::standard(
-        &StubConfig::default(),
         TranscribeDeps {
             hw: hw.clone(),
             models: Arc::new(ModelManager::new(
@@ -140,6 +154,11 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
         HighlightDeps {
             llm,
             params: HighlightParams::default(),
+        },
+        FacetrackDeps {
+            source: faces,
+            params: Default::default(),
+            debug: FacetrackDebug::default(),
         },
         SubtitleDeps {
             fonts_dir: fonts.clone(),
@@ -264,6 +283,31 @@ async fn standard_pipeline_with_export_and_reexport() {
     let log = std::fs::read_to_string(m.job_dir(&job.job_id).unwrap().join(log::LOG_FILE)).unwrap();
     assert!(log.contains("итог: готово"), "{log}");
     assert!(log.contains("моменты: heuristic"), "{log}");
+    // Кадрирование: трек у каждого ролика.
+    let result = result::build(
+        m.get_job(&job.job_id).unwrap(),
+        &m.job_dir(&job.job_id).unwrap(),
+    );
+    let render = result.render.expect("render.json");
+    assert!(
+        render.clips.iter().all(|c| c.crop == Some(ClipCrop::Track)),
+        "{:?}
+{}",
+        render.clips.iter().map(|c| c.crop).collect::<Vec<_>>(),
+        log.lines()
+            .filter(|l| l.contains("[facetrack]") || l.contains("кадрирование"))
+            .filter(|l| !l.contains("$ ffmpeg"))
+            .collect::<Vec<_>>()
+            .join(
+                "
+"
+            )
+    );
+    assert!(
+        render.warnings.iter().all(|w| !w.contains("Кадрирование")),
+        "{:?}",
+        render.warnings
+    );
 
     // Пользователь поправил первый ролик и положил свой файл.
     let edited = PathBuf::from(&first.files[0].path);

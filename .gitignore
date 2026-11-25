@@ -33,3 +33,6 @@ src-tauri/binaries/.download/
 
 # Реальные видео для ручной проверки (этап 3)
 test-videos/
+
+# WASM MediaPipe — копирует scripts/copy-mediapipe.mjs из node_modules (этап 8)
+public/mediapipe/wasm/

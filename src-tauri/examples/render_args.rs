@@ -94,11 +94,12 @@ fn main() {
     let p = RenderParams::default();
     let src = source();
     let rate = target_rate(&src, &p).rate;
-    let frame = plan_frame(&src, &CropPlan::Center);
+    let frame = plan_frame(&src);
     let (vgraph, _) = video_graph(
         &VideoGraphIn {
             src: &src,
             frame,
+            crop: &CropPlan::Center,
             rate,
             mapper: ToneMapper::Zscale,
             ass: Path::new("test.ass"),

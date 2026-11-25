@@ -15,6 +15,7 @@ use crate::hw::{HwInfo, HwService};
 use crate::jobs::JobManager;
 use crate::jobs::model::{JobOptions, JobState, Stage};
 use crate::models::{ModelError, ModelInfo, ModelManager, ModelSpec};
+use crate::pipeline::facetrack::source::{FacesPayload, FacetrackHub, RequestEvent, SourceEvent};
 use crate::pipeline::highlights::run::LlmSettings;
 #[cfg(debug_assertions)]
 use crate::pipeline::transcribe::backend::{GpuRecord, GpuStateStore};
@@ -344,6 +345,33 @@ pub async fn export_clip_preview(
     .map(|p| p.display().to_string())
 }
 
+/// Только debug: извлечь кадры всех клипов задачи шириной `width` в
+/// `frames/<clipId><suffix>/` (замеры моделей и размеров кадра на этапе 8).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn facetrack_extract(
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    job_id: String,
+    width: u32,
+    suffix: Option<String>,
+) -> CmdResult<Vec<crate::pipeline::facetrack::extract::Extracted>> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    let suffix = suffix.unwrap_or_default();
+    if suffix.contains(['/', '\\', '.']) {
+        return Err("недопустимый суффикс".into());
+    }
+    crate::pipeline::facetrack::debug_extract(
+        &sidecars,
+        &dir,
+        std::path::Path::new(&job.source_path),
+        width,
+        &suffix,
+    )
+    .await
+}
+
 /// Пресеты стиля субтитров (экран Import, этап 9).
 #[tauri::command]
 pub fn list_subtitle_styles() -> Vec<crate::pipeline::subtitles::styles::SubtitleStyleInfo> {
@@ -393,10 +421,96 @@ pub fn update_clip(job_id: String, clip: Value) -> CmdResult<()> {
     not_implemented("8-9")
 }
 
+/// Рамки лиц клипа от детектора (этап `facetrack`). Ответ устаревшего запуска (чужой
+/// `runId`) — ошибка «Устаревший запуск…», фронтенд её игнорирует.
 #[tauri::command]
-pub fn save_track(job_id: String, track: Value) -> CmdResult<()> {
-    let _ = (job_id, track);
-    not_implemented("8-9")
+pub fn save_faces(
+    hub: State<'_, Arc<FacetrackHub>>,
+    job_id: String,
+    run_id: String,
+    clip_id: String,
+    faces: FacesPayload,
+) -> CmdResult<()> {
+    hub.deliver(&job_id, &run_id, SourceEvent::Faces { clip_id, faces })
+}
+
+/// Прогресс детекции клипа (и «пульс» для таймаута этапа) или ошибка детектора
+/// (`error` по-русски: дальше этап не ждёт, клипы без трека — по центру).
+#[tauri::command]
+pub fn facetrack_progress(
+    hub: State<'_, Arc<FacetrackHub>>,
+    job_id: String,
+    run_id: String,
+    clip_id: String,
+    done: u32,
+    error: Option<String>,
+) -> CmdResult<()> {
+    let ev = match error {
+        Some(reason) => SourceEvent::Failed { reason },
+        None => SourceEvent::Progress { clip_id, done },
+    };
+    hub.deliver(&job_id, &run_id, ev)
+}
+
+/// Необработанные запросы текущего сеанса детекции (`null` — этап не ждёт фронтенд).
+#[tauri::command]
+pub fn facetrack_pending(hub: State<'_, Arc<FacetrackHub>>) -> Option<RequestEvent> {
+    hub.pending()
+}
+
+/// Только debug: трек, сырые рамки и кадры клипа (`FacetrackDev`).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn get_track(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+    clip_id: String,
+) -> CmdResult<crate::pipeline::facetrack::debug::TrackView> {
+    let dir = jobs.job_dir(&job_id)?;
+    crate::pipeline::facetrack::debug::get_track(&dir, &clip_id)
+}
+
+/// Только debug: пересчитать трек по сохранённым рамкам (без детекции) с подменой
+/// параметров и записать `track/<clipId>.json`.
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn recompute_track(
+    jobs: State<'_, JobManager>,
+    job_id: String,
+    clip_id: String,
+    params: Option<crate::pipeline::facetrack::debug::TrackParamsPatch>,
+) -> CmdResult<crate::pipeline::facetrack::debug::TrackView> {
+    if jobs.is_running() {
+        return Err("Идёт обработка — пересчёт трека после неё".into());
+    }
+    let dir = jobs.job_dir(&job_id)?;
+    crate::pipeline::facetrack::debug::recompute_track(&dir, &clip_id, &params.unwrap_or_default())
+}
+
+/// Только debug: превью 360p с рамкой кропа поверх полного кадра → путь. Файл сразу
+/// добавляется в область asset protocol (только в debug-сборке).
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub async fn export_track_preview(
+    app: AppHandle,
+    jobs: State<'_, JobManager>,
+    sidecars: State<'_, Sidecars>,
+    job_id: String,
+    clip_id: String,
+) -> CmdResult<String> {
+    let job = jobs.get_job(&job_id)?;
+    let dir = jobs.job_dir(&job_id)?;
+    let path = crate::pipeline::facetrack::debug::export_track_preview(
+        &sidecars,
+        &dir,
+        std::path::Path::new(&job.source_path),
+        &clip_id,
+    )
+    .await?;
+    app.asset_protocol_scope()
+        .allow_file(&path)
+        .map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
 }
 
 // Этап 7: результаты, экспорт, Проводник и браузер.

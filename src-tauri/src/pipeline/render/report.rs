@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::encoder::Encoder;
 use super::loudness::LoudnessReport;
+use crate::pipeline::facetrack::model::ClipCrop;
 use crate::pipeline::probe::Hdr;
 
 pub const OUT_DIR: &str = "out";
@@ -50,6 +51,9 @@ pub struct ClipReport {
     pub hdr: Option<Hdr>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tonemapped: Option<bool>,
+    /// Кадрирование: центр, трек лица или размытый фон (этап 8; у старых отчётов нет).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub crop: Option<ClipCrop>,
     /// Время рендера клипа, включая замер громкости.
     pub ms: u64,
     /// По-русски; подробности — в `job.log`.
@@ -73,6 +77,7 @@ impl ClipReport {
             loudness: None,
             hdr: None,
             tonemapped: None,
+            crop: None,
             ms,
             error: Some(message.into()),
         }
@@ -119,6 +124,7 @@ mod tests {
             }),
             hdr: None,
             tonemapped: Some(false),
+            crop: Some(ClipCrop::Track),
             ms: 7400,
             error: None,
         };
@@ -136,7 +142,7 @@ mod tests {
         let json = serde_json::to_string(&r).unwrap();
         assert_eq!(
             json,
-            r#"{"schemaVersion":1,"createdAt":1,"encoder":"h264_amf","parallel":3,"warnings":["Часть роликов сделана на libx264"],"clips":[{"id":"c01","status":"done","file":"out/c01.mp4","encoder":"h264_amf","width":1080,"height":1920,"fps":"30000/1001","durationSec":22.62,"sizeBytes":8400000,"bitrate":2970000,"loudness":{"mode":"dynamic","inputI":-25.2,"outputI":-14.3,"truePeak":-2.0},"hdr":null,"tonemapped":false,"ms":7400},{"id":"c02","status":"error","hdr":null,"ms":1200,"error":"Ролик получился без звука"}]}"#
+            r#"{"schemaVersion":1,"createdAt":1,"encoder":"h264_amf","parallel":3,"warnings":["Часть роликов сделана на libx264"],"clips":[{"id":"c01","status":"done","file":"out/c01.mp4","encoder":"h264_amf","width":1080,"height":1920,"fps":"30000/1001","durationSec":22.62,"sizeBytes":8400000,"bitrate":2970000,"loudness":{"mode":"dynamic","inputI":-25.2,"outputI":-14.3,"truePeak":-2.0},"hdr":null,"tonemapped":false,"crop":"track","ms":7400},{"id":"c02","status":"error","hdr":null,"ms":1200,"error":"Ролик получился без звука"}]}"#
         );
         let back: RenderReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back, r);

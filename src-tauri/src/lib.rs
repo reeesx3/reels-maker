@@ -18,14 +18,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use hw::HwService;
 use jobs::events::TauriEvents;
-use jobs::stages::{Pipeline, StubConfig};
+use jobs::stages::Pipeline;
 use jobs::store::JobStore;
 use jobs::{JobHooks, JobManager};
 use models::ModelManager;
+use pipeline::facetrack::params::FacetrackParams;
+use pipeline::facetrack::source::{FacetrackHub, WebviewFaceSource};
+use pipeline::facetrack::stage::{FacetrackDebug, FacetrackDeps};
 use pipeline::highlights::HighlightDeps;
 use pipeline::highlights::params::HighlightParams;
 use pipeline::highlights::run::{LlmSettings, Session};
@@ -74,6 +77,15 @@ pub mod render_api {
     pub use crate::pipeline::render::params::RenderParams;
 }
 
+/// Только для `examples/facetrack_eval.rs`: пересчёт треков по сохранённым рамкам лиц
+/// (`track/<clipId>.faces.json`) без детекции — калибровка параметров траектории.
+#[doc(hidden)]
+pub mod facetrack_api {
+    pub use crate::pipeline::facetrack::model::{FacesFile, TrackMode};
+    pub use crate::pipeline::facetrack::params::TrackParams;
+    pub use crate::pipeline::facetrack::track::{Geometry, TrackInput, compute_track};
+}
+
 /// Папка вшитых шрифтов субтитров (`<resource_dir>/fonts`) — для команд.
 #[derive(Debug, Clone)]
 pub struct FontsDir(pub std::path::PathBuf);
@@ -113,12 +125,12 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let events = Arc::new(TauriEvents::new(app.handle().clone()));
+    let facetrack_hub = Arc::new(FacetrackHub::default());
     let jobs = JobManager::with_hooks(
         JobStore::new(jobs_root),
         sidecars.clone(),
         events.clone(),
         Pipeline::standard(
-            &StubConfig::from_env(),
             TranscribeDeps {
                 hw: hw.clone(),
                 models: models.clone(),
@@ -131,6 +143,21 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             HighlightDeps {
                 llm: llm.clone(),
                 params: HighlightParams::default(),
+            },
+            FacetrackDeps {
+                source: Arc::new(WebviewFaceSource {
+                    hub: facetrack_hub.clone(),
+                    emit: {
+                        let app = app.handle().clone();
+                        Arc::new(move |name, payload| {
+                            if let Err(e) = app.emit(name, payload) {
+                                eprintln!("[facetrack] {name}: {e}");
+                            }
+                        })
+                    },
+                }),
+                params: FacetrackParams::default(),
+                debug: FacetrackDebug::from_env(),
             },
             SubtitleDeps {
                 fonts_dir: fonts_dir.clone(),
@@ -167,6 +194,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(api_keys);
     app.manage(llm);
     app.manage(FontsDir(fonts_dir));
+    app.manage(facetrack_hub);
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -188,7 +216,9 @@ macro_rules! handlers {
             commands::list_jobs,
             commands::delete_job,
             commands::update_clip,
-            commands::save_track,
+            commands::save_faces,
+            commands::facetrack_progress,
+            commands::facetrack_pending,
             commands::export_clips,
             commands::get_job_result,
             commands::open_path,
@@ -260,6 +290,10 @@ pub fn run() {
         commands::export_clip_preview,
         commands::export_subtitle_preview,
         commands::subtitle_fonts_dir,
+        commands::facetrack_extract,
+        commands::get_track,
+        commands::recompute_track,
+        commands::export_track_preview,
     ]);
     #[cfg(not(debug_assertions))]
     let builder = builder.invoke_handler(handlers![]);

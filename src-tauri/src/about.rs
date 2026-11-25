@@ -19,6 +19,25 @@ struct Versions {
     whisper: WhisperVersions,
     whisper_vad: VadVersions,
     fonts: Vec<FontVersion>,
+    mediapipe: MediapipeVersions,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediapipeVersions {
+    name: String,
+    package: String,
+    version: String,
+    source_url: String,
+    license: String,
+    model: MediapipeModel,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MediapipeModel {
+    name: String,
+    url: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,12 +114,13 @@ pub struct AboutInfo {
 }
 
 /// Файлы в `resources/licenses/` в порядке показа.
-const LICENSE_FILES: [(&str, &str); 7] = [
+const LICENSE_FILES: [(&str, &str); 8] = [
     ("NOTICE.txt", "Сторонние программы"),
     ("GPL-3.0.txt", "GNU GPL версии 3 (FFmpeg)"),
     ("GPL-2.0.txt", "GNU GPL версии 2 (x264)"),
     ("whisper.cpp-MIT.txt", "MIT (whisper.cpp)"),
     ("silero-vad-MIT.txt", "MIT (Silero VAD)"),
+    ("MediaPipe-Apache-2.0.txt", "Apache 2.0 (MediaPipe)"),
     ("Montserrat-OFL.txt", "SIL OFL 1.1 (шрифт Montserrat)"),
     ("Inter-OFL.txt", "SIL OFL 1.1 (шрифт Inter)"),
 ];
@@ -162,6 +182,19 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
                 .is_file(),
         },
     ];
+    list.push(Component {
+        name: v.mediapipe.name,
+        version: format!(
+            "{} {}; {}",
+            v.mediapipe.package, v.mediapipe.version, v.mediapipe.model.name
+        ),
+        license: v.mediapipe.license,
+        source_url: v.mediapipe.source_url,
+        build: "WASM и модель внутри программы (без сети)".into(),
+        build_url: Some(v.mediapipe.model.url),
+        // Файлы встроены в фронтенд приложения.
+        found: true,
+    });
     list.extend(fonts);
     list
 }
@@ -222,6 +255,30 @@ mod tests {
     }
 
     #[test]
+    fn mediapipe_versions_match_package_and_model() {
+        use sha2::{Digest, Sha256};
+        let v = versions();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let pkg: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(root.join("package.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            pkg["dependencies"]["@mediapipe/tasks-vision"].as_str(),
+            Some(v.mediapipe.version.as_str()),
+            "версия в package.json и binaries/versions.json"
+        );
+        let raw: serde_json::Value = serde_json::from_str(VERSIONS_JSON).unwrap();
+        let model = &raw["mediapipe"]["model"];
+        let bytes =
+            std::fs::read(root.join("public").join(model["file"].as_str().unwrap())).unwrap();
+        assert_eq!(bytes.len() as u64, model["size"].as_u64().unwrap());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&bytes)),
+            model["sha256"].as_str().unwrap()
+        );
+    }
+
+    #[test]
     fn fonts_in_repo_are_found() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts");
         let list = components(&Sidecars::new(dir.join("нет")), &dir);
@@ -231,6 +288,10 @@ mod tests {
             .collect();
         assert_eq!(fonts.len(), 3);
         assert!(fonts.iter().all(|c| c.found && c.license == "OFL-1.1"));
+        assert!(
+            list.iter()
+                .any(|c| c.name.starts_with("MediaPipe") && c.license == "Apache-2.0")
+        );
     }
 
     #[test]
@@ -243,10 +304,13 @@ mod tests {
         assert!(texts[2].text.contains("Version 2"));
         assert!(texts[3].text.contains("MIT License"));
         assert!(texts[4].text.contains("Silero Team"));
-        assert!(texts[5].text.contains("Open Font License, Version 1.1"));
-        assert!(texts[5].text.contains("Montserrat"));
+        assert!(texts[5].text.contains("Apache License"));
+        assert!(texts[5].text.contains("Version 2.0, January 2004"));
         assert!(texts[6].text.contains("Open Font License, Version 1.1"));
-        assert!(texts[6].text.contains("Inter"));
+        assert!(texts[6].text.contains("Montserrat"));
+        assert!(texts[7].text.contains("Open Font License, Version 1.1"));
+        assert!(texts[7].text.contains("Inter"));
+        assert!(texts[0].text.contains("MediaPipe"));
     }
 
     #[test]

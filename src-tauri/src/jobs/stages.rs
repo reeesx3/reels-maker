@@ -6,11 +6,9 @@
 //! этапа нет.
 //!
 //! Заметки на будущее:
-//! - `facetrack` (этап 8) считается в WebView, а не в Rust. Его раннер будет ждать, пока
-//!   фронтенд пришлёт `save_track` по всем клипам: `run` возвращает future, которая может
-//!   ждать внешнего сигнала (например, `tokio::sync::Notify`/`watch` в состоянии этапа)
-//!   вместе с `ctx.cancel`. Поэтому `run` — future без ограничений по времени, а отмена
-//!   приходит через токен.
+//! - `facetrack` (этап 8): детекция лиц идёт в WebView, раннер ждёт ответы фронтенда
+//!   (`pipeline::facetrack::source`) вместе с `ctx.cancel` и таймаутом; `run` — future без
+//!   ограничений по времени, отмена приходит через токен.
 //! - `render` (этап 6) запустит несколько ffmpeg параллельно под одним `ctx.cancel`
 //!   (дочерние токены), у каждого клипа будет свой прогресс.
 
@@ -22,10 +20,12 @@ use std::sync::Arc;
 
 use super::events::Progress;
 use super::ffmpeg_run::{FfmpegError, FfmpegRun};
+#[cfg(test)]
 use super::fsio::write_output;
 use super::log::JobLog;
 use super::model::{FailureCode, JobState, Stage};
 use crate::pipeline::audio::AudioStage;
+use crate::pipeline::facetrack::stage::{FacetrackDeps, FacetrackStage};
 use crate::pipeline::highlights::{HighlightDeps, HighlightStage};
 use crate::pipeline::probe::ProbeStage;
 use crate::pipeline::render::{RenderDeps, RenderStage};
@@ -170,31 +170,15 @@ impl StageCtx {
     }
 }
 
-/// Настройки заглушек. Читаются из окружения один раз при старте; тесты передают их
-/// напрямую (переменные окружения в параллельных тестах мешали бы друг другу).
+/// Настройки заглушек (только тесты механики задач).
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StubConfig {
-    /// Длительность одного этапа-заглушки (`REELS_STUB_SEC`). `None` (по умолчанию) —
-    /// заглушка проходит мгновенно: только пишет маркер, без ffmpeg.
+    /// Длительность одного этапа-заглушки. `None` (по умолчанию) — заглушка проходит
+    /// мгновенно: только пишет маркер, без ffmpeg.
     pub sec: Option<f64>,
-    /// Только debug: этап, который падает на середине (`REELS_STUB_FAIL=<stage>`).
+    /// Этап, который падает на середине.
     pub fail: Option<Stage>,
-}
-
-impl StubConfig {
-    pub fn from_env() -> Self {
-        let sec = std::env::var("REELS_STUB_SEC")
-            .ok()
-            .and_then(|v| v.trim().replace(',', ".").parse::<f64>().ok())
-            .filter(|s| s.is_finite() && *s > 0.0);
-        #[cfg(debug_assertions)]
-        let fail = std::env::var("REELS_STUB_FAIL")
-            .ok()
-            .and_then(|v| Stage::parse(v.trim()));
-        #[cfg(not(debug_assertions))]
-        let fail = None;
-        Self { sec, fail }
-    }
 }
 
 /// Заглушка этапа. Без `sec` — мгновенно пишет маркер (так `facetrack` проходит в
@@ -203,11 +187,13 @@ impl StubConfig {
 /// генерацию в реальном времени: без него `testsrc2` считается в ~150 раз быстрее, а
 /// `-re` с lavfi делает начальный рывок на ~0,5 с. `-stats_period 0.25` — 4 обновления
 /// прогресса в секунду. В конце атомарно пишется маркер `stub-<stage>.txt`.
+#[cfg(test)]
 pub struct StubStage {
     stage: Stage,
     cfg: StubConfig,
 }
 
+#[cfg(test)]
 impl StubStage {
     pub fn new(stage: Stage, cfg: StubConfig) -> Self {
         Self { stage, cfg }
@@ -244,6 +230,7 @@ impl StubStage {
     }
 }
 
+#[cfg(test)]
 impl StageRunner for StubStage {
     fn stage(&self) -> Stage {
         self.stage
@@ -300,17 +287,17 @@ impl Pipeline {
         Self { runners }
     }
 
-    /// Пайплайн приложения: настоящие probe, audio, transcribe, highlights, subtitles и
-    /// render; facetrack — заглушка (этап 8).
+    /// Пайплайн приложения: все этапы настоящие (заглушки — только в тестах механики).
     pub fn standard(
-        cfg: &StubConfig,
         transcribe: TranscribeDeps,
         highlights: HighlightDeps,
+        facetrack: FacetrackDeps,
         subtitles: SubtitleDeps,
         render: RenderDeps,
     ) -> Self {
         let mut transcribe = Some(transcribe);
         let mut highlights = Some(highlights);
+        let mut facetrack = Some(facetrack);
         let mut subtitles = Some(subtitles);
         let mut render = Some(render);
         Self::new(
@@ -325,13 +312,15 @@ impl Pipeline {
                     Stage::Highlights => Arc::new(HighlightStage::new(
                         highlights.take().expect("один этап highlights"),
                     )),
+                    Stage::Facetrack => Arc::new(FacetrackStage::new(
+                        facetrack.take().expect("один этап facetrack"),
+                    )),
                     Stage::Subtitles => Arc::new(SubtitleStage::new(
                         subtitles.take().expect("один этап subtitles"),
                     )),
                     Stage::Render => {
                         Arc::new(RenderStage::new(render.take().expect("один этап render")))
                     }
-                    _ => Arc::new(StubStage::new(s, cfg.clone())),
                 })
                 .collect(),
         )

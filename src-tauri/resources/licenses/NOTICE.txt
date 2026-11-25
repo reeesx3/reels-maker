@@ -26,6 +26,12 @@ Silero VAD (bin\whisper\ggml-silero-v6.2.0.bin) — модель определ�
   Лицензия:    MIT (silero-vad-MIT.txt)
   Исходники:   https://github.com/snakers4/silero-vad
 
+MediaPipe Tasks Vision (детекция лиц; файлы mediapipe\ внутри программы)
+  Версия:      @mediapipe/tasks-vision 1.2.2, модель BlazeFace full-range (float16, версия 1)
+  Лицензия:    Apache License 2.0 (MediaPipe-Apache-2.0.txt)
+  Исходники:   https://github.com/google-ai-edge/mediapipe
+  Модель:      https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_full_range/float16/1/blaze_face_full_range.tflite
+
 Шрифты субтитров (папка fonts установленной программы)
   Montserrat ExtraBold, Montserrat Bold (Montserrat-*.ttf)
   Версия:      9.000 (коммит 679ead9bcd0d6cef6d3712369dc49fe72e8bd8d7)

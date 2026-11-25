@@ -133,24 +133,165 @@ export interface ApiKeyCheck {
   message: string;
 }
 
-/** Трек кадрирования клипа. */
+/** Режим кадрирования клипа в `track/<clipId>.json`. */
 export type TrackMode = "track" | "blur";
+/** Как кадрирован ролик (`render.json`, `JobResultItem`). */
+export type ClipCrop = "center" | "track" | "blur";
 
 export interface TrackKeyframe {
-  /** Время в секундах. */
+  /** Время от начала клипа, с. */
   t: number;
-  /** Левый край окна кадрирования в пикселях исходника. */
+  /** Левый край кропа в пикселях кадра `srcW×srcH`. */
   x: number;
 }
 
-export interface Track {
+/** `track/<clipId>.json` — трек кропа (читает рендер). */
+export interface TrackFile {
+  schemaVersion: 1;
   clipId: string;
+  /** Кадр рендера после поворота и квадратного пикселя. */
   srcW: number;
   srcH: number;
   cropW: number;
   cropH: number;
   mode: TrackMode;
   keyframes: TrackKeyframe[];
+  /** Доля времени клипа с найденным главным лицом, 0–1. */
+  faceShare: number;
+  /** Склейки, с от начала клипа. */
+  cuts: number[];
+}
+
+/** Рамка лица в долях кадра 0–1. */
+export interface FaceBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  score: number;
+}
+
+export interface FaceFrame {
+  t: number;
+  faces: FaceBox[];
+}
+
+export type FaceDelegate = "gpu" | "cpu";
+
+/** Ответ детектора по клипу (`save_faces`). */
+export interface FacesPayload {
+  frameW: number;
+  frameH: number;
+  model: string;
+  delegate: FaceDelegate;
+  frames: FaceFrame[];
+}
+
+/** `track/<clipId>.faces.json` — сырые рамки. */
+export interface FacesFile extends FacesPayload {
+  schemaVersion: 1;
+  clipId: string;
+  srcW: number;
+  srcH: number;
+  cuts: number[];
+}
+
+/** Кадры одного клипа для детекции. */
+export interface FacetrackClipRequest {
+  clipId: string;
+  frameW: number;
+  frameH: number;
+  frames: FrameRef[];
+}
+
+/** Событие `facetrack://request` и ответ `facetrack_pending`. */
+export interface FacetrackRequest {
+  jobId: string;
+  runId: string;
+  clips: FacetrackClipRequest[];
+}
+
+/** Событие `facetrack://cancel`. */
+export interface FacetrackCancel {
+  jobId: string;
+  runId: string;
+}
+
+/** Только debug: промежуточные данные расчёта трека. */
+export interface FaceTrackDebug {
+  /** `[время, номер рамки в кадре]`. */
+  points: [number, number][];
+  meanW: number;
+  meanScore: number;
+  weight: number;
+  isStatic: boolean;
+  dropped: boolean;
+}
+
+export interface SceneDebug {
+  start: number;
+  end: number;
+  frames: number;
+  tracks: FaceTrackDebug[];
+  main: number | null;
+}
+
+export interface TrackDebug {
+  scenes: SceneDebug[];
+  /** Центр главного лица, px: `[t, cx]`. */
+  raw: [number, number][];
+  /** После медианы. */
+  target: [number, number][];
+  /** Левый край кропа по симуляции, px. */
+  sim: [number, number][];
+}
+
+/** Только debug: всё о клипе для `FacetrackDev`. */
+export interface TrackView {
+  clipId: string;
+  len: number;
+  srcW: number;
+  srcH: number;
+  cropW: number;
+  cropH: number;
+  track: TrackFile | null;
+  faces: FacesFile | null;
+  debug: TrackDebug | null;
+  frames: FrameRef[];
+}
+
+/** Подмена параметров траектории (`recompute_track`). */
+export interface TrackParamsPatch {
+  minScore?: number;
+  keepScore?: number;
+  deadZone?: number;
+  settle?: number;
+  edgeZone?: number;
+  vMax?: number;
+  vFast?: number;
+  accel?: number;
+  medianWindow?: number;
+  trackShare?: number;
+  staticWeight?: number;
+}
+
+/** Кадр для детекции лиц (этап `facetrack`). */
+export interface FrameRef {
+  /** Время от начала клипа, с. */
+  t: number;
+  /** Абсолютный путь к JPEG в `frames/<clipId>/`. */
+  file: string;
+}
+
+/** Кадры и склейки клипа. */
+export interface ExtractedClip {
+  clipId: string;
+  frameW: number;
+  frameH: number;
+  frames: FrameRef[];
+  /** Склейки, с от начала клипа. */
+  cuts: number[];
+  ms: number;
 }
 
 /** state.json */
@@ -426,6 +567,8 @@ export interface ClipRenderReport {
   };
   hdr?: "pq" | "hlg" | null;
   tonemapped?: boolean;
+  /** Кадрирование (этап 8; у старых отчётов нет). */
+  crop?: ClipCrop;
   /** Время рендера клипа, включая замер громкости. */
   ms: number;
   /** По-русски; подробности — в job.log. */
@@ -484,6 +627,8 @@ export interface JobResultItem {
   exported?: string;
   sizeBytes?: number;
   durationSec?: number;
+  /** Кадрирование ролика. */
+  crop?: ClipCrop;
   /** По-русски. */
   error?: string;
 }
@@ -544,6 +689,8 @@ export interface ModelProgress {
 }
 
 export const MODEL_PROGRESS_EVENT = "model://progress";
+export const FACETRACK_REQUEST_EVENT = "facetrack://request";
+export const FACETRACK_CANCEL_EVENT = "facetrack://cancel";
 
 export type GpuMode = "cpu" | "noCoopmat";
 
@@ -620,8 +767,43 @@ export const jobDir = (jobId: string): Promise<string> => invoke<string>("job_di
 export const updateClip = (jobId: string, clip: Clip): Promise<void> =>
   invoke<void>("update_clip", { jobId, clip });
 
-export const saveTrack = (jobId: string, track: Track): Promise<void> =>
-  invoke<void>("save_track", { jobId, track });
+/** Рамки лиц клипа (этап `facetrack`). Чужой `runId` — ошибка «Устаревший запуск…». */
+export const saveFaces = (
+  jobId: string,
+  runId: string,
+  clipId: string,
+  faces: FacesPayload,
+): Promise<void> => invoke<void>("save_faces", { jobId, runId, clipId, faces });
+
+/** Прогресс детекции клипа («пульс» для таймаута этапа) или ошибка детектора (по-русски). */
+export const facetrackProgress = (
+  jobId: string,
+  runId: string,
+  clipId: string,
+  done: number,
+  error?: string,
+): Promise<void> =>
+  invoke<void>("facetrack_progress", { jobId, runId, clipId, done, error: error ?? null });
+
+/** Необработанные запросы текущего сеанса детекции (`null` — этап не ждёт). */
+export const facetrackPending = (): Promise<FacetrackRequest | null> =>
+  invoke<FacetrackRequest | null>("facetrack_pending");
+
+/** Только debug: трек, сырые рамки и кадры клипа. */
+export const getTrack = (jobId: string, clipId: string): Promise<TrackView> =>
+  invoke<TrackView>("get_track", { jobId, clipId });
+
+/** Только debug: пересчитать трек по сохранённым рамкам (без детекции). */
+export const recomputeTrack = (
+  jobId: string,
+  clipId: string,
+  params?: TrackParamsPatch,
+): Promise<TrackView> =>
+  invoke<TrackView>("recompute_track", { jobId, clipId, params: params ?? null });
+
+/** Только debug: превью 360p с рамкой кропа поверх полного кадра → путь (asset protocol). */
+export const exportTrackPreview = (jobId: string, clipId: string): Promise<string> =>
+  invoke<string>("export_track_preview", { jobId, clipId });
 
 /** Всё для экрана результатов: состояние, клипы, отчёт рендера, экспорт, ролики. */
 export const getJobResult = (jobId: string): Promise<JobResult> =>
@@ -697,6 +879,17 @@ export const testApiKey = (provider: LlmProvider): Promise<ApiKeyCheck> =>
 export const exportClipPreview = (jobId: string, clipId: string): Promise<string> =>
   invoke<string>("export_clip_preview", { jobId, clipId });
 
+/** Только debug: кадры всех клипов задачи шириной `width` в `frames/<clipId><suffix>/`. */
+export const facetrackExtract = (
+  jobId: string,
+  width: number,
+  suffix?: string,
+): Promise<ExtractedClip[]> =>
+  invoke<ExtractedClip[]>("facetrack_extract", { jobId, width, suffix: suffix ?? null });
+
+/** URL кадра `frames/<clipId>/*.jpg` для `<img>` / `Image` (asset protocol). */
+export const frameSrc = (path: string): string => convertFileSrc(path);
+
 /** Пресеты стиля субтитров (экран Import, этап 9). */
 export const listSubtitleStyles = (): Promise<SubtitleStyleInfo[]> =>
   invoke<SubtitleStyleInfo[]>("list_subtitle_styles");
@@ -733,6 +926,14 @@ export const onJobState = (cb: (state: JobState) => void): Promise<UnlistenFn> =
 /** DEV-ONLY: прогресс загрузки модели из dev-панели. */
 export const onModelProgress = (cb: (event: ModelProgress) => void): Promise<UnlistenFn> =>
   listen<ModelProgress>(MODEL_PROGRESS_EVENT, (e) => cb(e.payload));
+
+/** Кадры клипа готовы — найти лица (`facetrack://request`). */
+export const onFacetrackRequest = (cb: (req: FacetrackRequest) => void): Promise<UnlistenFn> =>
+  listen<FacetrackRequest>(FACETRACK_REQUEST_EVENT, (e) => cb(e.payload));
+
+/** Этап кадрирования закончился, отменён или перестал ждать (`facetrack://cancel`). */
+export const onFacetrackCancel = (cb: (ev: FacetrackCancel) => void): Promise<UnlistenFn> =>
+  listen<FacetrackCancel>(FACETRACK_CANCEL_EVENT, (e) => cb(e.payload));
 
 // ---------------------------------------------------------------------------
 // Ввод файла

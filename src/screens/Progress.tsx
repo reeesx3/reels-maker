@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 
+import { FacetrackDev } from "../dev/FacetrackDev";
 import { ClipsDev } from "../dev/HighlightsDev";
 import { RenderDev } from "../dev/RenderDev";
 import { SubtitlesDev } from "../dev/SubtitlesDev";
@@ -253,6 +254,9 @@ export function Progress() {
       )}
       {import.meta.env.DEV && job.stages.highlights === "done" && (
         <ClipsDev key={`clips-${job.updatedAt}`} jobId={job.jobId} />
+      )}
+      {import.meta.env.DEV && job.stages.facetrack === "done" && (
+        <FacetrackDev key={`facetrack-${job.updatedAt}`} jobId={job.jobId} running={running} />
       )}
       {import.meta.env.DEV && job.stages.highlights === "done" && (
         <SubtitlesDev
