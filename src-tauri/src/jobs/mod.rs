@@ -67,6 +67,9 @@ pub trait RunInfo: Send + Sync {
 /// окружения действуют без перезапуска).
 pub type ExportConfigFn = Arc<dyn Fn() -> ExportConfig + Send + Sync>;
 
+/// Что сделать, когда задача закончилась успешно (аргумент — `jobId`).
+pub type AfterDone = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Внешние службы раннера. По умолчанию (тесты механики задач) — без экспорта, без
 /// запроса питания и без сведений о системе.
 pub struct JobHooks {
@@ -77,7 +80,7 @@ pub struct JobHooks {
     /// Перерендер отдельных клипов (этап 9); `None` — недоступен.
     pub rerender: Option<Arc<dyn rerender::ClipRerenderer>>,
     /// Задача закончилась успешно (фоновые прокси для редактора, этап 9).
-    pub after_done: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub after_done: Option<AfterDone>,
 }
 
 impl Default for JobHooks {
