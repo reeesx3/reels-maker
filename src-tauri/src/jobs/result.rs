@@ -8,9 +8,10 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use super::model::CropMode;
 use super::model::JobState;
 use crate::export::manifest::{self, ExportInfo};
-use crate::pipeline::highlights::select::{CLIPS_FILE, ClipProvider, ClipsFile};
+use crate::pipeline::highlights::select::{CLIPS_FILE, ClipOrigin, ClipProvider, ClipsFile};
 use crate::pipeline::render::report::{ClipStatus, RenderReport};
 
 pub const FILE_MISSING: &str = "Файл ролика не найден — повторите создание роликов";
@@ -34,7 +35,9 @@ pub struct ResultItem {
     pub hook: String,
     pub start: f64,
     pub end: f64,
-    pub score: u32,
+    /// У своих клипов нет.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
     pub provider: ClipProvider,
     pub status: ItemStatus,
     /// Абсолютный путь `out/<id>.mp4` (превью, «Открыть»).
@@ -53,6 +56,26 @@ pub struct ResultItem {
     /// По-русски.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+
+    // --- Правка (этап 9) ---
+    pub origin: ClipOrigin,
+    pub hidden: bool,
+    /// Клип отличается от предложенного.
+    pub edited: bool,
+    /// Номер правки клипа, ролика и скопированного ролика.
+    pub rev: u32,
+    pub rendered_rev: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exported_rev: Option<u32>,
+    /// Копии нет, она старее ролика или названа по старому заголовку.
+    pub copy_stale: bool,
+    /// Выбранный режим кадра (клипа или задачи).
+    pub crop_mode: CropMode,
+    /// Стиль субтитров клипа (`"none"` — без субтитров).
+    pub style: String,
+    /// Последнее состояние перерендера (очередь, идёт, ошибка) — заполняет команда.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rerender: Option<super::rerender::ClipEvent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -62,8 +85,24 @@ pub struct JobResult {
     pub clips: Option<ClipsFile>,
     pub render: Option<RenderReport>,
     pub export: Option<ExportInfo>,
-    /// Пусто, если нет `clips.json` или `render.json`.
+    /// Пусто, если нет `clips.json` или `render.json`. Все клипы, включая скрытые.
     pub items: Vec<ResultItem>,
+    /// Исходник пропал или изменился (по-русски): править ролики нельзя.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_problem: Option<String>,
+}
+
+/// Копия названа по текущему заголовку (без учёта « (2)» при совпадении имён).
+fn copy_name_matches(path: &str, index: usize, title: &str) -> bool {
+    let Some(want) = crate::export::names::clip_file_name(index, title, 400) else {
+        return true;
+    };
+    let want = want.trim_end_matches(".mp4").to_lowercase();
+    let name = Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    name == want || name.starts_with(&format!("{want} ("))
 }
 
 /// Собрать результат задачи из файлов её папки.
@@ -96,11 +135,17 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
                 None => (ItemStatus::Error, Some(NOT_RENDERED.to_owned())),
             };
             let done = status == ItemStatus::Done;
-            let exported = export
+            let copy = export
                 .as_ref()
                 .and_then(|e| e.files.iter().find(|f| f.clip_id == clip.id))
-                .map(|f| f.path.clone())
-                .filter(|p| done && Path::new(p).is_file());
+                .filter(|f| done && Path::new(&f.path).is_file());
+            let exported = copy.map(|f| f.path.clone());
+            let rendered_rev = report.map_or(0, |r| r.rev);
+            let copy_stale = done
+                && !clip.hidden
+                && copy.is_none_or(|f| {
+                    f.rev < rendered_rev || !copy_name_matches(&f.path, i + 1, &clip.title)
+                });
             items.push(ResultItem {
                 id: clip.id.clone(),
                 index: i + 1,
@@ -117,15 +162,30 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
                 duration_sec: report.and_then(|r| r.duration_sec).filter(|_| done),
                 crop: report.and_then(|r| r.crop).filter(|_| done),
                 error,
+                origin: clip.origin,
+                hidden: clip.hidden,
+                edited: clip.edited(),
+                rev: clip.rev,
+                rendered_rev,
+                exported_rev: copy.map(|f| f.rev),
+                copy_stale,
+                crop_mode: clip.crop.unwrap_or(job.options.crop),
+                style: clip
+                    .subtitle_style
+                    .clone()
+                    .unwrap_or_else(|| job.options.subtitle_style.clone()),
+                rerender: None,
             });
         }
     }
+    let source_problem = super::store::source_problem(&job).map(|(m, _)| m);
     JobResult {
         job,
         clips,
         render,
         export,
         items,
+        source_problem,
     }
 }
 
@@ -233,12 +293,14 @@ mod tests {
                     path: copy.display().to_string(),
                     size_bytes: 1,
                     mtime_ms: 1,
+                    rev: 0,
                 },
                 manifest::ExportFile {
                     clip_id: "c03".into(),
                     path: tmp.path().join("удалён.mp4").display().to_string(),
                     size_bytes: 1,
                     mtime_ms: 1,
+                    rev: 0,
                 },
             ],
             error: None,

@@ -1,32 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
+import { previewCrop } from "../../lib/crop";
 import { errorText } from "../../lib/format";
-import {
-  ensureProxy,
-  getClipEditor,
-  type ClipEditorData,
-  type ProxyInfo,
-  type SubtitleStyleId,
-} from "../../lib/ipc";
-import { ProxyPlayer, type PlayerView } from "./ProxyPlayer";
-
-declare global {
-  interface Window {
-    /** Только dev: стиль субтитров превью вместо стиля задачи (кадры «превью vs рендер»). */
-    __editorStyle?: SubtitleStyleId;
-  }
-}
-
-const CROP_LABELS = {
-  track: "Слежение за лицом",
-  center: "По центру",
-  blur: "Размытый фон",
-} as const;
+import { ensureProxy, getClipEditor, type ClipEditorData, type ProxyInfo } from "../../lib/ipc";
+import { t } from "../../lib/strings";
+import { ProxyPlayer, type PlayerApi, type PlayerView, type PreviewState } from "./ProxyPlayer";
 
 /**
- * Редактор клипа — модальная панель над сеткой роликов. Шаг 1 этапа 9: превью до рендера
- * (прокси, кроп по треку, субтитры поверх) и «Весь кадр». Обрезка, текст, стиль и
- * «Применить» — следующие шаги.
+ * Редактор клипа — модальная панель над сеткой роликов. Пока: превью до рендера (прокси,
+ * кроп, субтитры поверх) и «Весь кадр»; обрезка, текст, стиль и «Применить» — следующий шаг.
  */
 export function ClipEditor({
   jobId,
@@ -38,6 +20,7 @@ export function ClipEditor({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const api = useRef<PlayerApi | null>(null);
   const [data, setData] = useState<ClipEditorData | null>(null);
   const [proxy, setProxy] = useState<ProxyInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,7 +39,7 @@ export function ClipEditor({
   useEffect(() => {
     let alive = true;
     const started = performance.now();
-    getClipEditor(jobId, clipId, import.meta.env.DEV ? window.__editorStyle : undefined)
+    getClipEditor(jobId, clipId)
       .then(async (d) => {
         if (!alive) return;
         setData(d);
@@ -80,6 +63,24 @@ export function ClipEditor({
     };
   }, [jobId, clipId]);
 
+  const preview = useMemo<PreviewState | null>(
+    () =>
+      data && {
+        start: data.clip.start,
+        end: data.clip.end,
+        layout: data.subtitles,
+        crop: previewCrop(
+          data.crop,
+          data.source.centerX,
+          data.crop.mode,
+          data.crop.overrides,
+          data.crop.cropX,
+          data.clip.end,
+        ),
+      },
+    [data],
+  );
+
   const playerH = Math.max(320, Math.min(640, size.h - 240));
   const fullW = Math.min(size.w - 120, 1100);
 
@@ -87,33 +88,28 @@ export function ClipEditor({
     <dialog
       ref={ref}
       onClose={onClose}
-      className="m-auto h-[calc(100vh-3rem)] w-[calc(100vw-3rem)] max-w-none overflow-hidden rounded-2xl border border-zinc-700 bg-zinc-900 p-0 text-zinc-100 backdrop:bg-black/70"
+      className="border-line bg-surface-1 text-fg m-auto h-[calc(100vh-3rem)] w-[calc(100vw-3rem)] max-w-none overflow-hidden rounded-2xl border p-0 backdrop:bg-black/70"
     >
       <div className="flex h-full flex-col">
-        <header className="flex items-center gap-3 border-b border-zinc-800 px-5 py-3">
+        <header className="border-line flex items-center gap-3 border-b px-5 py-3">
           {data && (
             <>
-              <span className="font-mono text-sm text-zinc-500">
+              <span className="text-dim font-mono text-sm">
                 {String(data.index).padStart(2, "0")}
               </span>
-              <h2 className="min-w-0 truncate font-semibold">
-                {data.clip.title || "Без названия"}
-              </h2>
-              <span className="rounded-md border border-zinc-700 px-2 text-xs text-zinc-400">
-                {CROP_LABELS[data.crop.mode]}
-              </span>
+              <h2 className="min-w-0 truncate font-semibold">{data.clip.title}</h2>
             </>
           )}
           <div className="ml-auto flex items-center gap-3">
-            <div className="flex overflow-hidden rounded-lg border border-zinc-700 text-sm">
+            <div className="border-line flex overflow-hidden rounded-lg border text-sm">
               {(["916", "full"] as const).map((v) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setView(v)}
-                  className={`px-3 py-1 ${view === v ? "bg-violet-600 text-white" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"}`}
+                  className={`px-3 py-1 ${view === v ? "bg-accent-600 text-white" : "bg-surface-1 text-muted hover:bg-surface-3"}`}
                 >
-                  {v === "916" ? "9:16" : "Весь кадр"}
+                  {v === "916" ? t.editor.view916 : t.editor.viewFull}
                 </button>
               ))}
             </div>
@@ -122,7 +118,7 @@ export function ClipEditor({
               onClick={() => ref.current?.close()}
               className="btn-secondary py-1.5"
             >
-              Закрыть
+              {t.app.close}
             </button>
           </div>
         </header>
@@ -132,29 +128,34 @@ export function ClipEditor({
               {error}
             </p>
           )}
-          {!error && !data && <p className="text-zinc-400">Загрузка…</p>}
+          {!error && !data && <p className="text-muted">{t.app.loading}</p>}
           {data && !proxy && !proxyError && (
             <div
-              className="flex flex-col items-center justify-center gap-2 rounded-lg bg-black text-zinc-400"
+              className="text-muted flex flex-col items-center justify-center gap-2 rounded-lg bg-black"
               style={{ width: (playerH * 9) / 16, height: playerH }}
             >
-              <span className="size-6 animate-spin rounded-full border-2 border-violet-400 border-t-transparent" />
-              Готовлю превью…
+              <span className="border-accent-400 size-6 animate-spin rounded-full border-2 border-t-transparent" />
+              {t.editor.preparing}
             </div>
           )}
           {proxyError && (
             <p role="alert" className="max-w-lg text-center text-red-200">
-              Превью не создалось: {proxyError}
+              {t.editor.previewFailed(proxyError)}
             </p>
           )}
-          {data && proxy && (
-            <ProxyPlayer data={data} proxy={proxy} view={view} height={playerH} fullWidth={fullW} />
+          {data && proxy && preview && (
+            <ProxyPlayer
+              source={data.source}
+              blurParams={data.crop.blur}
+              proxy={proxy}
+              preview={preview}
+              view={view}
+              height={playerH}
+              fullWidth={fullW}
+              apiRef={api}
+            />
           )}
-          {data && proxy && (
-            <p className="text-xs text-zinc-500">
-              Превью: кроп и субтитры приблизительно. Точный вид — в готовом ролике.
-            </p>
-          )}
+          {data && proxy && <p className="text-dim text-xs">{t.editor.approx}</p>}
         </main>
       </div>
     </dialog>

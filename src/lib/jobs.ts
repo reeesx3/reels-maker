@@ -38,6 +38,7 @@ export const PROVIDER_LABELS: Record<ClipProvider, string> = {
   gemini: "AI (Gemini)",
   groq: "AI (Groq)",
   heuristic: "Без AI",
+  user: "Свой",
 };
 
 /** Есть ли хотя бы один заданный ключ AI. */

@@ -55,8 +55,8 @@ pub struct ClipSpec {
     /// Начало на шкале видео, с.
     pub start: f64,
     pub len: f64,
-    /// `subs/<id>.ass`.
-    pub ass: PathBuf,
+    /// `subs/<id>.ass`; `None` — ролик без субтитров.
+    pub ass: Option<PathBuf>,
     /// Кадрирование (этап 8): центр, трек лица или размытый фон.
     pub crop: CropPlan,
 }
@@ -210,7 +210,7 @@ pub async fn render_clip(
             crop: &clip.crop,
             rate: env.rate,
             mapper: env.mapper,
-            ass: &clip.ass,
+            ass: clip.ass.as_deref(),
             fonts_dir: &env.fonts_dir,
         },
         p,

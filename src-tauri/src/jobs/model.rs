@@ -180,6 +180,27 @@ pub struct StageFailure {
     pub code: Option<FailureCode>,
 }
 
+/// Кадрирование: слежение за лицом (с размытым фоном, если лица мало), по центру или
+/// всегда размытый фон (этап 9; опция задачи и переопределение у клипа).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CropMode {
+    #[default]
+    Auto,
+    Center,
+    Blur,
+}
+
+impl CropMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Center => "center",
+            Self::Blur => "blur",
+        }
+    }
+}
+
 /// Параметры задачи (UI выбора — этап 9).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +214,9 @@ pub struct JobOptions {
     /// в старых `state.json` бывает `"default"`, а неизвестный id — не ошибка чтения задачи
     /// (этап `subtitles` возьмёт «Классику» и запишет это в `job.log`).
     pub subtitle_style: String,
+    /// Кадрирование; в старых `state.json` поля нет — `auto`.
+    #[serde(default)]
+    pub crop: CropMode,
 }
 
 impl Default for JobOptions {
@@ -203,6 +227,7 @@ impl Default for JobOptions {
             min_sec: 15.0,
             max_sec: 30.0,
             subtitle_style: "classic".into(),
+            crop: CropMode::Auto,
         }
     }
 }

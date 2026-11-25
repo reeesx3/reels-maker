@@ -35,6 +35,13 @@ pub struct ExportFile {
     pub path: String,
     pub size_bytes: u64,
     pub mtime_ms: u64,
+    /// `rev` скопированного ролика (этап 9; нет — 0): копия устарела, если ролик новее.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rev: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// `export.json` = `ExportInfo` в IPC.
@@ -81,6 +88,7 @@ mod tests {
                 path: "C:\\Видео\\Reels Maker\\x\\01 — a.mp4".into(),
                 size_bytes: 10,
                 mtime_ms: 20,
+                rev: 0,
             }],
             error: Some(ExportError {
                 message: "нет места".into(),

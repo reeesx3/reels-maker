@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::boundaries::{fits, pad, padded_len, sentence_end_at, sentence_start_at, snap_clip};
 use super::params::{ClipSpan, HighlightParams};
 use super::schema::{first_words, truncate_chars};
+use crate::jobs::model::CropMode;
 use crate::pipeline::transcribe::words::Word;
 
 pub const CLIPS_FILE: &str = "clips.json";
@@ -18,6 +19,8 @@ pub enum ClipProvider {
     Gemini,
     Groq,
     Heuristic,
+    /// Свой клип пользователя (этап 9).
+    User,
 }
 
 impl ClipProvider {
@@ -26,6 +29,7 @@ impl ClipProvider {
             Self::Gemini => "gemini",
             Self::Groq => "groq",
             Self::Heuristic => "heuristic",
+            Self::User => "user",
         }
     }
 }
@@ -37,6 +41,54 @@ pub enum ClipStatus {
     Approved,
     Rendered,
     Error,
+}
+
+/// Откуда клип: предложен (AI или эвристика) или добавлен пользователем.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipOrigin {
+    #[default]
+    Ai,
+    User,
+}
+
+impl ClipOrigin {
+    fn is_ai(&self) -> bool {
+        *self == Self::Ai
+    }
+}
+
+/// Клип в исходном виде: для «Вернуть как предложил AI», пределов ручек (±10 с) и окна
+/// прокси. У своего клипа — границы при создании.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipOriginal {
+    pub start: f64,
+    pub end: f64,
+    pub start_word: usize,
+    pub end_word: usize,
+    pub title: String,
+}
+
+/// Ручной сдвиг кропа на сцене: `[from; to)` — шкала **видео**, с (переживает сдвиг начала
+/// клипа); `x` — левый край кропа, px кадра рендера.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct CropOverride {
+    pub from: f64,
+    pub to: f64,
+    pub x: f64,
+}
+
+/// Слово субтитров после правки текста (шкала видео).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditedWord {
+    pub w: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 /// Клип `clips.json`.
@@ -51,10 +103,101 @@ pub struct Clip {
     pub end: f64,
     pub title: String,
     pub hook: String,
-    pub score: u32,
+    /// 0–100; у своих клипов нет.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<u32>,
     pub reason: String,
     pub provider: ClipProvider,
     pub status: ClipStatus,
+
+    // --- Правка (этап 9); у старых файлов полей нет ---
+    #[serde(default, skip_serializing_if = "ClipOrigin::is_ai")]
+    pub origin: ClipOrigin,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original: Option<ClipOriginal>,
+    /// Стиль субтитров клипа вместо стиля задачи (`"none"` — без субтитров).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_style: Option<String>,
+    /// Кадрирование клипа вместо опции задачи.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop: Option<CropMode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crop_overrides: Vec<CropOverride>,
+    /// «Для всего клипа»: x кропа на весь клип (перекрывает трек и `crop_overrides`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_x: Option<f64>,
+    /// Текст субтитров после правки (шкала видео); нет — слова транскрипта.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<EditedWord>>,
+    /// Номер правки; в `out/render.json` у клипа — номер отрендеренной.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rev: u32,
+}
+
+impl Clip {
+    /// Новый предложенный клип без правок.
+    #[allow(clippy::too_many_arguments)]
+    pub fn proposed(
+        id: String,
+        start_word: usize,
+        end_word: usize,
+        start: f64,
+        end: f64,
+        title: String,
+        hook: String,
+        score: u32,
+        reason: String,
+        provider: ClipProvider,
+    ) -> Self {
+        Self {
+            id,
+            start_word,
+            end_word,
+            start,
+            end,
+            title,
+            hook,
+            score: Some(score),
+            reason,
+            provider,
+            status: ClipStatus::Candidate,
+            origin: ClipOrigin::Ai,
+            hidden: false,
+            original: None,
+            subtitle_style: None,
+            crop: None,
+            crop_overrides: Vec::new(),
+            crop_x: None,
+            words: None,
+            rev: 0,
+        }
+    }
+
+    /// Исходный вид клипа: снимок `original` или сам клип, если правок не было.
+    pub fn base(&self) -> ClipOriginal {
+        self.original.clone().unwrap_or_else(|| ClipOriginal {
+            start: self.start,
+            end: self.end,
+            start_word: self.start_word,
+            end_word: self.end_word,
+            title: self.title.clone(),
+        })
+    }
+
+    /// Клип отличается от исходного вида (границы, заголовок, текст, кадр, стиль).
+    pub fn edited(&self) -> bool {
+        let b = self.base();
+        b.start_word != self.start_word
+            || b.end_word != self.end_word
+            || b.title != self.title
+            || self.words.is_some()
+            || self.crop.is_some()
+            || !self.crop_overrides.is_empty()
+            || self.crop_x.is_some()
+            || self.subtitle_style.is_some()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -344,19 +487,18 @@ pub fn select(
             } else {
                 (a.cand.title, a.cand.hook)
             };
-            Clip {
-                id: format!("c{:02}", i + 1),
-                start_word: a.s,
-                end_word: a.e,
-                start: a.start,
-                end: a.end,
+            Clip::proposed(
+                format!("c{:02}", i + 1),
+                a.s,
+                a.e,
+                a.start,
+                a.end,
                 title,
                 hook,
-                score: a.cand.score,
-                reason: a.cand.reason,
-                provider: a.cand.provider,
-                status: ClipStatus::Candidate,
-            }
+                a.cand.score,
+                a.cand.reason,
+                a.cand.provider,
+            )
         })
         .collect();
     SelectOutcome { clips, log }
@@ -432,7 +574,7 @@ pub fn check_invariants(
         if c.start < -eps || c.end > duration + eps {
             errs.push(format!("{tag}: вне видео"));
         }
-        if c.score > 100 {
+        if c.score.is_some_and(|s| s > 100) {
             errs.push(format!("{tag}: score > 100"));
         }
         for d in &clips[..i] {
@@ -539,7 +681,7 @@ pub(crate) mod tests {
         assert_eq!(out.clips.len(), 3);
         assert_eq!(
             out.clips.iter().map(|c| c.score).collect::<Vec<_>>(),
-            vec![100, 90, 80]
+            vec![Some(100), Some(90), Some(80)]
         );
         assert_eq!(out.clips[0].id, "c01");
         assert!(out.clips.iter().all(|c| c.status == ClipStatus::Candidate));
@@ -549,7 +691,7 @@ pub(crate) mod tests {
             .collect();
         let out = select(low, &w, dur, SPAN, 5, &p);
         assert_eq!(out.clips.len(), 1);
-        assert_eq!(out.clips[0].score, 13);
+        assert_eq!(out.clips[0].score, Some(13));
     }
 
     #[test]

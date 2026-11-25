@@ -390,7 +390,8 @@ pub struct VideoGraphIn<'a> {
     pub crop: &'a CropPlan,
     pub rate: Rate,
     pub mapper: ToneMapper,
-    pub ass: &'a Path,
+    /// `None` — без субтитров (стиль «Без субтитров»): фильтра `subtitles` в графе нет.
+    pub ass: Option<&'a Path>,
     pub fonts_dir: &'a Path,
 }
 
@@ -454,12 +455,14 @@ pub fn video_graph(g: &VideoGraphIn<'_>, p: &RenderParams) -> (String, bool) {
     }
     s.push_str(&format!(
         "scale={}:{}:flags={}:in_color_matrix={in_matrix}:out_color_matrix=bt709:out_range=tv,\
-         setsar=1,fps={},format=yuv420p,{BT709_TAGS},{}[v]",
+         setsar=1,fps={},format=yuv420p,{BT709_TAGS}{}[v]",
         p.width,
         p.height,
         p.scaler,
         g.rate,
-        subtitles_filter(g.ass, g.fonts_dir)
+        g.ass
+            .map(|a| format!(",{}", subtitles_filter(a, g.fonts_dir)))
+            .unwrap_or_default()
     ));
     (s, tonemapped)
 }
@@ -649,7 +652,9 @@ pub(crate) mod tests {
                 crop,
                 rate,
                 mapper,
-                ass: &PathBuf::from(r"C:\Users\Иван Петров\John's jobs\x\subs\c01.ass"),
+                ass: Some(&PathBuf::from(
+                    r"C:\Users\Иван Петров\John's jobs\x\subs\c01.ass",
+                )),
                 fonts_dir: &PathBuf::from(r"C:\Program Files\Reels Maker\fonts"),
             },
             &p,

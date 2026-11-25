@@ -29,6 +29,7 @@ pub mod ffmpeg_run;
 pub mod fsio;
 pub mod log;
 pub mod model;
+pub mod rerender;
 pub mod result;
 pub mod stages;
 pub mod store;
@@ -36,6 +37,7 @@ pub mod store;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -43,6 +45,7 @@ use tokio::sync::watch;
 
 use crate::export::manifest::ExportInfo;
 use crate::export::{ExportConfig, ExportRequest};
+use crate::pipeline::highlights::select::{CLIPS_FILE, ClipsFile};
 use crate::power::{KeepAwake, NoKeepAwake};
 use crate::sidecar::{CancellationToken, Sidecars};
 use events::{JobEvents, Progress, ProgressStage};
@@ -71,6 +74,8 @@ pub struct JobHooks {
     /// `None` — ролики не копируются.
     pub export: Option<ExportConfigFn>,
     pub run_info: Option<Arc<dyn RunInfo>>,
+    /// Перерендер отдельных клипов (этап 9); `None` — недоступен.
+    pub rerender: Option<Arc<dyn rerender::ClipRerenderer>>,
 }
 
 impl Default for JobHooks {
@@ -79,6 +84,7 @@ impl Default for JobHooks {
             keep_awake: Arc::new(NoKeepAwake),
             export: None,
             run_info: None,
+            rerender: None,
         }
     }
 }
@@ -97,11 +103,26 @@ struct Inner {
     hooks: JobHooks,
     /// Сериализует запись `state.json`.
     write_lock: Mutex<()>,
-    /// Запущенная задача (не больше одной).
+    /// Запущенная задача (не больше одной): конвейер или перерендер клипов.
     running: Mutex<Option<Running>>,
+    /// Очередь перерендера клипов (этап 9).
+    queue: Mutex<rerender::Queue>,
+    /// Копирование в папку пользователя и `export.json` — по одному.
+    export_lock: tokio::sync::Mutex<()>,
+    serial: AtomicU64,
+}
+
+/// Что занимает слот «одна обработка за раз».
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunKind {
+    Pipeline,
+    Rerender,
 }
 
 struct Running {
+    kind: RunKind,
+    /// Номер запуска: охранник освобождает только свой слот.
+    serial: u64,
     job_id: String,
     file_name: String,
     token: CancellationToken,
@@ -138,6 +159,9 @@ impl JobManager {
                 hooks,
                 write_lock: Mutex::new(()),
                 running: Mutex::new(None),
+                queue: Mutex::new(rerender::Queue::default()),
+                export_lock: tokio::sync::Mutex::new(()),
+                serial: AtomicU64::new(1),
             }),
         }
     }
@@ -171,9 +195,10 @@ impl JobManager {
         job_id: &str,
         selection: Option<Vec<String>>,
     ) -> Result<ExportInfo, String> {
-        if self.running_id().as_deref() == Some(job_id) {
+        if self.pipeline_of(job_id) {
             return Err("Задача ещё обрабатывается — дождитесь окончания".into());
         }
+        let _one = self.inner.export_lock.lock().await;
         let state = self.inner.store.load(job_id)?;
         let cfg = self
             .inner
@@ -201,6 +226,43 @@ impl JobManager {
         Ok(info)
     }
 
+    /// Правка `clips.json` (этап 9) под замком слота «одна обработка за раз»: конвейер этой
+    /// задачи не начнётся посреди записи, а во время конвейера правка — отказ. `f` получает
+    /// папку задачи, состояние (поменяли опции — `state.json` записывается и уходит
+    /// `job://state`) и клипы; изменённые клипы пишутся атомарно.
+    pub fn edit_clips<R>(
+        &self,
+        job_id: &str,
+        f: impl FnOnce(&Path, &mut JobState, &mut ClipsFile) -> Result<R, String>,
+    ) -> Result<R, String> {
+        let slot = lock(&self.inner.running);
+        if slot
+            .as_ref()
+            .is_some_and(|r| r.job_id == job_id && r.kind == RunKind::Pipeline)
+        {
+            return Err("Задача ещё обрабатывается — править ролики можно после окончания".into());
+        }
+        let mut state = self.inner.store.load(job_id)?;
+        let dir = self.inner.store.job_dir(job_id)?;
+        let path = dir.join(CLIPS_FILE);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|_| "Нет списка клипов — сначала нужно выбрать моменты".to_owned())?;
+        let mut clips: ClipsFile = serde_json::from_str(&text)
+            .map_err(|_| "Список клипов повреждён — перезапустите выбор моментов".to_owned())?;
+        let (clips0, options0) = (clips.clone(), state.options.clone());
+        let out = f(&dir, &mut state, &mut clips)?;
+        if clips != clips0 {
+            let json = serde_json::to_vec_pretty(&clips).map_err(|e| e.to_string())?;
+            fsio::write_output(&path, &json)
+                .map_err(|e| format!("Не удалось сохранить правку: {e}"))?;
+        }
+        drop(slot);
+        if state.options != options0 {
+            self.save(&mut state);
+        }
+        Ok(out)
+    }
+
     pub fn delete_job(&self, job_id: &str) -> Result<(), String> {
         if self.running_id().as_deref() == Some(job_id) {
             return Err("Нельзя удалить задачу во время обработки — сначала отмените её".into());
@@ -216,14 +278,28 @@ impl JobManager {
         lock(&self.inner.running).as_ref().map(|r| r.job_id.clone())
     }
 
+    /// Идёт конвейер этой задачи (не перерендер клипов).
+    fn pipeline_of(&self, job_id: &str) -> bool {
+        lock(&self.inner.running)
+            .as_ref()
+            .is_some_and(|r| r.kind == RunKind::Pipeline && r.job_id == job_id)
+    }
+
+    fn next_serial(&self) -> u64 {
+        self.inner.serial.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Запустить обработку. Возвращается сразу после старта.
     pub fn run_pipeline(&self, job_id: &str, from: Option<Stage>) -> Result<(), String> {
         let mut slot = lock(&self.inner.running);
         if let Some(r) = slot.as_ref() {
-            return Err(if r.job_id == job_id {
-                "Эта задача уже обрабатывается".into()
-            } else {
-                format!("Уже идёт обработка «{}»", r.file_name)
+            return Err(match r.kind {
+                RunKind::Rerender => format!(
+                    "Обновляются ролики «{}» — дождитесь окончания или отмените",
+                    r.file_name
+                ),
+                RunKind::Pipeline if r.job_id == job_id => "Эта задача уже обрабатывается".into(),
+                RunKind::Pipeline => format!("Уже идёт обработка «{}»", r.file_name),
             });
         }
 
@@ -272,7 +348,10 @@ impl JobManager {
         let token = CancellationToken::new();
         let reason = Arc::new(Mutex::new(StopReason::Cancelled));
         let (done_tx, done_rx) = watch::channel(false);
+        let serial = self.next_serial();
         *slot = Some(Running {
+            kind: RunKind::Pipeline,
+            serial,
             job_id: job_id.to_owned(),
             file_name: file_name(&state.source_path),
             token: token.clone(),
@@ -283,6 +362,7 @@ impl JobManager {
 
         let guard = RunGuard {
             manager: self.clone(),
+            serial,
             done: done_tx,
             _awake: self.inner.hooks.keep_awake.acquire(),
         };
@@ -531,10 +611,292 @@ impl JobManager {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Перерендер отдельных клипов (этап 9)
+// ---------------------------------------------------------------------------
+
+impl JobManager {
+    /// Поставить клипы задачи в очередь перерендера. Идёт конвейер любой задачи или
+    /// перерендер другой — отказ (по-русски).
+    pub fn rerender_clips(&self, job_id: &str, ids: Vec<String>) -> Result<(), String> {
+        let hook = self
+            .inner
+            .hooks
+            .rerender
+            .clone()
+            .ok_or("Перерендер клипов недоступен")?;
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let mut slot = lock(&self.inner.running);
+        match slot.as_ref() {
+            Some(r) if r.kind == RunKind::Pipeline => {
+                return Err(format!(
+                    "Идёт обработка «{}» — применить правку можно, когда она закончится",
+                    r.file_name
+                ));
+            }
+            Some(r) if r.job_id != job_id => {
+                return Err(format!(
+                    "Обновляются ролики «{}» — дождитесь окончания",
+                    r.file_name
+                ));
+            }
+            Some(_) => {
+                let queued = lock(&self.inner.queue).enqueue(job_id, &ids);
+                drop(slot);
+                for id in queued {
+                    self.clip_event(job_id, &id, rerender::ClipPhase::Queued, 0.0, None, None);
+                }
+                return Ok(());
+            }
+            None => {}
+        }
+        let state = self.inner.store.load(job_id)?;
+        let token = CancellationToken::new();
+        let (done_tx, done_rx) = watch::channel(false);
+        let serial = self.next_serial();
+        *slot = Some(Running {
+            kind: RunKind::Rerender,
+            serial,
+            job_id: job_id.to_owned(),
+            file_name: file_name(&state.source_path),
+            token: token.clone(),
+            reason: Arc::new(Mutex::new(StopReason::Cancelled)),
+            done: done_rx,
+        });
+        let queued = lock(&self.inner.queue).enqueue(job_id, &ids);
+        drop(slot);
+        for id in queued {
+            self.clip_event(job_id, &id, rerender::ClipPhase::Queued, 0.0, None, None);
+        }
+        let guard = RunGuard {
+            manager: self.clone(),
+            serial,
+            done: done_tx,
+            _awake: self.inner.hooks.keep_awake.acquire(),
+        };
+        let manager = self.clone();
+        let job_id = job_id.to_owned();
+        tauri::async_runtime::spawn(async move {
+            manager.rerender_worker(job_id, token, hook, serial).await;
+            drop(guard);
+        });
+        Ok(())
+    }
+
+    /// Отменить перерендер клипа (`None` — всей очереди задачи).
+    pub fn cancel_rerender(&self, job_id: &str, clip_id: Option<&str>) {
+        let removed = {
+            let mut q = lock(&self.inner.queue);
+            if q.job_id.as_deref() != Some(job_id) {
+                return;
+            }
+            q.cancel(clip_id)
+        };
+        for id in removed {
+            self.clip_event(job_id, &id, rerender::ClipPhase::Cancelled, 0.0, None, None);
+        }
+    }
+
+    /// Последние состояния перерендера клипов задачи (очередь, идёт, ошибка).
+    pub fn rerender_status(
+        &self,
+        job_id: &str,
+    ) -> std::collections::HashMap<String, rerender::ClipEvent> {
+        lock(&self.inner.queue).status(job_id)
+    }
+
+    fn clip_event(
+        &self,
+        job_id: &str,
+        clip_id: &str,
+        phase: rerender::ClipPhase,
+        pct: f64,
+        error: Option<String>,
+        warning: Option<String>,
+    ) {
+        let ev = rerender::ClipEvent {
+            job_id: job_id.to_owned(),
+            clip_id: clip_id.to_owned(),
+            phase,
+            pct,
+            error,
+            warning,
+        };
+        lock(&self.inner.queue)
+            .last
+            .insert((job_id.to_owned(), clip_id.to_owned()), ev.clone());
+        self.inner.events.clip(&ev);
+    }
+
+    /// Слот свободен, если очередь пуста (под замком слота — иначе новый клип мог бы
+    /// встать в очередь уходящего воркера).
+    fn finish_rerender_if_idle(&self, serial: u64) -> bool {
+        let mut slot = lock(&self.inner.running);
+        let q = lock(&self.inner.queue);
+        if !q.pending.is_empty() {
+            return false;
+        }
+        if slot.as_ref().is_some_and(|r| r.serial == serial) {
+            *slot = None;
+        }
+        true
+    }
+
+    async fn rerender_worker(
+        &self,
+        job_id: String,
+        token: CancellationToken,
+        hook: Arc<dyn rerender::ClipRerenderer>,
+        serial: u64,
+    ) {
+        let sem = rerender::pool(hook.pool_size().await);
+        let notify = lock(&self.inner.queue).notify.clone();
+        let mut set = tokio::task::JoinSet::new();
+        loop {
+            loop {
+                let Ok(permit) = sem.clone().try_acquire_owned() else {
+                    break;
+                };
+                let Some((id, cancel)) = lock(&self.inner.queue).take(&token) else {
+                    break;
+                };
+                let (m, h, j) = (self.clone(), hook.clone(), job_id.clone());
+                set.spawn(async move {
+                    m.rerender_one(&j, &id, cancel, h).await;
+                    lock(&m.inner.queue).active.remove(&id);
+                    drop(permit);
+                });
+            }
+            if set.is_empty() {
+                if self.finish_rerender_if_idle(serial) {
+                    break;
+                }
+                continue;
+            }
+            tokio::select! {
+                _ = set.join_next() => {}
+                () = notify.notified() => {}
+            }
+        }
+    }
+
+    /// Один клип: работа реализации → копия в папку пользователя → события и `job.log`.
+    async fn rerender_one(
+        &self,
+        job_id: &str,
+        clip_id: &str,
+        cancel: CancellationToken,
+        hook: Arc<dyn rerender::ClipRerenderer>,
+    ) {
+        use rerender::ClipPhase;
+        let started = Instant::now();
+        let fail = |m: String| (ClipPhase::Error, Some(m));
+        let (Ok(job), Ok(dir)) = (
+            self.inner.store.load(job_id),
+            self.inner.store.job_dir(job_id),
+        ) else {
+            self.clip_event(
+                job_id,
+                clip_id,
+                ClipPhase::Error,
+                0.0,
+                Some("Задача не найдена".into()),
+                None,
+            );
+            return;
+        };
+        let log = Arc::new(JobLog::open(&dir));
+        log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: применение правки"));
+        if let Some((message, _)) = source_problem(&job) {
+            log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: {message}"));
+            self.clip_event(job_id, clip_id, ClipPhase::Error, 0.0, Some(message), None);
+            return;
+        }
+        let throttle = Arc::new(rerender::Throttle::new());
+        let progress: rerender::PhaseFn = {
+            let (m, j, c, th) = (
+                self.clone(),
+                job_id.to_owned(),
+                clip_id.to_owned(),
+                throttle.clone(),
+            );
+            Arc::new(move |phase, f| {
+                let pct = rerender::overall_pct(phase, f);
+                if th.pass(phase, pct) {
+                    m.clip_event(&j, &c, phase, pct, None, None);
+                }
+            })
+        };
+        let ctx = rerender::RerenderCtx {
+            job,
+            dir: dir.clone(),
+            clip_id: clip_id.to_owned(),
+            sidecars: self.inner.sidecars.clone(),
+            log: log.clone(),
+            cancel: cancel.clone(),
+            progress: progress.clone(),
+        };
+        let (phase, error, warning) = match hook.rerender(&ctx).await {
+            Ok(ok) => {
+                progress(ClipPhase::Export, 0.0);
+                let note = match self
+                    .export_clips(job_id, Some(vec![clip_id.to_owned()]))
+                    .await
+                {
+                    Ok(info) => info
+                        .error
+                        .map(|e| format!("Ролик готов, но не скопирован в папку: {}", e.message)),
+                    Err(e) => Some(format!("Ролик готов, но не скопирован в папку: {e}")),
+                };
+                let warning = match (ok.warning, note) {
+                    (Some(a), Some(b)) => Some(format!("{a}. {b}")),
+                    (a, b) => a.or(b),
+                };
+                (ClipPhase::Done, None, warning)
+            }
+            Err(rerender::RerenderFail::Cancelled) => (ClipPhase::Cancelled, None, None),
+            Err(rerender::RerenderFail::Failed(m)) => {
+                let (p, e) = fail(m);
+                (p, e, None)
+            }
+        };
+        log.write_tag(
+            rerender::LOG_TAG,
+            &format!(
+                "{clip_id}: {} за {:.1} с{}{}",
+                match phase {
+                    ClipPhase::Done => "готово",
+                    ClipPhase::Cancelled => "отменено",
+                    _ => "ошибка",
+                },
+                started.elapsed().as_secs_f64(),
+                error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default(),
+                warning
+                    .as_deref()
+                    .map(|w| format!("; {w}"))
+                    .unwrap_or_default(),
+            ),
+        );
+        // Отменён, потому что «Применить» нажали снова: событие «отменено» не нужно.
+        let requeued = phase == ClipPhase::Cancelled
+            && lock(&self.inner.queue).pending.iter().any(|p| p == clip_id);
+        if !requeued {
+            let pct = if phase == ClipPhase::Done { 100.0 } else { 0.0 };
+            self.clip_event(job_id, clip_id, phase, pct, error, warning);
+        }
+    }
+}
+
 /// Освобождает слот запущенной задачи и будит ждущих `cancel_job`, даже если раннер
 /// паникнул.
 struct RunGuard {
     manager: JobManager,
+    serial: u64,
     done: watch::Sender<bool>,
     /// Запрос «не засыпать»: снимается вместе с охранником (и при панике раннера).
     _awake: Box<dyn Send>,
@@ -542,7 +904,11 @@ struct RunGuard {
 
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        *lock(&self.manager.inner.running) = None;
+        let mut slot = lock(&self.manager.inner.running);
+        if slot.as_ref().is_some_and(|r| r.serial == self.serial) {
+            *slot = None;
+        }
+        drop(slot);
         let _ = self.done.send(true);
     }
 }
@@ -584,7 +950,6 @@ fn write_summary(
     total: Duration,
     export: Option<&ExportInfo>,
 ) {
-    use crate::pipeline::highlights::select::{CLIPS_FILE, ClipsFile};
     use crate::pipeline::render::report::ClipStatus;
 
     let result = match state.status {
@@ -672,6 +1037,8 @@ fn file_name(path: &str) -> String {
 
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod integration_tests;
 #[cfg(test)]

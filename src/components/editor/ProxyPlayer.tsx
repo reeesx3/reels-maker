@@ -1,20 +1,57 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 
+import type { PreviewCrop } from "../../lib/crop";
 import { ensureFont } from "../../lib/fonts";
-import { assetSrc, type ClipEditorData, type PreviewStyle, type ProxyInfo } from "../../lib/ipc";
+import {
+  assetSrc,
+  type ProxyInfo,
+  type PreviewStyle,
+  type SourceGeom,
+  type SubtitleLayout,
+} from "../../lib/ipc";
+import { t } from "../../lib/strings";
 import { formatClock, PreviewSync, type PlayerView, type SyncParams } from "./previewSync";
 
 export type { PlayerView };
 
+/** Что показывает превью: клип черновика, его субтитры и кадрирование. */
+export interface PreviewState {
+  start: number;
+  end: number;
+  layout: SubtitleLayout;
+  crop: PreviewCrop;
+}
+
+/** Управление плеером снаружи (горячие клавиши, обрезка). */
+export interface PlayerApi {
+  toggle: () => void;
+  /** Перейти к моменту видео `tv` (шкала видео). */
+  seek: (tv: number) => void;
+  /** Текущий момент видео. */
+  time: () => number;
+}
+
 interface Props {
-  data: ClipEditorData;
+  source: SourceGeom & { maxX: number };
+  blurParams: { fgBottom: number; radius: number; dim: number };
   proxy: ProxyInfo;
+  preview: PreviewState;
   view: PlayerView;
   /** Высота кадра 9:16 на экране, px. «Весь кадр» вписывается в `fullWidth` × эту высоту. */
   height: number;
-  /** Ширина, доступная «Весь кадр». */
   fullWidth: number;
+  apiRef?: RefObject<PlayerApi | null>;
+  /** Показан кадр видео `tv`. */
+  onFrame?: (tv: number) => void;
+  /** «Весь кадр»: рамку перетащили на `x` (`done` — отпустили). */
+  onRectDrag?: (x: number, done: boolean) => void;
 }
+
+/**
+ * Размытие фона рендера в CSS: `boxblur` радиуса r в два прохода на кадре в ¼ размера —
+ * на холсте 1080×1920 это коробка 4r; σ коробки = √(((8r+1)² − 1)/12), два прохода — ×√2.
+ */
+const blurSigma = (r: number): number => Math.sqrt(((8 * r + 1) ** 2 - 1) / 12) * Math.SQRT2;
 
 function wordStyle(st: PreviewStyle): CSSProperties {
   const shadows: string[] = [];
@@ -49,18 +86,23 @@ function wordStyle(st: PreviewStyle): CSSProperties {
 }
 
 /**
- * Размытие фона рендера в CSS: `boxblur` радиуса r в два прохода на кадре в ¼ размера —
- * на холсте 1080×1920 это коробка 4r; σ коробки = √(((8r+1)² − 1)/12), два прохода — ×√2.
+ * Превью клипа до рендера: прокси (полный кадр в геометрии рендера) с кропом 9:16 и
+ * субтитрами поверх (та же раскладка, что в ASS). Кроп и подсветка обновляются на каждом
+ * показанном кадре ([`PreviewSync`]). «Весь кадр» — тот же `<video>` целиком с рамкой кропа,
+ * которую можно перетащить.
  */
-const blurSigma = (r: number): number => Math.sqrt(((8 * r + 1) ** 2 - 1) / 12) * Math.SQRT2;
-
-/**
- * Превью клипа до рендера: прокси (полный кадр в геометрии рендера) с кропом 9:16 по
- * треку и субтитрами поверх (та же раскладка, что в ASS). Кроп и подсветка обновляются на
- * каждом показанном кадре ([`PreviewSync`]). «Весь кадр» — тот же `<video>` целиком с
- * рамкой кропа поверх.
- */
-export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
+export function ProxyPlayer({
+  source,
+  blurParams,
+  proxy,
+  preview,
+  view,
+  height,
+  fullWidth,
+  apiRef,
+  onFrame,
+  onRectDrag,
+}: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rectRef = useRef<HTMLDivElement>(null);
@@ -68,21 +110,24 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
   const timeRef = useRef<HTMLSpanElement>(null);
   const seekRef = useRef<HTMLInputElement>(null);
   const syncRef = useRef<PreviewSync | null>(null);
+  const onFrameRef = useRef(onFrame);
   const [playing, setPlaying] = useState(false);
   const [fontReady, setFontReady] = useState(false);
 
-  const { source, crop, subtitles, clip } = data;
-  const len = clip.end - clip.start;
-  const offset = clip.start - proxy.window.start;
-  const style = subtitles.style;
-  const blur = crop.mode === "blur";
+  const { layout, crop } = preview;
+  const len = preview.end - preview.start;
+  const style = layout.style;
 
   const k = height / source.srcH;
   const boxW = Math.round(source.cropW * k);
   const fullH = Math.min(height, (fullWidth * source.srcH) / source.srcW);
   const fullW = (fullH * source.srcW) / source.srcH;
   const kf = fullH / source.srcH;
-  const canvasScale = height / subtitles.canvasH;
+  const canvasScale = height / layout.canvasH;
+
+  useEffect(() => {
+    onFrameRef.current = onFrame;
+  });
 
   useEffect(() => {
     if (!style) return;
@@ -99,11 +144,11 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
     view,
     k,
     kf,
-    offset,
+    windowStart: proxy.window.start,
+    clipStart: preview.start,
     len,
-    blur,
-    keys: crop.keyframes,
-    lines: subtitles.lines,
+    crop,
+    lines: layout.lines,
     style,
   };
   const paramsRef = useRef(params);
@@ -124,6 +169,7 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
         subs: () => subsRef.current,
         time: () => timeRef.current,
         seek: () => seekRef.current,
+        onFrame: (tv) => onFrameRef.current?.(tv),
       },
       paramsRef.current,
     );
@@ -131,7 +177,7 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
     if (import.meta.env.DEV) window.__proxyPlayer = sync.debug;
     sync.start();
     const onMeta = () => {
-      v.currentTime = paramsRef.current.offset;
+      v.currentTime = sync.toMedia(paramsRef.current.clipStart);
     };
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
@@ -152,29 +198,77 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
     };
   }, [proxy.file]);
 
-  // Смена вида, размера, данных или шрифта — перерисовать текущий кадр сразу.
+  // Смена вида, размера, черновика или шрифта — перерисовать текущий кадр сразу.
   useEffect(() => {
     syncRef.current?.setParams(paramsRef.current);
-  }, [view, k, kf, offset, len, blur, crop.keyframes, subtitles.lines, style, fontReady]);
+  }, [view, k, kf, preview, fontReady, proxy.window.start]);
 
-  const toggle = () => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) {
-      const t = v.currentTime - offset;
-      if (t >= len - 0.05 || t < 0) v.currentTime = offset;
-      void v.play();
-    } else v.pause();
+  useEffect(() => {
+    if (!apiRef) return;
+    apiRef.current = {
+      toggle: () => {
+        const v = videoRef.current;
+        const s = syncRef.current;
+        if (!v || !s) return;
+        if (v.paused) {
+          const p = paramsRef.current;
+          const tv = v.currentTime + p.windowStart;
+          if (tv >= p.clipStart + p.len - 0.05 || tv < p.clipStart - 0.05) {
+            v.currentTime = s.toMedia(p.clipStart);
+          }
+          void v.play();
+        } else v.pause();
+      },
+      seek: (tv) => {
+        const v = videoRef.current;
+        const s = syncRef.current;
+        if (v && s) v.currentTime = s.toMedia(tv);
+      },
+      time: () => (videoRef.current?.currentTime ?? 0) + paramsRef.current.windowStart,
+    };
+    return () => {
+      apiRef.current = null;
+    };
+  }, [apiRef]);
+
+  // Перетаскивание рамки «Весь кадр».
+  const drag = useRef<{ dx: number } | null>(null);
+  const rectPointer = {
+    onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!onRectDrag || crop.blur) return;
+      const box = e.currentTarget.parentElement?.getBoundingClientRect();
+      if (!box) return;
+      const v = videoRef.current;
+      const x0 = syncRef.current ? syncRef.current.debug.lastX : 0;
+      drag.current = { dx: e.clientX - box.left - x0 * kf };
+      e.currentTarget.setPointerCapture(e.pointerId);
+      v?.pause();
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
+      const d = drag.current;
+      const box = e.currentTarget.parentElement?.getBoundingClientRect();
+      if (!d || !box || !onRectDrag) return;
+      const x = Math.min(source.maxX, Math.max(0, (e.clientX - box.left - d.dx) / kf));
+      onRectDrag(x, false);
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
+      const d = drag.current;
+      const box = e.currentTarget.parentElement?.getBoundingClientRect();
+      drag.current = null;
+      if (!d || !box || !onRectDrag) return;
+      const x = Math.min(source.maxX, Math.max(0, (e.clientX - box.left - d.dx) / kf));
+      onRectDrag(x, true);
+    },
   };
 
   // Видео: в 9:16 — на высоту кадра (сдвиг — transform), при blur — по ширине над строкой
   // субтитров (как `blur_fg_bottom` рендера); во «Весь кадр» — целиком.
   const fgH = (boxW * source.srcH) / source.srcW;
-  const fgTop = Math.max(0, Math.min(height - fgH, crop.blur.fgBottom * canvasScale - fgH));
+  const fgTop = Math.max(0, Math.min(height - fgH, blurParams.fgBottom * canvasScale - fgH));
   const videoStyle: CSSProperties =
     view === "full"
       ? { position: "absolute", left: 0, top: 0, width: fullW, height: fullH }
-      : blur
+      : crop.blur
         ? { position: "absolute", left: 0, top: fgTop, width: boxW, height: fgH }
         : {
             position: "absolute",
@@ -191,14 +285,14 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
         className="relative overflow-hidden rounded-lg bg-black"
         style={view === "full" ? { width: fullW, height: fullH } : { width: boxW, height }}
       >
-        {view === "916" && blur && (
+        {view === "916" && crop.blur && (
           <canvas
             ref={canvasRef}
             width={Math.max(2, Math.round(boxW / 4))}
             height={Math.max(2, Math.round(height / 4))}
             className="absolute inset-0 h-full w-full"
             style={{
-              filter: `blur(${blurSigma(crop.blur.radius) * canvasScale}px) brightness(${1 - crop.blur.dim})`,
+              filter: `blur(${blurSigma(blurParams.radius) * canvasScale}px) brightness(${1 - blurParams.dim})`,
               transform: "scale(1.08)",
             }}
           />
@@ -207,26 +301,34 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
         {view === "full" && (
           <div
             ref={rectRef}
-            className="pointer-events-none absolute top-0 left-0 h-full border-2 border-violet-400"
+            role="slider"
+            tabIndex={crop.blur ? -1 : 0}
+            aria-label={t.editor.cropFrame}
+            aria-valuemin={0}
+            aria-valuemax={source.maxX}
+            className={`absolute top-0 left-0 h-full border-2 border-accent-400 ${
+              crop.blur || !onRectDrag ? "pointer-events-none" : "cursor-ew-resize"
+            }`}
             style={{
-              width: blur ? fullW : source.cropW * kf,
+              width: crop.blur ? fullW : source.cropW * kf,
               boxShadow: "0 0 0 9999px rgba(0,0,0,0.55)",
             }}
+            {...rectPointer}
           />
         )}
         {view === "916" && style && (
           <div
             className="pointer-events-none absolute top-0 left-0"
             style={{
-              width: subtitles.canvasW,
-              height: subtitles.canvasH,
+              width: layout.canvasW,
+              height: layout.canvasH,
               transform: `scale(${canvasScale})`,
               transformOrigin: "0 0",
             }}
           >
             <div ref={subsRef}>
-              {subtitles.lines.map((l, li) => (
-                <div key={li} style={{ display: "none" }}>
+              {layout.lines.map((l, li) => (
+                <div key={`${li}-${l.from}-${l.to}`} style={{ display: "none" }}>
                   {l.plate && style.plate && (
                     <div
                       style={{
@@ -261,8 +363,13 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
       </div>
 
       <div className="flex w-full max-w-md items-center gap-3">
-        <button type="button" onClick={toggle} className="btn-primary px-4 py-1.5">
-          {playing ? "Пауза" : "▶ Пуск"}
+        <button
+          type="button"
+          onClick={() => apiRef?.current?.toggle() ?? undefined}
+          className="btn-primary px-4 py-1.5"
+          aria-keyshortcuts="Space"
+        >
+          {playing ? t.editor.pause : t.editor.play}
         </button>
         <input
           ref={seekRef}
@@ -271,12 +378,13 @@ export function ProxyPlayer({ data, proxy, view, height, fullWidth }: Props) {
           max={len}
           step={0.01}
           defaultValue={0}
-          aria-label="Позиция в клипе"
+          aria-label={t.editor.position}
           onChange={(e) => {
             const v = videoRef.current;
-            if (v) v.currentTime = offset + Number(e.target.value);
+            const s = syncRef.current;
+            if (v && s) v.currentTime = s.toMedia(preview.start + Number(e.target.value));
           }}
-          className="min-w-0 flex-1 accent-violet-500"
+          className="accent-accent-500 min-w-0 flex-1"
         />
         <span
           ref={timeRef}

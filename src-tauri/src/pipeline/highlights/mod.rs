@@ -36,8 +36,8 @@ use serde::Serialize;
 use params::{ClipSpan, HighlightParams};
 use run::{Event, Gathered, Input, LlmSettings};
 use select::{
-    CLIPS_FILE, CLIPS_SCHEMA_VERSION, Candidate, Clip, ClipProvider, ClipStatus, ClipsFile,
-    ClipsMeta, SelectOutcome,
+    CLIPS_FILE, CLIPS_SCHEMA_VERSION, Candidate, Clip, ClipProvider, ClipsFile, ClipsMeta,
+    SelectOutcome,
 };
 
 use crate::jobs::clock::now_ms;
@@ -151,7 +151,7 @@ pub fn clip_line(c: &Clip, words: &[Word]) -> String {
         c.start,
         c.end,
         c.end - c.start,
-        c.score,
+        c.score.map_or("—".into(), |s| s.to_string()),
         c.provider.as_str(),
         schema::first_words(words, c.start_word, c.end_word, 8)
     )
@@ -329,19 +329,18 @@ pub fn choose_clips(
     };
     let (start, end) = boundaries::pad(words, s, e, duration, p);
     log.push(format!("взято первое окно речи нужной длины: [{s}..{e}]"));
-    let clip = Clip {
-        id: "c01".into(),
-        start_word: s,
-        end_word: e,
+    let clip = Clip::proposed(
+        "c01".into(),
+        s,
+        e,
         start,
         end,
-        title: schema::truncate_chars(&schema::first_words(words, s, e, 6), p.title_max_chars),
-        hook: schema::truncate_chars(&schema::first_words(words, s, e, 20), p.hook_max_chars),
-        score: 30,
-        reason: "Выбрано автоматически, без AI: первый подходящий фрагмент речи".into(),
-        provider: ClipProvider::Heuristic,
-        status: ClipStatus::Candidate,
-    };
+        schema::truncate_chars(&schema::first_words(words, s, e, 6), p.title_max_chars),
+        schema::truncate_chars(&schema::first_words(words, s, e, 20), p.hook_max_chars),
+        30,
+        "Выбрано автоматически, без AI: первый подходящий фрагмент речи".into(),
+        ClipProvider::Heuristic,
+    );
     (
         SelectOutcome {
             clips: vec![clip],

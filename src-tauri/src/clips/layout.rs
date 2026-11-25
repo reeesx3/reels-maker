@@ -6,10 +6,11 @@ use std::path::Path;
 
 use serde::Serialize;
 
+use crate::pipeline::highlights::select::EditedWord;
 use crate::pipeline::subtitles::ass::generate;
 use crate::pipeline::subtitles::metrics::FontSet;
 use crate::pipeline::subtitles::params::SubtitleParams;
-use crate::pipeline::subtitles::styles::{Rgb, SubtitleStyle, SubtitleStyleId};
+use crate::pipeline::subtitles::styles::{Rgb, SubtitleStyleId, preset};
 use crate::pipeline::subtitles::text::InputWord;
 
 /// Слово строки на холсте 1080×1920.
@@ -42,6 +43,9 @@ pub struct LayoutLine {
     pub end: f64,
     pub words: Vec<LayoutWord>,
     pub plate: Option<PlateBox>,
+    /// Слова черновика в строке: `words[from..=to]` (со знаками, которые не показываются).
+    pub from: usize,
+    pub to: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -90,9 +94,17 @@ pub struct PreviewStyle {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleLayout {
-    /// `None` — без субтитров.
+    /// `None` — без субтитров (строки всё равно есть — для правки текста; разбивка —
+    /// стилем по умолчанию).
     pub style: Option<PreviewStyle>,
     pub lines: Vec<LayoutLine>,
+    /// Слова черновика (шкала видео) — на них ссылаются `from`/`to` строк.
+    pub words: Vec<EditedWord>,
+    /// Текст отличается от транскрипта.
+    pub edited: bool,
+    /// Границы клипа черновика, шкала видео.
+    pub start: f64,
+    pub end: f64,
     pub canvas_w: u32,
     pub canvas_h: u32,
 }
@@ -107,20 +119,47 @@ fn sec(cs: u32) -> f64 {
     f64::from(cs) / 100.0
 }
 
-/// Раскладка слов клипа (`words` — в отсчёте клипа, как у [`generate`]).
+/// Слова клипа (шкала видео) → вход генератора (отсчёт клипа).
+pub fn input_words(words: &[EditedWord], clip_start: f64) -> Vec<InputWord> {
+    words
+        .iter()
+        .map(|w| InputWord {
+            text: w.w.clone(),
+            start: w.start - clip_start,
+            end: w.end - clip_start,
+        })
+        .collect()
+}
+
+/// Раскладка слов клипа `[start; end]` (`words` — шкала видео). `style: None` — без
+/// субтитров: строки для правки текста считаются стилем по умолчанию.
 pub fn build(
-    words: &[InputWord],
-    len: f64,
-    style: &SubtitleStyle,
+    words: &[EditedWord],
+    (start, end): (f64, f64),
+    style: Option<SubtitleStyleId>,
     fonts: &FontSet,
     p: &SubtitleParams,
     fonts_dir: &Path,
 ) -> SubtitleLayout {
-    let doc = generate(words, len, style, fonts, p);
+    let visible = style.is_some();
+    let style = preset(style.unwrap_or(SubtitleStyleId::DEFAULT));
+    let style = &style;
+    let len = end - start;
+    let doc = generate(&input_words(words, start), len, style, fonts, p);
+    let firsts: Vec<usize> = doc
+        .lines
+        .iter()
+        .map(|l| l.words.first().map_or(0, |w| w.src))
+        .collect();
     let lines = doc
         .lines
         .iter()
-        .map(|l| LayoutLine {
+        .enumerate()
+        .map(|(li, l)| LayoutLine {
+            from: firsts[li],
+            to: firsts
+                .get(li + 1)
+                .map_or(words.len().saturating_sub(1), |n| n.saturating_sub(1)),
             start: sec(l.start),
             end: sec(l.end),
             words: l
@@ -145,7 +184,11 @@ pub fn build(
         .collect();
     let metrics = fonts.get(style.font_file);
     SubtitleLayout {
-        style: Some(PreviewStyle {
+        words: words.to_vec(),
+        edited: false,
+        start,
+        end,
+        style: visible.then(|| PreviewStyle {
             id: style.id,
             font_file: style.font_file.to_owned(),
             font_path: crate::sidecar::strip_verbatim(&fonts_dir.join(style.font_file))
@@ -181,19 +224,19 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pipeline::subtitles::styles::preset;
 
-    fn words(spec: &[(&str, f64, f64)]) -> Vec<InputWord> {
+    fn words(spec: &[(&str, f64, f64)]) -> Vec<EditedWord> {
         spec.iter()
-            .map(|&(t, s, e)| InputWord {
-                text: t.into(),
-                start: s,
-                end: e,
+            .map(|&(t, s, e)| EditedWord {
+                w: t.into(),
+                start: s + 100.0,
+                end: e + 100.0,
             })
             .collect()
     }
 
-    /// Превью показывает те же строки, слова и время, что ASS, для всех пресетов.
+    /// Превью показывает те же строки, слова и время, что ASS, для всех пресетов; строки
+    /// знают свои слова черновика (вместе со знаками, которые не показываются).
     #[test]
     fn layout_matches_ass_lines_and_times() {
         let w = words(&[
@@ -202,6 +245,7 @@ mod tests {
             ("смертных", 0.85, 1.30),
             ("грехов", 1.35, 1.80),
             ("речи.", 1.85, 2.30),
+            ("—", 2.31, 2.35),
             ("И", 3.00, 3.10),
             ("я", 3.15, 3.25),
             ("хочу", 3.30, 3.60),
@@ -209,8 +253,15 @@ mod tests {
         let p = SubtitleParams::default();
         for id in SubtitleStyleId::ALL {
             let style = preset(id);
-            let doc = generate(&w, 5.0, &style, FontSet::repo(), &p);
-            let lay = build(&w, 5.0, &style, FontSet::repo(), &p, Path::new("fonts"));
+            let doc = generate(&input_words(&w, 100.0), 5.0, &style, FontSet::repo(), &p);
+            let lay = build(
+                &w,
+                (100.0, 105.0),
+                Some(id),
+                FontSet::repo(),
+                &p,
+                Path::new("fonts"),
+            );
             assert_eq!(lay.lines.len(), doc.lines.len());
             assert!(lay.lines.len() >= 2);
             for (a, b) in lay.lines.iter().zip(&doc.lines) {
@@ -226,6 +277,14 @@ mod tests {
                 }
                 assert_eq!(a.plate.is_some(), style.plate.is_some());
             }
+            // Строки покрывают все слова подряд; «—» — в строке со «речи.».
+            assert_eq!(lay.lines[0].from, 0);
+            assert_eq!(lay.lines.last().unwrap().to, w.len() - 1);
+            for l in lay.lines.windows(2) {
+                assert_eq!(l[0].to + 1, l[1].from);
+            }
+            let dash = lay.lines.iter().find(|l| l.from <= 5 && 5 <= l.to).unwrap();
+            assert!(dash.from <= 4 && 4 <= dash.to);
             let s = lay.style.unwrap();
             assert_eq!(s.accent, style.accent.hex());
             assert_eq!(s.center_y, p.center_y);
@@ -237,6 +296,17 @@ mod tests {
             );
             assert!(s.font_path.ends_with(style.font_file));
         }
+        // Без субтитров: строк столько же, стиля нет.
+        let none = build(
+            &w,
+            (100.0, 105.0),
+            None,
+            FontSet::repo(),
+            &p,
+            Path::new("fonts"),
+        );
+        assert!(none.style.is_none());
+        assert!(!none.lines.is_empty());
     }
 
     #[test]

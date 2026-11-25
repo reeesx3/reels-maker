@@ -26,6 +26,8 @@ pub struct SubWord {
     pub sentence_end: bool,
     /// После слова запятая, `;`, `:` или тире.
     pub clause_end: bool,
+    /// Номер входного слова (превью и правка строки знают, какие слова в строке).
+    pub src: usize,
 }
 
 /// Закрывающие кавычки и скобки, которые не мешают увидеть знак конца слова: `важно».`
@@ -71,7 +73,7 @@ pub fn clean_word(raw: &str) -> Option<String> {
 /// Слова клипа → слова для разбивки (скрытые знаки переносят границы на предыдущее слово).
 pub fn prepare(words: &[InputWord], uppercase: bool) -> Vec<SubWord> {
     let mut out: Vec<SubWord> = Vec::with_capacity(words.len());
-    for w in words {
+    for (src, w) in words.iter().enumerate() {
         let sentence_end = ends_sentence(&w.text);
         let clause_end = ends_clause(&w.text) || is_dash(&w.text);
         match clean_word(&w.text) {
@@ -81,6 +83,7 @@ pub fn prepare(words: &[InputWord], uppercase: bool) -> Vec<SubWord> {
                 end: w.end,
                 sentence_end,
                 clause_end,
+                src,
             }),
             None => {
                 if let Some(prev) = out.last_mut() {

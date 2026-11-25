@@ -102,7 +102,7 @@ fn main() {
             crop: &CropPlan::Center,
             rate,
             mapper: ToneMapper::Zscale,
-            ass: Path::new("test.ass"),
+            ass: Some(Path::new("test.ass")),
             fonts_dir: Path::new("fonts"),
         },
         &p,

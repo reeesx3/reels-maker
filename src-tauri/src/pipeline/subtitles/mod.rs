@@ -177,7 +177,13 @@ impl StageRunner for SubtitleStage {
         Box::pin(async move {
             let t0 = Instant::now();
             let log = |msg: &str| ctx.log.write(Some(Stage::Subtitles), msg);
-            let (style, warn) = SubtitleStyleId::resolve(&ctx.job.options.subtitle_style);
+            // «Без субтитров» у задачи: строки только у клипов со своим стилем.
+            let no_subs = ctx.job.options.subtitle_style == "none";
+            let (style, warn) = if no_subs {
+                (SubtitleStyleId::DEFAULT, None)
+            } else {
+                SubtitleStyleId::resolve(&ctx.job.options.subtitle_style)
+            };
             if let Some(w) = warn {
                 log(&w);
             }
@@ -214,14 +220,37 @@ impl StageRunner for SubtitleStage {
                         format!("неверный id клипа {:?}", clip.id),
                     ));
                 }
-                let doc =
-                    clip_ass(&transcript, clip, style, &fonts, &self.deps.params).map_err(|e| {
-                        StageError::with_detail(
-                            "Клипы не совпадают с транскриптом — перезапустите выбор моментов",
-                            e,
-                        )
-                    })?;
                 let path = out_dir.join(format!("{}.ass", clip.id));
+                // Этап 9: стиль клипа вместо стиля задачи, «Без субтитров» — без файла;
+                // правленый текст вместо слов транскрипта.
+                let clip_style = match clip.subtitle_style.as_deref() {
+                    None => Some(style),
+                    Some(s) => crate::clips::normalize::parse_style(s)
+                        .unwrap_or(Some(SubtitleStyleId::DEFAULT)),
+                };
+                let Some(clip_style) =
+                    clip_style.filter(|_| !no_subs || clip.subtitle_style.is_some())
+                else {
+                    log(&format!("{}: без субтитров", clip.id));
+                    ctx.progress.report((i + 1) as f64 * 100.0 / n as f64, None);
+                    continue;
+                };
+                let doc = match &clip.words {
+                    Some(w) => Ok(generate(
+                        &crate::clips::layout::input_words(w, clip.start),
+                        clip.end - clip.start,
+                        &preset(clip_style),
+                        &fonts,
+                        &self.deps.params,
+                    )),
+                    None => clip_ass(&transcript, clip, clip_style, &fonts, &self.deps.params),
+                }
+                .map_err(|e| {
+                    StageError::with_detail(
+                        "Клипы не совпадают с транскриптом — перезапустите выбор моментов",
+                        e,
+                    )
+                })?;
                 write_output(&path, doc.text.as_bytes()).map_err(|e| {
                     StageError::with_detail(
                         "Не удалось записать субтитры",

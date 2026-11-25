@@ -20,7 +20,7 @@ use super::track::{Geometry, TrackInput, compute_track};
 use super::{ClipSource, ExtractEnv, FRAMES_DIR, TRACK_DIR, extract_clip, geometry};
 use crate::jobs::ffmpeg_run::FfmpegError;
 use crate::jobs::fsio::write_output;
-use crate::jobs::model::Stage;
+use crate::jobs::model::{CropMode, Stage};
 use crate::jobs::stages::{StageCtx, StageError, StageFuture, StageRunner};
 use crate::pipeline::render::graph::plan_frame;
 use crate::pipeline::render::{read_clips, read_source};
@@ -138,9 +138,11 @@ fn write_json<T: serde::Serialize>(path: &std::path::Path, v: &T) -> Result<(), 
 }
 
 /// Сохранить рамки клипа и посчитать трек.
+#[allow(clippy::too_many_arguments)]
 pub fn save_clip(
     dir: &std::path::Path,
     clip_id: &str,
+    start: f64,
     len: f64,
     ex: &Extracted,
     faces: FacesPayload,
@@ -165,8 +167,10 @@ pub fn save_clip(
         delegate: faces.delegate,
         cuts: ex.cuts.clone(),
         frames: faces.frames,
+        start: Some(start),
+        len: Some(len),
     };
-    let track = compute_track(
+    let mut track = compute_track(
         &TrackInput {
             clip_id,
             len,
@@ -177,6 +181,7 @@ pub fn save_clip(
         &p.track,
     )
     .track;
+    track.start = Some(start);
     let tdir = dir.join(TRACK_DIR);
     write_json(&tdir.join(format!("{clip_id}.faces.json")), &file).map_err(|e| format!("{e:?}"))?;
     write_json(&tdir.join(format!("{clip_id}.json")), &track).map_err(|e| format!("{e:?}"))?;
@@ -235,16 +240,25 @@ impl FacetrackStage {
             ctx.progress.report(100.0, Some("Видео уже вертикальное"));
             return Ok(());
         }
-        match deps.debug.forced {
+        // Опция задачи «По центру» / «Размытый фон» — как отладочное REELS_FACETRACK.
+        let (forced, why) = match (deps.debug.forced, ctx.job.options.crop) {
+            (Some(f), _) => (Some(f), None),
+            (None, CropMode::Center) => (Some(Forced::Center), Some("кадр «По центру»")),
+            (None, CropMode::Blur) => (Some(Forced::Blur), Some("кадр «Размытый фон»")),
+            (None, CropMode::Auto) => (None, None),
+        };
+        match forced {
             Some(Forced::Center) => {
-                log("REELS_FACETRACK=center: все клипы по центру");
-                all_center(&mut index, "REELS_FACETRACK=center");
+                let why = why.unwrap_or("REELS_FACETRACK=center");
+                log(&format!("{why}: все клипы по центру"));
+                all_center(&mut index, why);
                 write_json(&track_dir.join(INDEX_FILE), &index)?;
                 ctx.progress.report(100.0, None);
                 return Ok(());
             }
             Some(Forced::Blur) => {
-                log("REELS_FACETRACK=blur: все клипы — размытый фон");
+                let why = why.unwrap_or("REELS_FACETRACK=blur");
+                log(&format!("{why}: все клипы — размытый фон"));
                 for c in &clips.clips {
                     let t = TrackFile {
                         schema_version: SCHEMA_VERSION,
@@ -257,12 +271,13 @@ impl FacetrackStage {
                         keyframes: Vec::new(),
                         face_share: 0.0,
                         cuts: Vec::new(),
+                        start: Some(c.start),
                     };
                     write_json(&track_dir.join(format!("{}.json", c.id)), &t)?;
                     index.clips.push(IndexClip {
                         clip_id: c.id.clone(),
                         mode: ClipCrop::Blur,
-                        reason: Some("REELS_FACETRACK=blur".into()),
+                        reason: Some(why.into()),
                     });
                 }
                 write_json(&track_dir.join(INDEX_FILE), &index)?;
@@ -281,6 +296,7 @@ impl FacetrackStage {
             params: p.extract.clone(),
         });
         let lens: Vec<f64> = clips.clips.iter().map(|c| c.end - c.start).collect();
+        let starts: Vec<f64> = clips.clips.iter().map(|c| c.start).collect();
         let ext_frac: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(vec![0.0; ids.len()]));
         let sem = Arc::new(tokio::sync::Semaphore::new(p.extract.parallel.max(1)));
         let mut set = tokio::task::JoinSet::new();
@@ -307,8 +323,7 @@ impl FacetrackStage {
         }
 
         let mut states: Vec<ClipState> = (0..ids.len()).map(|_| ClipState::default()).collect();
-        let mut rx =
-            (deps.debug.forced != Some(Forced::Off)).then(|| deps.source.open(&job_id, &run_id));
+        let mut rx = (forced != Some(Forced::Off)).then(|| deps.source.open(&job_id, &run_id));
         if rx.is_none() {
             index.fallback_reason =
                 Some("модуль распознавания лиц отключён (REELS_FACETRACK=off)".into());
@@ -424,7 +439,7 @@ impl FacetrackStage {
                             }
                             let boxes: usize = faces.frames.iter().map(|f| f.faces.len()).sum();
                             let n = ex.frames.len() as u32;
-                            let saved = save_clip(&ctx.dir, &clip_id, lens[i], ex, faces, geom, p);
+                            let saved = save_clip(&ctx.dir, &clip_id, starts[i], lens[i], ex, faces, geom, p);
                             states[i].detected = n;
                             states[i].result = Some(match saved {
                                 Ok(t) => {

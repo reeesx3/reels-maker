@@ -1,5 +1,38 @@
 @import "tailwindcss";
 
+/*
+ * Токены интерфейса (этап 9): один набор для всех экранов. Тёмная тема — единственная
+ * (светлая — бэклог). В Tailwind v4 токены — блок @theme, файла конфигурации нет.
+ */
+@theme {
+  /* Поверхности: фон окна → карточки → поля и кнопки → линии. */
+  --color-surface-0: #09090b;
+  --color-surface-1: #141417;
+  --color-surface-2: #1c1c21;
+  --color-surface-3: #27272a;
+  --color-line: #33333a;
+  --color-line-strong: #4a4a53;
+  /* Текст. */
+  --color-fg: #f4f4f5;
+  --color-muted: #a1a1aa;
+  --color-dim: #71717a;
+  /* Акцент и состояния. */
+  --color-accent-300: #c4b5fd;
+  --color-accent-400: #a78bfa;
+  --color-accent-500: #8b5cf6;
+  --color-accent-600: #7c3aed;
+  --color-accent-700: #6d28d9;
+  --color-ok: #10b981;
+  --color-warn: #f59e0b;
+  --color-err: #ef4444;
+  --color-info: #38bdf8;
+  /* Радиусы и тени. */
+  --radius-card: 1rem;
+  --radius-control: 0.75rem;
+  --shadow-pop: 0 10px 30px rgb(0 0 0 / 0.55);
+  --shadow-modal: 0 30px 80px rgb(0 0 0 / 0.7);
+}
+
 @layer base {
   html {
     color-scheme: dark;
@@ -29,15 +62,15 @@
   cursor: pointer;
 
   &:focus-visible {
-    outline: 2px solid var(--color-violet-400);
+    outline: 2px solid var(--color-accent-400);
     outline-offset: 2px;
   }
 }
 
 @utility btn-primary {
-  @apply btn bg-violet-600 text-white hover:bg-violet-500 active:bg-violet-700;
+  @apply btn bg-accent-600 text-white hover:bg-accent-500 active:bg-accent-700 disabled:opacity-50 disabled:cursor-not-allowed;
 }
 
 @utility btn-secondary {
-  @apply btn bg-zinc-800 text-zinc-100 hover:bg-zinc-700 active:bg-zinc-900;
+  @apply btn bg-surface-3 text-fg hover:bg-zinc-700 active:bg-zinc-900 disabled:opacity-50 disabled:cursor-not-allowed;
 }

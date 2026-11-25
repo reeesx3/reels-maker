@@ -24,6 +24,9 @@ use crate::pipeline::transcribe::{TRANSCRIPT_FILE, Transcript};
 use crate::settings::{ApiKeyCheck, ApiKeyStatus, ApiKeys, LlmProvider};
 use crate::sidecar::Sidecars;
 
+mod edit;
+pub use edit::*;
+
 type CmdResult<T> = Result<T, String>;
 
 fn not_implemented<T>(stage: &str) -> CmdResult<T> {
@@ -301,13 +304,6 @@ fn read_transcript(jobs: &JobManager, job_id: &str) -> CmdResult<(std::path::Pat
     Ok((dir, t))
 }
 
-/// Только debug: `transcript.json` задачи (dev-панель показывает первые слова).
-#[cfg(debug_assertions)]
-#[tauri::command]
-pub async fn get_transcript(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<Transcript> {
-    read_transcript(&jobs, &job_id).map(|(_, t)| t)
-}
-
 /// Только debug: SRT «одно слово — одна реплика» рядом с `transcript.json`; возвращает путь.
 #[cfg(debug_assertions)]
 #[tauri::command]
@@ -415,27 +411,6 @@ pub fn subtitle_fonts_dir(fonts: State<'_, crate::FontsDir>) -> String {
 
 // Этап 9: редактор клипа.
 
-/// Всё для редактора клипа одним вызовом.
-#[tauri::command]
-pub async fn get_clip_editor(
-    jobs: State<'_, JobManager>,
-    fonts: State<'_, crate::FontsDir>,
-    job_id: String,
-    clip_id: String,
-    style: Option<String>,
-) -> CmdResult<crate::clips::editor::ClipEditorData> {
-    let job = jobs.get_job(&job_id)?;
-    let dir = jobs.job_dir(&job_id)?;
-    let fonts_dir = fonts.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let set = crate::pipeline::subtitles::load_fonts(&fonts_dir)
-            .map_err(crate::clips::editor::stage_msg)?;
-        crate::clips::editor::build(&dir, &job, &clip_id, style.as_deref(), &set, &fonts_dir)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Прокси клипа для превью: готовый или создать (ждёт готовности; параллельный вызов для
 /// того же клипа ждёт первый).
 #[tauri::command]
@@ -480,12 +455,6 @@ pub async fn ensure_proxy(
 }
 
 // Этапы 8–9: редактирование клипов и трека кадрирования.
-
-#[tauri::command]
-pub fn update_clip(job_id: String, clip: Value) -> CmdResult<()> {
-    let _ = (job_id, clip);
-    not_implemented("8-9")
-}
 
 /// Рамки лиц клипа от детектора (этап `facetrack`). Ответ устаревшего запуска (чужой
 /// `runId`) — ошибка «Устаревший запуск…», фронтенд её игнорирует.
@@ -590,9 +559,14 @@ pub async fn get_job_result(
 ) -> CmdResult<crate::jobs::result::JobResult> {
     let job = jobs.get_job(&job_id)?;
     let dir = jobs.job_dir(&job_id)?;
-    tokio::task::spawn_blocking(move || crate::jobs::result::build(job, &dir))
+    let status = jobs.rerender_status(&job_id);
+    let mut res = tokio::task::spawn_blocking(move || crate::jobs::result::build(job, &dir))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    for item in &mut res.items {
+        item.rerender = status.get(&item.id).cloned();
+    }
+    Ok(res)
 }
 
 /// Скопировать готовые ролики в папку пользователя (`clipIds: null` — все готовые;

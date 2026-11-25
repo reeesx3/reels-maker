@@ -1,19 +1,19 @@
-import { xAt } from "../../lib/crop";
-import type { LayoutLine, PreviewStyle, TrackKeyframe } from "../../lib/ipc";
+import { cropAt, type PreviewCrop } from "../../lib/crop";
+import type { LayoutLine, PreviewStyle } from "../../lib/ipc";
 
 export type PlayerView = "916" | "full";
 
-/** Всё, от чего зависит кадр превью (меняется при смене вида, размера, данных). */
+/** Всё, от чего зависит кадр превью (меняется при смене вида, размера, черновика). */
 export interface SyncParams {
   view: PlayerView;
   /** px экрана на px кадра рендера: 9:16 и «Весь кадр». */
   k: number;
   kf: number;
-  /** Время прокси, соответствующее началу клипа. */
-  offset: number;
+  /** Начало окна прокси и клипа черновика (шкала видео), длина клипа. */
+  windowStart: number;
+  clipStart: number;
   len: number;
-  blur: boolean;
-  keys: readonly TrackKeyframe[];
+  crop: PreviewCrop;
   lines: readonly LayoutLine[];
   style: PreviewStyle | null;
 }
@@ -26,6 +26,8 @@ export interface SyncElements {
   subs: () => HTMLDivElement | null;
   time: () => HTMLSpanElement | null;
   seek: () => HTMLInputElement | null;
+  /** Показан кадр видео `tv` (шкала видео) — плейхед обрезки и т. п. */
+  onFrame?: (tv: number) => void;
 }
 
 /** Состояние для проверки через CDP (только dev). */
@@ -93,15 +95,23 @@ export class PreviewSync {
         new Promise((res) => {
           if (this.debug.rvfc) v.requestVideoFrameCallback(() => res());
           else v.addEventListener("seeked", () => res(), { once: true });
-          v.currentTime = this.params.offset + t;
+          v.currentTime = this.toMedia(this.params.clipStart + t);
         }),
     };
   }
 
+  /** Время видео → время прокси. */
+  toMedia(tv: number): number {
+    return Math.max(0, tv - this.params.windowStart);
+  }
+
   setParams(params: SyncParams): void {
-    if (params.lines !== this.params.lines) this.lastLine = -1;
+    if (params.lines !== this.params.lines) {
+      // Строки пересозданы React: показать заново.
+      this.lastLine = -1;
+    }
     this.params = params;
-    this.apply(this.el.video.currentTime - params.offset);
+    this.apply(this.el.video.currentTime + params.windowStart);
   }
 
   start(): void {
@@ -127,26 +137,28 @@ export class PreviewSync {
   }
 
   private onFrame(mediaTime: number): void {
-    const t = mediaTime - this.params.offset;
+    const tv = mediaTime + this.params.windowStart;
     this.debug.lastMediaTime = mediaTime;
-    this.debug.lastT = t;
+    this.debug.lastT = tv - this.params.clipStart;
     this.debug.frames += 1;
-    this.debug.lastX = this.apply(t);
+    this.debug.lastX = this.apply(tv);
     const v = this.el.video;
-    if (!v.paused && t >= this.params.len) v.pause();
+    if (!v.paused && tv >= this.params.clipStart + this.params.len) v.pause();
   }
 
-  /** Обновить кадр для времени клипа `t`; возвращает x кропа. */
-  apply(t: number): number {
+  /** Обновить кадр для времени видео `tv`; возвращает x кропа. */
+  apply(tv: number): number {
     const p = this.params;
     const v = this.el.video;
-    const x = xAt(p.keys, t);
-    v.style.transform = p.view === "916" && !p.blur ? `translateX(${-x * p.k}px)` : "";
+    const t = tv - p.clipStart;
+    const x = cropAt(p.crop, tv);
+    v.style.transform = p.view === "916" && !p.crop.blur ? `translateX(${-x * p.k}px)` : "";
     const rect = this.el.rect();
-    if (rect && p.view === "full" && !p.blur) rect.style.transform = `translateX(${x * p.kf}px)`;
+    if (rect && p.view === "full" && !p.crop.blur)
+      rect.style.transform = `translateX(${x * p.kf}px)`;
 
     const canvas = this.el.canvas();
-    if (canvas && p.blur && p.view === "916" && v.videoWidth > 0) {
+    if (canvas && p.crop.blur && p.view === "916" && v.videoWidth > 0) {
       const ctx = canvas.getContext("2d");
       if (ctx) {
         const sc = Math.max(canvas.width / v.videoWidth, canvas.height / v.videoHeight);
@@ -163,6 +175,7 @@ export class PreviewSync {
     if (seek && document.activeElement !== seek) {
       seek.value = String(Math.min(Math.max(t, 0), p.len));
     }
+    this.el.onFrame?.(tv);
     return x;
   }
 
@@ -171,10 +184,10 @@ export class PreviewSync {
     const { lines, style } = this.params;
     const root = this.el.subs();
     if (!root || !style) return;
-    const li = lines.findIndex((l) => t >= l.start && t < l.end);
+    const li =
+      t >= 0 && t < this.params.len ? lines.findIndex((l) => t >= l.start && t < l.end) : -1;
     if (li !== this.lastLine) {
-      const prev = root.children[this.lastLine] as HTMLElement | undefined;
-      if (prev) prev.style.display = "none";
+      for (const child of Array.from(root.children)) (child as HTMLElement).style.display = "none";
       const cur = root.children[li] as HTMLElement | undefined;
       if (cur) cur.style.display = "";
       this.lastLine = li;
