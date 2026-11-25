@@ -51,6 +51,8 @@ pub struct FfmpegRun<'a> {
     /// блоки `-progress` и при зависшем энкодере (замечено у AMF), поэтому смотрим на
     /// `out_time`, а не на сам факт вывода.
     pub stall: Option<Duration>,
+    /// Пониженный приоритет процесса (фоновые прокси).
+    pub low_priority: bool,
 }
 
 impl FfmpegRun<'_> {
@@ -76,6 +78,7 @@ impl FfmpegRun<'_> {
                 SpawnOptions {
                     timeout: None,
                     cancel: Some(self.cancel.clone()),
+                    low_priority: self.low_priority,
                     ..Default::default()
                 },
             )
@@ -215,6 +218,7 @@ mod tests {
             tag: Some("c07"),
             cancel: CancellationToken::new(),
             stall: Some(Duration::from_secs(5)),
+            low_priority: false,
         };
         // Обычный запуск: прогресс доходит до 100.
         let mut last = 0.0;

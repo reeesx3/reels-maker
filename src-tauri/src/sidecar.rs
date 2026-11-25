@@ -174,6 +174,8 @@ pub struct SpawnOptions {
     pub cancel: Option<CancellationToken>,
     /// Дополнительные переменные окружения (поверх унаследованных без `GGML_*`).
     pub env: Vec<(OsString, OsString)>,
+    /// Пониженный приоритет процесса (фоновые прокси не мешают обработке и интерфейсу).
+    pub low_priority: bool,
 }
 
 /// Результат завершившегося процесса. Ненулевой код возврата — не ошибка запуска:
@@ -323,7 +325,15 @@ where
     }
     cmd.envs(opts.env.iter().map(|(k, v)| (k, v)));
     #[cfg(windows)]
-    cmd.creation_flags(windows::Win32::System::Threading::CREATE_NO_WINDOW.0);
+    {
+        /// `BELOW_NORMAL_PRIORITY_CLASS`.
+        const BELOW_NORMAL: u32 = 0x0000_4000;
+        let mut flags = windows::Win32::System::Threading::CREATE_NO_WINDOW.0;
+        if opts.low_priority {
+            flags |= BELOW_NORMAL;
+        }
+        cmd.creation_flags(flags);
+    }
 
     let started = Instant::now();
     let mut child = cmd.spawn().map_err(|source| SidecarError::Spawn {

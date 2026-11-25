@@ -76,6 +76,8 @@ pub struct JobHooks {
     pub run_info: Option<Arc<dyn RunInfo>>,
     /// Перерендер отдельных клипов (этап 9); `None` — недоступен.
     pub rerender: Option<Arc<dyn rerender::ClipRerenderer>>,
+    /// Задача закончилась успешно (фоновые прокси для редактора, этап 9).
+    pub after_done: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
 impl Default for JobHooks {
@@ -85,6 +87,7 @@ impl Default for JobHooks {
             export: None,
             run_info: None,
             rerender: None,
+            after_done: None,
         }
     }
 }
@@ -167,6 +170,7 @@ impl JobManager {
     }
 
     pub fn create_job(&self, path: &str, options: JobOptions) -> Result<JobState, String> {
+        options.validate()?;
         self.inner.store.create(path, options)
     }
 
@@ -486,6 +490,19 @@ impl JobManager {
             match result {
                 Ok(()) => {
                     ctx.progress.finish();
+                    state
+                        .stage_ms
+                        .insert(stage.as_str().to_owned(), (secs * 1000.0) as u64);
+                    if stage == Stage::Probe {
+                        state.source_duration_sec =
+                            std::fs::read_to_string(dir.join(crate::pipeline::probe::SOURCE_FILE))
+                                .ok()
+                                .and_then(|t| {
+                                    serde_json::from_str::<crate::pipeline::probe::SourceInfo>(&t)
+                                        .ok()
+                                })
+                                .map(|s| s.duration_sec);
+                    }
                     state.stage_done(stage);
                     self.save(&mut state);
                     log.write(Some(stage), &format!("готово за {secs:.1} с"));
@@ -530,6 +547,9 @@ impl JobManager {
                 let t = Instant::now();
                 export = Some(self.export_phase(&mut state, &dir, &log, &token, cfg).await);
                 times.push(("export", t.elapsed().as_secs_f64()));
+                state
+                    .stage_ms
+                    .insert("export".into(), t.elapsed().as_millis() as u64);
             }
             log.write(None, "задача завершена");
         } else {
@@ -552,6 +572,11 @@ impl JobManager {
             started_all.elapsed(),
             export.as_ref(),
         );
+        if state.status == JobStatus::Done
+            && let Some(hook) = &self.inner.hooks.after_done
+        {
+            hook(&state.job_id);
+        }
     }
 
     /// Копирование в папку пользователя сразу после рендера: задача на это время снова

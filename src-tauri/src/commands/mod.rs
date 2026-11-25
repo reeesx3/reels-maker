@@ -368,10 +368,54 @@ pub async fn facetrack_extract(
     .await
 }
 
-/// Пресеты стиля субтитров (экран Import, этап 9).
+/// Стиль субтитров для выбора: пресеты и «Без субтитров».
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleOption {
+    /// `"classic" | "box" | "minimal" | "none"`.
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    /// Шрифт и цвет акцента; у «Без субтитров» — пусто.
+    pub font: String,
+    pub accent: String,
+    /// Для образца в CSS; у «Без субтитров» — нет.
+    pub preview: Option<crate::clips::layout::PreviewStyle>,
+}
+
+/// Стили субтитров (экран Import, редактор): пресеты с образцом и «Без субтитров».
 #[tauri::command]
-pub fn list_subtitle_styles() -> Vec<crate::pipeline::subtitles::styles::SubtitleStyleInfo> {
-    crate::pipeline::subtitles::styles::list()
+pub async fn list_subtitle_styles(
+    cache: State<'_, crate::clips::EditCache>,
+    fonts: State<'_, crate::FontsDir>,
+) -> CmdResult<Vec<StyleOption>> {
+    use crate::pipeline::subtitles::params::SubtitleParams;
+    use crate::pipeline::subtitles::styles::{SubtitleStyleId, list, preset};
+    let set = cache.fonts(&fonts.0).ok();
+    let p = SubtitleParams::default();
+    let mut out: Vec<StyleOption> = list()
+        .into_iter()
+        .map(|i| StyleOption {
+            id: i.id.as_str().to_owned(),
+            name: i.name,
+            is_default: i.is_default,
+            font: i.font,
+            accent: i.accent,
+            preview: set
+                .as_ref()
+                .map(|f| crate::clips::layout::preview_style(&preset(i.id), f, &p, &fonts.0)),
+        })
+        .collect();
+    out.push(StyleOption {
+        id: "none".into(),
+        name: "Без субтитров".into(),
+        is_default: false,
+        font: String::new(),
+        accent: String::new(),
+        preview: None,
+    });
+    let _ = SubtitleStyleId::DEFAULT;
+    Ok(out)
 }
 
 /// Только debug: превью субтитров клипа выбранным стилем (`None` — стиль задачи): ASS в
@@ -448,6 +492,7 @@ pub async fn ensure_proxy(
         base: base_bounds(clip),
         params: &params,
         cancel: crate::sidecar::CancellationToken::new(),
+        low_priority: false,
     };
     ensure(&locks, &job_id, &pjob)
         .await

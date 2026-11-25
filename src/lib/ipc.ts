@@ -1227,8 +1227,19 @@ export const facetrackExtract = (
 export const frameSrc = (path: string): string => convertFileSrc(path);
 
 /** Пресеты стиля субтитров (экран Import, этап 9). */
-export const listSubtitleStyles = (): Promise<SubtitleStyleInfo[]> =>
-  invoke<SubtitleStyleInfo[]>("list_subtitle_styles");
+/** Стили субтитров: пресеты (с образцом) и «Без субтитров». */
+export interface StyleOption {
+  id: SubtitleChoice;
+  name: string;
+  isDefault: boolean;
+  font: string;
+  accent: string;
+  /** Для образца; у «Без субтитров» — `null`. */
+  preview: PreviewStyle | null;
+}
+
+export const listSubtitleStyles = (): Promise<StyleOption[]> =>
+  invoke<StyleOption[]>("list_subtitle_styles");
 
 /**
  * Только debug: ASS выбранным стилем (без стиля — стиль задачи) в `preview/` и быстрый кроп

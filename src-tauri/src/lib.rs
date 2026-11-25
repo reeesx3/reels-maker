@@ -194,6 +194,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 version: app_version.clone(),
             })),
             rerender: Some(rerenderer),
+            after_done: Some({
+                let app = app.handle().clone();
+                Arc::new(move |job_id: &str| {
+                    let (app, job_id) = (app.clone(), job_id.to_owned());
+                    tauri::async_runtime::spawn(async move {
+                        let jobs = app.state::<JobManager>().inner().clone();
+                        let sidecars = app.state::<Sidecars>().inner().clone();
+                        let locks = app.state::<clips::proxy::ProxyLocks>();
+                        clips::proxy::prefetch(&jobs, &sidecars, &locks, &job_id).await;
+                    });
+                })
+            }),
         },
     );
     // Задачи, которые шли при падении приложения, → interrupted.

@@ -306,6 +306,8 @@ pub struct ProxyJob<'a> {
     pub base: (f64, f64),
     pub params: &'a ProxyParams,
     pub cancel: CancellationToken,
+    /// Фоновое создание после обработки — пониженный приоритет процесса.
+    pub low_priority: bool,
 }
 
 impl ProxyJob<'_> {
@@ -375,6 +377,7 @@ pub async fn create(job: &ProxyJob<'_>) -> Result<ProxyInfo, ProxyError> {
         tag: Some(&tag),
         cancel: job.cancel.clone(),
         stall: Some(job.params.stall),
+        low_priority: job.low_priority,
     };
     let res = run.run(&args, want.window.len(), |_| Ok(())).await;
     if let Err(e) = res {
@@ -451,6 +454,65 @@ pub async fn ensure(
         return Ok(info);
     }
     create(job).await
+}
+
+/// Фоновые прокси всех видимых клипов готовой задачи (низкий приоритет процесса), чтобы
+/// редактор открывался сразу. Останавливается, как только начинается обработка или
+/// перерендер (`is_running`): прокси недоделанных клипов создадутся при открытии редактора.
+pub async fn prefetch(
+    jobs: &crate::jobs::JobManager,
+    sidecars: &Sidecars,
+    locks: &ProxyLocks,
+    job_id: &str,
+) {
+    let (Ok(job), Ok(dir)) = (jobs.get_job(job_id), jobs.job_dir(job_id)) else {
+        return;
+    };
+    let Ok(clips) = crate::pipeline::render::read_clips(&dir) else {
+        return;
+    };
+    let Ok(source) = crate::pipeline::render::read_source(&dir) else {
+        return;
+    };
+    let log = JobLog::open(&dir);
+    let params = ProxyParams::default();
+    let source_path = PathBuf::from(&job.source_path);
+    let started = Instant::now();
+    let mut made = 0;
+    for clip in clips.clips.iter().filter(|c| !c.hidden) {
+        if jobs.is_running() {
+            log.write_scope(LOG_TAG, "фоновые превью прерваны: началась обработка");
+            return;
+        }
+        let pj = ProxyJob {
+            sidecars,
+            log: &log,
+            job_dir: &dir,
+            source_path: &source_path,
+            source: &source,
+            fingerprint: job.source,
+            clip_id: &clip.id,
+            base: crate::clips::editor::base_bounds(clip),
+            params: &params,
+            cancel: CancellationToken::new(),
+            low_priority: true,
+        };
+        if ready(&dir, &clip.id, &pj.expected()).is_some() {
+            continue;
+        }
+        if ensure(locks, job_id, &pj).await.is_ok() {
+            made += 1;
+        }
+    }
+    if made > 0 {
+        log.write_scope(
+            LOG_TAG,
+            &format!(
+                "фоновые превью: {made} за {:.1} с",
+                started.elapsed().as_secs_f64()
+            ),
+        );
+    }
 }
 
 #[cfg(test)]

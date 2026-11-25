@@ -207,6 +207,7 @@ pub async fn extract_clip(
         tag: Some(&clip.id),
         cancel: cancel.clone(),
         stall: Some(std::time::Duration::from_secs(60)),
+        low_priority: false,
     };
     run.run(&args, clip.len, |pct| {
         progress(pct / 100.0);

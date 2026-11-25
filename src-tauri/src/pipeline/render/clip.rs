@@ -93,6 +93,7 @@ impl ClipEnv {
             tag: Some(tag),
             cancel: cancel.clone(),
             stall: Some(self.params.stall_timeout),
+            low_priority: false,
         }
     }
 

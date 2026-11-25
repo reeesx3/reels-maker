@@ -10,7 +10,7 @@ use crate::pipeline::highlights::select::EditedWord;
 use crate::pipeline::subtitles::ass::generate;
 use crate::pipeline::subtitles::metrics::FontSet;
 use crate::pipeline::subtitles::params::SubtitleParams;
-use crate::pipeline::subtitles::styles::{Rgb, SubtitleStyleId, preset};
+use crate::pipeline::subtitles::styles::{Rgb, SubtitleStyle, SubtitleStyleId, preset};
 use crate::pipeline::subtitles::text::InputWord;
 
 /// Слово строки на холсте 1080×1920.
@@ -119,6 +119,43 @@ fn sec(cs: u32) -> f64 {
     f64::from(cs) / 100.0
 }
 
+/// Стиль для CSS превью и образцов на экране Import.
+pub fn preview_style(
+    style: &SubtitleStyle,
+    fonts: &FontSet,
+    p: &SubtitleParams,
+    fonts_dir: &Path,
+) -> PreviewStyle {
+    let metrics = fonts.get(style.font_file);
+    PreviewStyle {
+        id: style.id,
+        font_file: style.font_file.to_owned(),
+        font_path: crate::sidecar::strip_verbatim(&fonts_dir.join(style.font_file))
+            .display()
+            .to_string(),
+        font_size: style.size * metrics.em_per_size(),
+        cell: style.size,
+        text: style.text.hex(),
+        accent: style.accent.hex(),
+        outline: style.outline,
+        outline_color: css_rgba(style.outline_color, style.outline_alpha),
+        shadow: style.shadow,
+        shadow_color: css_rgba(style.shadow_color, style.shadow_alpha),
+        blur: style.blur,
+        bounce: style.bounce.then_some(Bounce {
+            peak: p.bounce_peak,
+            up_ms: p.bounce_up_ms,
+            end_ms: p.bounce_end_ms,
+        }),
+        plate: style.plate.map(|pl| PlateStyle {
+            color: css_rgba(pl.color, pl.alpha),
+            radius: pl.radius,
+        }),
+        uppercase: style.uppercase,
+        center_y: p.center_y,
+    }
+}
+
 /// Слова клипа (шкала видео) → вход генератора (отсчёт клипа).
 pub fn input_words(words: &[EditedWord], clip_start: f64) -> Vec<InputWord> {
     words
@@ -182,39 +219,12 @@ pub fn build(
             }),
         })
         .collect();
-    let metrics = fonts.get(style.font_file);
     SubtitleLayout {
         words: words.to_vec(),
         edited: false,
         start,
         end,
-        style: visible.then(|| PreviewStyle {
-            id: style.id,
-            font_file: style.font_file.to_owned(),
-            font_path: crate::sidecar::strip_verbatim(&fonts_dir.join(style.font_file))
-                .display()
-                .to_string(),
-            font_size: style.size * metrics.em_per_size(),
-            cell: style.size,
-            text: style.text.hex(),
-            accent: style.accent.hex(),
-            outline: style.outline,
-            outline_color: css_rgba(style.outline_color, style.outline_alpha),
-            shadow: style.shadow,
-            shadow_color: css_rgba(style.shadow_color, style.shadow_alpha),
-            blur: style.blur,
-            bounce: style.bounce.then_some(Bounce {
-                peak: p.bounce_peak,
-                up_ms: p.bounce_up_ms,
-                end_ms: p.bounce_end_ms,
-            }),
-            plate: style.plate.map(|pl| PlateStyle {
-                color: css_rgba(pl.color, pl.alpha),
-                radius: pl.radius,
-            }),
-            uppercase: style.uppercase,
-            center_y: p.center_y,
-        }),
+        style: visible.then(|| preview_style(style, fonts, p, fonts_dir)),
         lines,
         canvas_w: p.play_res.0,
         canvas_h: p.play_res.1,

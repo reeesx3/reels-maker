@@ -185,6 +185,7 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
             })),
             run_info: None,
             rerender: None,
+            after_done: None,
         },
     );
     (m, events)

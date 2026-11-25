@@ -129,6 +129,7 @@ async fn make_proxy(
         base,
         params: &params,
         cancel: CancellationToken::new(),
+        low_priority: true,
     };
     ensure(&ProxyLocks::default(), "job", &job).await.unwrap()
 }

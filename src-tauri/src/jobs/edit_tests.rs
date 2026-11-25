@@ -175,6 +175,7 @@ async fn fixture(tag: &str, debug: ApplyDebug) -> Fx {
             })),
             run_info: None,
             rerender: Some(rerenderer),
+            after_done: None,
         },
     );
 
