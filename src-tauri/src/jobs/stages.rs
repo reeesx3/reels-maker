@@ -126,10 +126,11 @@ impl StageCtx {
         let run = FfmpegRun {
             sidecars: &self.sidecars,
             log: &self.log,
-            stage: self.stage,
+            stage: self.stage.into(),
             tag: None,
             cancel: self.cancel.clone(),
             stall: None,
+            low_priority: false,
         };
         let res = run
             .run(args, expected_sec, |pct| {

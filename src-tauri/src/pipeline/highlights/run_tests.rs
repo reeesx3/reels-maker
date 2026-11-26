@@ -746,7 +746,11 @@ async fn live(provider: LlmProvider, transcript_file: &str) {
     for c in &out.clips {
         eprintln!(
             "{} {:.1}–{:.1} score {} {}",
-            c.id, c.start, c.end, c.score, c.title
+            c.id,
+            c.start,
+            c.end,
+            c.score.unwrap_or(0),
+            c.title
         );
     }
 }

@@ -18,8 +18,7 @@ use super::verify::{VerifyReport, VerifySpec, verify_file};
 use crate::hw::encoders::summarize_error;
 use crate::jobs::ffmpeg_run::{FfmpegError, FfmpegRun};
 use crate::jobs::fsio::{PART_SUFFIX, rename_with_retry, with_suffix};
-use crate::jobs::log::JobLog;
-use crate::jobs::model::Stage;
+use crate::jobs::log::{JobLog, LogScope};
 use crate::pipeline::probe::SourceInfo;
 use crate::sidecar::{CancellationToken, Sidecars};
 
@@ -30,7 +29,7 @@ const ENCODE_SHARE: f64 = 0.85;
 pub struct ClipEnv {
     pub sidecars: Sidecars,
     pub log: Arc<JobLog>,
-    pub stage: Stage,
+    pub stage: LogScope,
     pub source_path: PathBuf,
     pub source: SourceInfo,
     pub fonts_dir: PathBuf,
@@ -56,8 +55,8 @@ pub struct ClipSpec {
     /// Начало на шкале видео, с.
     pub start: f64,
     pub len: f64,
-    /// `subs/<id>.ass`.
-    pub ass: PathBuf,
+    /// `subs/<id>.ass`; `None` — ролик без субтитров.
+    pub ass: Option<PathBuf>,
     /// Кадрирование (этап 8): центр, трек лица или размытый фон.
     pub crop: CropPlan,
 }
@@ -94,11 +93,12 @@ impl ClipEnv {
             tag: Some(tag),
             cancel: cancel.clone(),
             stall: Some(self.params.stall_timeout),
+            low_priority: false,
         }
     }
 
     fn note(&self, tag: &str, text: &str) {
-        self.log.write(Some(self.stage), &format!("{tag}: {text}"));
+        self.log.write_scope(self.stage, &format!("{tag}: {text}"));
     }
 
     pub fn out_file(&self, id: &str) -> PathBuf {
@@ -211,7 +211,7 @@ pub async fn render_clip(
             crop: &clip.crop,
             rate: env.rate,
             mapper: env.mapper,
-            ass: &clip.ass,
+            ass: clip.ass.as_deref(),
             fonts_dir: &env.fonts_dir,
         },
         p,

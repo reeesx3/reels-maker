@@ -58,6 +58,12 @@ pub struct FacesFile {
     /// Склейки, с от начала клипа.
     pub cuts: Vec<f64>,
     pub frames: Vec<FaceFrame>,
+    /// Начало клипа на шкале видео, от которого считаются `t` и `cuts`, и длина участка с
+    /// кадрами (этап 9; у старых файлов нет — исходные границы клипа).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub len: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +98,10 @@ pub struct TrackFile {
     /// Доля времени клипа с найденным главным лицом, 0–1.
     pub face_share: f64,
     pub cuts: Vec<f64>,
+    /// Начало клипа на шкале видео, от которого считается `t` (этап 9; у старых файлов нет —
+    /// исходное начало клипа).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<f64>,
 }
 
 /// Как кадрируется клип.

@@ -86,6 +86,7 @@ struct Ready {
     want: Want,
     src: PathBuf,
     size: u64,
+    rev: u32,
 }
 
 fn ready_clips(job_dir: &Path, selection: Option<&[String]>) -> Result<Vec<Ready>, String> {
@@ -96,7 +97,8 @@ fn ready_clips(job_dir: &Path, selection: Option<&[String]>) -> Result<Vec<Ready
     let report: RenderReport = crate::pipeline::render::read_report(job_dir)?;
     let mut out = Vec::new();
     for (i, clip) in clips.clips.iter().enumerate() {
-        if selection.is_some_and(|s| !s.iter().any(|id| id == &clip.id)) {
+        // Скрытые не копируются (их прошлая копия удаляется как заменяемая).
+        if clip.hidden || selection.is_some_and(|s| !s.iter().any(|id| id == &clip.id)) {
             continue;
         }
         let Some(r) = report
@@ -121,6 +123,7 @@ fn ready_clips(job_dir: &Path, selection: Option<&[String]>) -> Result<Vec<Ready
             },
             src,
             size: meta.len(),
+            rev: r.rev,
         });
     }
     Ok(out)
@@ -209,13 +212,27 @@ fn run(
     let out_dir = req.job_dir.join(OUT_DIR).display().to_string();
     let prev_files = prev.map(|p| p.files.clone()).unwrap_or_default();
     let ready = match ready_clips(&req.job_dir, req.selection.as_deref()) {
-        Ok(r) if !r.is_empty() => r,
-        Ok(_) => return failed(out_dir, prev_files, NOTHING_TO_COPY),
+        Ok(r) => r,
         Err(e) => {
             log.write_tag(LOG_TAG, &e);
             return failed(out_dir, prev_files, NOTHING_TO_COPY);
         }
     };
+    // Выбранные клипы скрыты (или без ролика): копировать нечего, но их прошлые копии
+    // удаляются — в папке экспорта, где они лежат.
+    let only_remove = ready.is_empty() && req.selection.is_some();
+    if ready.is_empty() && !only_remove {
+        return failed(out_dir, prev_files, NOTHING_TO_COPY);
+    }
+    if only_remove && prev.is_none() {
+        return ExportInfo {
+            schema_version: SCHEMA_VERSION,
+            dir: out_dir,
+            at: 0,
+            files: Vec::new(),
+            error: None,
+        };
+    }
     if cfg.fail {
         let dir = prev.map_or(out_dir, |p| p.dir.clone());
         return failed(
@@ -321,6 +338,7 @@ fn run(
                         .and_then(|m| m.modified().ok())
                         .map(crate::jobs::clock::to_ms)
                         .unwrap_or(0),
+                    rev: r.rev,
                 });
             }
             Err(copy::CopyError::Cancelled) => return failed(dir_text, files, CANCELLED),
@@ -337,7 +355,9 @@ fn run(
             }
         }
     }
-    progress(100.0, Some(&format!("Скопировано {n} из {n}")));
+    if n > 0 {
+        progress(100.0, Some(&format!("Скопировано {n} из {n}")));
+    }
     ExportInfo {
         schema_version: SCHEMA_VERSION,
         dir: dir_text,

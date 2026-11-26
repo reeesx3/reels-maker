@@ -180,6 +180,27 @@ pub struct StageFailure {
     pub code: Option<FailureCode>,
 }
 
+/// Кадрирование: слежение за лицом (с размытым фоном, если лица мало), по центру или
+/// всегда размытый фон (этап 9; опция задачи и переопределение у клипа).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CropMode {
+    #[default]
+    Auto,
+    Center,
+    Blur,
+}
+
+impl CropMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Center => "center",
+            Self::Blur => "blur",
+        }
+    }
+}
+
 /// Параметры задачи (UI выбора — этап 9).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +214,32 @@ pub struct JobOptions {
     /// в старых `state.json` бывает `"default"`, а неизвестный id — не ошибка чтения задачи
     /// (этап `subtitles` возьмёт «Классику» и запишет это в `job.log`).
     pub subtitle_style: String,
+    /// Кадрирование; в старых `state.json` поля нет — `auto`.
+    #[serde(default)]
+    pub crop: CropMode,
+}
+
+impl JobOptions {
+    /// Проверка опций новой задачи (по-русски).
+    pub fn validate(&self) -> Result<(), String> {
+        if !crate::pipeline::transcribe::languages::is_known(self.language.trim()) {
+            return Err(format!("Неизвестный язык видео «{}»", self.language));
+        }
+        if !(1..=10).contains(&self.clip_count) {
+            return Err("Роликов можно сделать от 1 до 10".into());
+        }
+        let style = self.subtitle_style.as_str();
+        if style != "none"
+            && style != "default"
+            && crate::pipeline::subtitles::styles::SubtitleStyleId::parse(style).is_none()
+        {
+            return Err(format!("Неизвестный стиль субтитров «{style}»"));
+        }
+        if !(self.min_sec > 0.0 && self.min_sec <= self.max_sec) {
+            return Err("Неверная длина роликов".into());
+        }
+        Ok(())
+    }
 }
 
 impl Default for JobOptions {
@@ -203,6 +250,7 @@ impl Default for JobOptions {
             min_sec: 15.0,
             max_sec: 30.0,
             subtitle_style: "classic".into(),
+            crop: CropMode::Auto,
         }
     }
 }
@@ -225,6 +273,13 @@ pub struct JobState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<StageFailure>,
     pub options: JobOptions,
+    /// Длительность исходника, с (после `probe`; для оценки времени этапов).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_duration_sec: Option<f64>,
+    /// Время этапов (и `"export"`) последнего успешного прохода, мс — для оценки времени
+    /// ожидающих этапов следующих задач.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stage_ms: std::collections::BTreeMap<String, u64>,
 }
 
 /// Почему остановили задачу.
@@ -256,6 +311,8 @@ impl JobState {
             stages: StageMap::all(StageStatus::Pending),
             error: None,
             options,
+            source_duration_sec: None,
+            stage_ms: Default::default(),
         }
     }
 

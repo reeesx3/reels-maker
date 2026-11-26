@@ -70,6 +70,8 @@ pub struct ProgressEvent {
 pub trait JobEvents: Send + Sync + 'static {
     fn state(&self, state: &JobState);
     fn progress(&self, event: &ProgressEvent);
+    /// Перерендер клипа (этап 9): `clip://progress`.
+    fn clip(&self, _event: &super::rerender::ClipEvent) {}
 }
 
 /// Доля этапа в общем прогрессе (по типичному времени на эталонных видео), сумма — 100.
@@ -162,6 +164,13 @@ impl TauriEvents {
 }
 
 impl JobEvents for TauriEvents {
+    fn clip(&self, event: &super::rerender::ClipEvent) {
+        use tauri::Emitter;
+        if let Err(e) = self.app.emit(super::rerender::CLIP_EVENT, event) {
+            eprintln!("[jobs] не отправлено {}: {e}", super::rerender::CLIP_EVENT);
+        }
+    }
+
     fn state(&self, state: &JobState) {
         use tauri::Emitter;
         use tauri::window::ProgressBarStatus;
@@ -331,10 +340,15 @@ impl Progress {
 pub struct MemEvents {
     pub states: Mutex<Vec<JobState>>,
     pub progress: Mutex<Vec<ProgressEvent>>,
+    pub clips: Mutex<Vec<super::rerender::ClipEvent>>,
 }
 
 #[cfg(test)]
 impl JobEvents for MemEvents {
+    fn clip(&self, event: &super::rerender::ClipEvent) {
+        self.clips.lock().unwrap().push(event.clone());
+    }
+
     fn state(&self, state: &JobState) {
         self.states.lock().unwrap().push(state.clone());
     }

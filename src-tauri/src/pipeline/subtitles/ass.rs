@@ -33,6 +33,8 @@ pub struct WordOut {
     pub scale_x: f64,
     /// Окно подсветки, сотые секунды от начала клипа: [начало; конец).
     pub active: (u32, u32),
+    /// Номер слова во входе [`generate`].
+    pub src: usize,
 }
 
 /// Подложка строки: левый верхний угол, ширина, высота.
@@ -87,16 +89,26 @@ pub fn generate(
     p: &SubtitleParams,
 ) -> AssDoc {
     let dur = duration.max(0.0);
-    let clipped: Vec<InputWord> = words
+    // Слова внутри клипа и их номера во входе.
+    let (kept, clipped): (Vec<usize>, Vec<InputWord>) = words
         .iter()
-        .filter(|w| w.end > 0.0 && w.start < dur)
-        .map(|w| InputWord {
-            text: w.text.clone(),
-            start: w.start.clamp(0.0, dur),
-            end: w.end.clamp(0.0, dur),
+        .enumerate()
+        .filter(|(_, w)| w.end > 0.0 && w.start < dur)
+        .map(|(i, w)| {
+            (
+                i,
+                InputWord {
+                    text: w.text.clone(),
+                    start: w.start.clamp(0.0, dur),
+                    end: w.end.clamp(0.0, dur),
+                },
+            )
         })
-        .collect();
-    let sub = prepare(&clipped, style.uppercase);
+        .unzip();
+    let mut sub = prepare(&clipped, style.uppercase);
+    for w in &mut sub {
+        w.src = kept[w.src];
+    }
     let lay = layout(&sub, style, fonts.get(style.font_file), p);
     let lines = timeline(&sub, &lay, dur, style, p);
 
@@ -171,6 +183,7 @@ fn timeline(
                 width: pw.width,
                 scale_x: pw.scale_x,
                 active: (begin, end),
+                src: w.src,
             });
             a = begin;
         }

@@ -1,5 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 
+import { estimateStage } from "../lib/eta";
+import { t } from "../lib/strings";
+import { Confirm } from "../ui";
+
 import { FacetrackDev } from "../dev/FacetrackDev";
 import { ClipsDev } from "../dev/HighlightsDev";
 import { RenderDev } from "../dev/RenderDev";
@@ -12,6 +16,7 @@ import {
   createJob,
   importModel,
   jobDir,
+  listJobs,
   listModels,
   openJobLog,
   pickModelFile,
@@ -42,13 +47,26 @@ export function Progress() {
   const jobId = useAppStore((s) => s.jobId);
   const goImport = useAppStore((s) => s.goImport);
   const openJob = useAppStore((s) => s.openJob);
-  const openResults = useAppStore((s) => s.openResults);
+  const openClips = useAppStore((s) => s.openClips);
   const { job, progress, loadError } = useJob(jobId);
 
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [restartFrom, setRestartFrom] = useState<Stage | "">("");
   const [dir, setDir] = useState<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  /** Прошлые задачи — для оценки времени ожидающих этапов. */
+  const [history, setHistory] = useState<JobState[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    listJobs()
+      .then((l) => alive && setHistory(l))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!import.meta.env.DEV || !jobId) return;
@@ -63,8 +81,8 @@ export function Progress() {
 
   // Готово — сразу к роликам.
   useEffect(() => {
-    if (job?.status === "done") openResults(job.jobId);
-  }, [job?.status, job?.jobId, openResults]);
+    if (job?.status === "done") openClips(job.jobId);
+  }, [job?.status, job?.jobId, openClips]);
 
   const act = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -101,6 +119,24 @@ export function Progress() {
   const modelError = code === "model_download" || code === "model_corrupt";
   const restartable = restartableStages(job);
 
+  // Оценка: у идущего этапа — ETA события, у ожидающих — по прошлым задачам.
+  const duration = job.sourceDurationSec ?? 600;
+  const others = history.filter((h) => h.jobId !== job.jobId);
+  const est = (st: Stage | "export") => estimateStage(st, duration, job.options.clipCount, others);
+  const pendingStages = VISIBLE_STAGES.filter((st) => job.stages[st] === "pending");
+  const current = VISIBLE_STAGES.find((st) => job.stages[st] === "running");
+  const currentLeft =
+    current && progress?.stage === current && progress.etaSec != null
+      ? progress.etaSec
+      : current
+        ? est(current) * (1 - (progress?.stage === current ? progress.pct / 100 : 0))
+        : 0;
+  const totalLeft =
+    running && !exporting
+      ? currentLeft + pendingStages.reduce((a, st) => a + est(st), 0) + est("export")
+      : null;
+  const cancelStage = current ?? job.stage;
+
   /** Исходник изменился: та же задача не запустится — новая из того же файла. */
   const recreate = async () => {
     const fresh = await createJob(job.sourcePath, job.options);
@@ -113,9 +149,12 @@ export function Progress() {
       <div className="flex flex-col gap-1">
         <p className="text-sm tracking-wide text-zinc-400 uppercase">
           {exporting ? EXPORT_LABEL : JOB_STATUS_LABELS[job.status]}
+          {totalLeft != null && totalLeft > 1 && (
+            <span className="normal-case"> · {t.progress.totalLeft(formatEta(totalLeft))}</span>
+          )}
         </p>
-        <h2 className="text-2xl font-semibold break-all">{fileName(job.sourcePath)}</h2>
-        <p className="text-xs text-zinc-500">Создана {formatDateTime(job.createdAt)}</p>
+        <h2 className="text-2xl font-semibold break-words">{fileName(job.sourcePath)}</h2>
+        <p className="text-xs text-zinc-500">{t.progress.created(formatDateTime(job.createdAt))}</p>
       </div>
 
       <ol className="flex flex-col gap-1 rounded-2xl border border-zinc-800 bg-zinc-900/60 p-3">
@@ -123,12 +162,27 @@ export function Progress() {
           const status = job.stages[stage];
           const live =
             progress && progress.stage === stage && status === "running" ? progress : null;
-          return <StageRow key={stage} label={STAGE_LABELS[stage]} status={status} live={live} />;
+          return (
+            <StageRow
+              key={stage}
+              label={STAGE_LABELS[stage]}
+              status={status}
+              live={live}
+              note={
+                status === "pending" && running
+                  ? t.progress.approx(formatEta(est(stage)))
+                  : status === "done" && job.stageMs?.[stage] != null
+                    ? formatSec((job.stageMs[stage] ?? 0) / 1000)
+                    : null
+              }
+            />
+          );
         })}
         <StageRow
           label={EXPORT_LABEL}
           status={exporting ? "running" : job.status === "done" ? "done" : "pending"}
           live={exporting && progress?.stage === "export" ? progress : null}
+          note={running && !exporting ? t.progress.approx(formatEta(est("export"))) : null}
         />
       </ol>
 
@@ -193,15 +247,23 @@ export function Progress() {
         </p>
       )}
 
+      {running && !exporting && (
+        <p className="rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-2.5 text-sm text-sky-100">
+          {t.progress.minimize}
+        </p>
+      )}
+
       <div className="flex flex-wrap items-center gap-3">
         {running ? (
           <button
             type="button"
             disabled={busy}
-            onClick={() => void act(() => cancelJob(job.jobId))}
+            onClick={() =>
+              exporting ? void act(() => cancelJob(job.jobId)) : setConfirmCancel(true)
+            }
             className="btn-secondary disabled:opacity-50"
           >
-            {busy ? "Отмена…" : exporting ? "Остановить копирование" : "Отменить"}
+            {busy ? t.progress.cancelling : exporting ? t.progress.stopCopy : t.progress.cancel}
           </button>
         ) : (
           <>
@@ -214,7 +276,7 @@ export function Progress() {
                 onClick={() => void act(() => runPipeline(job.jobId))}
                 className="btn-primary disabled:opacity-50"
               >
-                {job.status === "idle" ? "Начать" : "Продолжить"}
+                {job.status === "idle" ? t.progress.start : t.progress.continue}
               </button>
             )}
             {import.meta.env.DEV && (
@@ -245,6 +307,20 @@ export function Progress() {
           </>
         )}
       </div>
+
+      {confirmCancel && (
+        <Confirm
+          title={t.progress.cancelTitle}
+          text={t.progress.cancelText(STAGE_LABELS[cancelStage])}
+          confirm={t.progress.cancelYes}
+          cancel={t.progress.cancelNo}
+          danger
+          onAnswer={(ok) => {
+            setConfirmCancel(false);
+            if (ok) void act(() => cancelJob(job.jobId));
+          }}
+        />
+      )}
 
       {import.meta.env.DEV && dir && (
         <p className="font-mono text-xs break-all text-amber-300/80 select-text">dev: {dir}</p>
@@ -278,25 +354,40 @@ export function Progress() {
   );
 }
 
+/** 0,3 с / 2 мин 9 с. */
+function formatSec(s: number): string {
+  if (s < 10) return `${s.toFixed(1).replace(".", ",")} с`;
+  return formatEta(s).replace("~", "");
+}
+
 function StageRow({
   label,
   status,
   live,
+  note,
 }: {
   label: string;
   status: StageStatus;
   live: ProgressEvent | null;
+  /** Справа у ожидающего (≈ оценка) или готового (сколько шёл) этапа. */
+  note?: string | null;
 }) {
   return (
     <li className="rounded-xl px-3 py-2">
       <div className="flex items-center gap-3">
         <StageIcon status={status} />
         <span className={status === "pending" ? "text-zinc-500" : "text-zinc-100"}>{label}</span>
+        {status !== "running" && note && (
+          <span className="ml-auto font-mono text-xs text-zinc-500 tabular-nums">{note}</span>
+        )}
         {status === "running" && (
           <span className="ml-auto font-mono text-sm text-zinc-300 tabular-nums">
             {Math.floor(live?.pct ?? 0)} %
             {live?.etaSec != null && (
-              <span className="text-zinc-500"> · осталось {formatEta(live.etaSec)}</span>
+              <span className="text-zinc-500">
+                {" "}
+                · {t.progress.remaining(formatEta(live.etaSec))}
+              </span>
             )}
           </span>
         )}
@@ -387,9 +478,9 @@ function Shell({ onBack, children }: { onBack: () => void; children: ReactNode }
     <div className="flex h-full flex-col bg-zinc-950 text-zinc-100">
       <header className="flex items-center gap-4 px-8 pt-6">
         <button type="button" onClick={onBack} className="btn-secondary py-1.5">
-          ← На главную
+          {t.app.back}
         </button>
-        <h1 className="text-lg font-semibold tracking-tight">Обработка</h1>
+        <h1 className="text-lg font-semibold tracking-tight">{t.progress.title}</h1>
       </header>
       <main className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 py-6">
         <div className="flex w-full max-w-3xl flex-col gap-5">{children}</div>

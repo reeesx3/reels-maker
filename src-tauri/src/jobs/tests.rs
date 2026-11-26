@@ -509,6 +509,8 @@ fn hooked(tag: &str) -> Hooked {
                 }
             })),
             run_info: None,
+            rerender: None,
+            after_done: None,
         }
     });
     let root = root.lock().unwrap().clone();

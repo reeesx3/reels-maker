@@ -38,6 +38,7 @@ export const PROVIDER_LABELS: Record<ClipProvider, string> = {
   gemini: "AI (Gemini)",
   groq: "AI (Groq)",
   heuristic: "Без AI",
+  user: "Свой",
 };
 
 /** Есть ли хотя бы один заданный ключ AI. */
@@ -69,6 +70,7 @@ export const fileStem = (path: string): string => fileName(path).replace(/\.[^.]
 
 /** 7 → «~7 с», 125 → «~2 мин 5 с». */
 export const formatEta = (sec: number): string => {
+  if (sec < 1) return "<1 с";
   const s = Math.max(0, Math.round(sec));
   if (s < 60) return `~${s} с`;
   const m = Math.floor(s / 60);

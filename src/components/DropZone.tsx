@@ -44,17 +44,17 @@ export function DropZone({ onDrop, children }: DropZoneProps) {
   return (
     <div
       className={[
-        "relative flex min-h-90 w-full max-w-3xl flex-col items-center justify-center",
+        "relative flex min-h-72 w-full max-w-3xl flex-col items-center justify-center",
         "rounded-3xl border-2 border-dashed px-10 py-12 text-center transition-colors duration-150",
         hovering
-          ? "border-violet-400 bg-violet-500/10"
-          : "border-zinc-700 bg-zinc-900/60 hover:border-zinc-600",
+          ? "border-accent-400 bg-accent-500/10"
+          : "border-line-strong bg-surface-1 hover:border-zinc-500",
       ].join(" ")}
     >
       {children}
       {hovering && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-3xl bg-zinc-950/80">
-          <p className="text-xl font-medium text-violet-200">Отпустите, чтобы выбрать файл</p>
+          <p className="text-xl font-medium text-accent-300">Отпустите, чтобы выбрать файл</p>
         </div>
       )}
     </div>

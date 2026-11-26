@@ -59,11 +59,19 @@ pub struct ClipReport {
     /// По-русски; подробности — в `job.log`.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub error: Option<String>,
+    /// `rev` клипа (`clips.json`), из которой сделан ролик (этап 9; нет — 0).
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub rev: u32,
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 impl ClipReport {
     pub fn error(id: &str, message: impl Into<String>, ms: u64) -> Self {
         Self {
+            rev: 0,
             id: id.to_owned(),
             status: ClipStatus::Error,
             file: None,
@@ -106,6 +114,7 @@ mod tests {
     #[test]
     fn json_shape_matches_contract() {
         let done = ClipReport {
+            rev: 0,
             id: "c01".into(),
             status: ClipStatus::Done,
             file: Some("out/c01.mp4".into()),

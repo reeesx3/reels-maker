@@ -98,7 +98,8 @@ export function DoneJobCard({ job, busy, onOpen, onDelete }: DoneJobCardProps) {
     };
   }, [job.jobId, job.updatedAt]);
 
-  const done = result?.items.filter((i) => i.status === "done").length ?? null;
+  const done = result?.items.filter((i) => i.status === "done" && !i.hidden).length ?? null;
+  const edited = result?.items.filter((i) => i.edited || i.origin === "user").length ?? 0;
   const exportDir = result?.export?.files.length ? result.export.dir : null;
 
   return (
@@ -111,10 +112,11 @@ export function DoneJobCard({ job, busy, onOpen, onDelete }: DoneJobCardProps) {
           <p className="text-sm text-zinc-400">
             {formatDateTime(job.updatedAt)}
             {done !== null && ` · ${done > 0 ? clipsWord(done) : "роликов нет"}`}
+            {edited > 0 && ` · правок: ${edited}`}
           </p>
         </div>
         <button type="button" disabled={busy} onClick={onOpen} className="btn-primary">
-          Открыть результаты
+          Ролики
         </button>
         <button
           type="button"

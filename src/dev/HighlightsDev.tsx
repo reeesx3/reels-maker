@@ -19,6 +19,7 @@ const PROVIDER_LABELS: Record<ClipProvider, { text: string; className: string }>
   gemini: { text: "Gemini", className: "text-sky-300" },
   groq: { text: "Groq", className: "text-orange-300" },
   heuristic: { text: "без AI", className: "text-zinc-400" },
+  user: { text: "свой", className: "text-violet-300" },
 };
 
 const clock = (t: number) => {

@@ -115,6 +115,7 @@ mod tests {
             path: format!("{}\\{name}", dir().display()),
             size_bytes: size,
             mtime_ms: mtime,
+            rev: 0,
         }
     }
 

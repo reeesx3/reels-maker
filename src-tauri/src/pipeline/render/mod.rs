@@ -15,6 +15,7 @@ pub mod loudness;
 pub mod params;
 pub mod pool;
 pub mod report;
+pub mod single;
 pub mod verify;
 
 #[cfg(test)]
@@ -168,7 +169,7 @@ pub(crate) fn read_source(dir: &Path) -> Result<SourceInfo, StageError> {
 }
 
 /// Какие фильтры есть в сборке ffmpeg (`-filters`, ~50 мс).
-async fn filter_caps(sidecars: &Sidecars) -> FilterCaps {
+pub(crate) async fn filter_caps(sidecars: &Sidecars) -> FilterCaps {
     match sidecars
         .run(
             Sidecar::Ffmpeg,
@@ -234,9 +235,11 @@ impl RenderStage {
 
         let subs = ctx.dir.join(SUBS_DIR);
         let mut specs = Vec::with_capacity(clips.clips.len());
+        let job_style = &ctx.job.options.subtitle_style;
         for c in &clips.clips {
             let ass = subs.join(format!("{}.ass", c.id));
-            if !ass.is_file() {
+            let with_subs = crate::clips::normalize::effective_style(c, job_style).is_some();
+            if with_subs && !ass.is_file() {
                 return Err(StageError::with_detail(
                     format!(
                         "Нет субтитров для клипа {} — перезапустите обработку с этапа субтитров",
@@ -249,7 +252,7 @@ impl RenderStage {
                 id: c.id.clone(),
                 start: c.start,
                 len: c.end - c.start,
-                ass,
+                ass: with_subs.then_some(ass),
                 crop: CropPlan::Center,
             });
         }
@@ -272,9 +275,10 @@ impl RenderStage {
         let rate = target_rate(&source, p);
         let frame = plan_frame(&source);
         let ids: Vec<String> = specs.iter().map(|c| c.id.clone()).collect();
-        let crops = crate::pipeline::facetrack::crops_for_render(&ctx.dir, &ids, &frame);
-        for (spec, plan) in specs.iter_mut().zip(crops.plans) {
-            spec.crop = plan;
+        let starts: Vec<f64> = clips.clips.iter().map(|c| c.start).collect();
+        let crops = crate::pipeline::facetrack::crops_for_render(&ctx.dir, &ids, &starts, &frame);
+        for ((spec, plan), clip) in specs.iter_mut().zip(crops.plans).zip(&clips.clips) {
+            spec.crop = crate::clips::crop::plan_for_clip(plan, clip, ctx.job.options.crop, &frame);
         }
         let pool = p.pool(&hw, chosen, specs.len());
         let parallel = deps.debug.parallel.unwrap_or(pool.size);
@@ -369,7 +373,7 @@ impl RenderStage {
             env: ClipEnv {
                 sidecars: ctx.sidecars.clone(),
                 log: ctx.log.clone(),
-                stage: Stage::Render,
+                stage: Stage::Render.into(),
                 source_path,
                 source,
                 fonts_dir: deps.fonts_dir.clone(),
@@ -378,8 +382,9 @@ impl RenderStage {
                 frame,
                 rate: rate.rate,
                 mapper,
-                min_sec: ctx.job.options.min_sec,
-                max_sec: ctx.job.options.max_sec,
+                // Правленые и свои клипы — 15–60 с (этап 9).
+                min_sec: ctx.job.options.min_sec.min(crate::clips::bounds::MIN_LEN),
+                max_sec: ctx.job.options.max_sec.max(crate::clips::bounds::MAX_LEN),
                 x264_threads,
                 break_hw: deps.debug.break_hw,
                 fail_clip: deps.debug.fail_clip.clone(),
@@ -400,9 +405,10 @@ impl RenderStage {
         }
 
         let mut clip_reports = Vec::with_capacity(total);
-        for (spec, res) in job.clips.iter().zip(results) {
+        for ((spec, res), clip) in job.clips.iter().zip(results).zip(&clips.clips) {
             clip_reports.push(match res {
                 Some(Ok(d)) => ClipReport {
+                    rev: clip.rev,
                     id: spec.id.clone(),
                     status: ClipStatus::Done,
                     file: Some(format!("{OUT_DIR}/{}.mp4", spec.id)),
@@ -483,8 +489,7 @@ impl RenderStage {
     }
 }
 
-/// Прочитать `out/render.json` задачи (debug-команда `get_render_report`, этапы 7 и 9).
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+/// Прочитать `out/render.json` задачи (этапы 7 и 9).
 pub fn read_report(job_dir: &Path) -> Result<RenderReport, String> {
     let path = job_dir.join(OUT_DIR).join(REPORT_FILE);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;

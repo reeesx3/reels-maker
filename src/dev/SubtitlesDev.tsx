@@ -16,7 +16,7 @@ import {
   type ClipsFile,
   type SubtitlePreview,
   type SubtitleStyleId,
-  type SubtitleStyleInfo,
+  type StyleOption,
 } from "../lib/ipc";
 
 const quote = (p: string) => `"${p}"`;
@@ -36,7 +36,7 @@ export function SubtitlesDev({
   /** Задача сейчас обрабатывается — перезапуск этапа недоступен. */
   running: boolean;
 }) {
-  const [styles, setStyles] = useState<SubtitleStyleInfo[]>([]);
+  const [styles, setStyles] = useState<(StyleOption & { id: SubtitleStyleId })[]>([]);
   const [style, setStyle] = useState<SubtitleStyleId | null>(null);
   const [file, setFile] = useState<ClipsFile | null>(null);
   const [fontsDir, setFontsDir] = useState("");
@@ -54,8 +54,10 @@ export function SubtitlesDev({
     ])
       .then(([s, c, f]) => {
         if (cancelled) return;
-        setStyles(s);
-        const fromJob = s.find((x) => x.id === jobStyle) ?? s.find((x) => x.isDefault);
+        // Пресеты (без «Без субтитров»: превью стиля показывает субтитры).
+        const presets = s.filter((x): x is typeof x & { id: SubtitleStyleId } => x.id !== "none");
+        setStyles(presets);
+        const fromJob = presets.find((x) => x.id === jobStyle) ?? presets.find((x) => x.isDefault);
         setStyle(fromJob?.id ?? null);
         setFile(c);
         setFontsDir(f);

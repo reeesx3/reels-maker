@@ -42,6 +42,7 @@ pub struct RenderCrops {
 pub fn crops_for_render(
     dir: &Path,
     clip_ids: &[String],
+    clip_starts: &[f64],
     frame: &crate::pipeline::render::graph::FramePlan,
 ) -> RenderCrops {
     use crate::pipeline::render::graph::CropPlan;
@@ -70,9 +71,22 @@ pub fn crops_for_render(
             Some(Ok(t))
                 if t.src_w == frame.src_w && t.src_h == frame.src_h && t.crop_w == frame.crop_w =>
             {
+                // Трек считался от своего начала клипа (`start`); у клипа оно могло сдвинуться.
+                let shift = match (t.start, clip_starts.get(i)) {
+                    (Some(ts), Some(cs)) => ts - cs,
+                    _ => 0.0,
+                };
                 match t.mode {
                     TrackMode::Blur => CropPlan::Blur,
-                    TrackMode::Track if !t.keyframes.is_empty() => CropPlan::Track(t.keyframes),
+                    TrackMode::Track if !t.keyframes.is_empty() => CropPlan::Track(
+                        t.keyframes
+                            .iter()
+                            .map(|k| model::Keyframe {
+                                t: k.t + shift,
+                                x: k.x,
+                            })
+                            .collect(),
+                    ),
                     TrackMode::Track => CropPlan::Center,
                 }
             }
@@ -189,10 +203,11 @@ pub async fn extract_clip(
     let run = FfmpegRun {
         sidecars: &env.sidecars,
         log: &env.log,
-        stage: Stage::Facetrack,
+        stage: Stage::Facetrack.into(),
         tag: Some(&clip.id),
         cancel: cancel.clone(),
         stall: Some(std::time::Duration::from_secs(60)),
+        low_priority: false,
     };
     run.run(&args, clip.len, |pct| {
         progress(pct / 100.0);

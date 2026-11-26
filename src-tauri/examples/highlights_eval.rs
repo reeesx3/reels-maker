@@ -364,7 +364,7 @@ fn main() {
             clock(c.start),
             clock(c.end),
             c.end - c.start,
-            c.score,
+            c.score.unwrap_or(0),
             c.provider.as_str(),
             if sentence_start_at(&tr.words, c.start_word) {
                 "да"
@@ -391,7 +391,7 @@ fn main() {
             clock(c.start),
             clock(c.end),
             c.end - c.start,
-            c.score,
+            c.score.unwrap_or(0),
             text,
             md(&c.reason)
         );

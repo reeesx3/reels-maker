@@ -351,8 +351,7 @@ pub fn simplify(points: &[(f64, f64)], eps: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// `x` кропа в момент `t` по ключевым кадрам (так же считает выражение рендера).
-#[cfg(test)]
+/// `x` кропа в момент `t` по ключевым кадрам (так же считает выражение рендера и превью).
 pub fn x_at(keys: &[Keyframe], t: f64) -> f64 {
     let i = keys.partition_point(|k| k.t <= t);
     if i == 0 {
@@ -481,6 +480,7 @@ pub fn compute_track(input: &TrackInput<'_>, p: &TrackParams) -> TrackResult {
             keyframes,
             face_share: round_to(face_share, 3),
             cuts: input.cuts.to_vec(),
+            start: None,
         },
         debug,
     }

@@ -22,6 +22,7 @@
 
 pub mod backend;
 pub mod filter;
+pub mod languages;
 #[cfg(any(debug_assertions, test))]
 pub mod srt;
 pub mod stderr;
@@ -367,6 +368,7 @@ impl TranscribeStage {
                     timeout: None,
                     cancel: Some(ctx.cancel.clone()),
                     env,
+                    ..Default::default()
                 },
             )
             .map_err(|e| RunErr::Failed(ctx.sidecar_error(e)))?;

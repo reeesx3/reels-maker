@@ -1,4 +1,5 @@
 mod about;
+mod clips;
 mod commands;
 mod export;
 mod hw;
@@ -126,6 +127,31 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 
     let events = Arc::new(TauriEvents::new(app.handle().clone()));
     let facetrack_hub = Arc::new(FacetrackHub::default());
+    let face_source: Arc<WebviewFaceSource> = Arc::new(WebviewFaceSource {
+        hub: facetrack_hub.clone(),
+        emit: {
+            let app = app.handle().clone();
+            Arc::new(move |name, payload| {
+                if let Err(e) = app.emit(name, payload) {
+                    eprintln!("[facetrack] {name}: {e}");
+                }
+            })
+        },
+    });
+    // Перерендер отдельных клипов после правки (этап 9) — те же зависимости, что у этапов.
+    let rerenderer = Arc::new(clips::apply::Rerenderer::new(clips::apply::ApplyDeps {
+        render: RenderDeps {
+            hw: hw.clone(),
+            fonts_dir: fonts_dir.clone(),
+            params: RenderParams::default(),
+            debug: RenderDebug::from_env(),
+        },
+        faces: face_source.clone(),
+        facetrack: FacetrackParams::default(),
+        facetrack_debug: FacetrackDebug::from_env(),
+        subtitles: SubtitleParams::default(),
+        debug: clips::apply::ApplyDebug::from_env(),
+    }));
     let jobs = JobManager::with_hooks(
         JobStore::new(jobs_root),
         sidecars.clone(),
@@ -145,17 +171,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 params: HighlightParams::default(),
             },
             FacetrackDeps {
-                source: Arc::new(WebviewFaceSource {
-                    hub: facetrack_hub.clone(),
-                    emit: {
-                        let app = app.handle().clone();
-                        Arc::new(move |name, payload| {
-                            if let Err(e) = app.emit(name, payload) {
-                                eprintln!("[facetrack] {name}: {e}");
-                            }
-                        })
-                    },
-                }),
+                source: face_source,
                 params: FacetrackParams::default(),
                 debug: FacetrackDebug::from_env(),
             },
@@ -177,6 +193,19 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 hw: hw.clone(),
                 version: app_version.clone(),
             })),
+            rerender: Some(rerenderer),
+            after_done: Some({
+                let app = app.handle().clone();
+                Arc::new(move |job_id: &str| {
+                    let (app, job_id) = (app.clone(), job_id.to_owned());
+                    tauri::async_runtime::spawn(async move {
+                        let jobs = app.state::<JobManager>().inner().clone();
+                        let sidecars = app.state::<Sidecars>().inner().clone();
+                        let locks = app.state::<clips::proxy::ProxyLocks>();
+                        clips::proxy::prefetch(&jobs, &sidecars, &locks, &job_id).await;
+                    });
+                })
+            }),
         },
     );
     // Задачи, которые шли при падении приложения, → interrupted.
@@ -195,6 +224,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(llm);
     app.manage(FontsDir(fonts_dir));
     app.manage(facetrack_hub);
+    app.manage(clips::proxy::ProxyLocks::default());
+    app.manage(clips::EditCache::default());
 
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
@@ -215,7 +246,6 @@ macro_rules! handlers {
             commands::cancel_job,
             commands::list_jobs,
             commands::delete_job,
-            commands::update_clip,
             commands::save_faces,
             commands::facetrack_progress,
             commands::facetrack_pending,
@@ -233,6 +263,20 @@ macro_rules! handlers {
             commands::set_api_key,
             commands::test_api_key,
             commands::list_subtitle_styles,
+            commands::get_clip_editor,
+            commands::ensure_proxy,
+            commands::get_transcript,
+            commands::snap_clip_bounds,
+            commands::subtitle_layout,
+            commands::update_clip,
+            commands::add_clip,
+            commands::set_clip_hidden,
+            commands::reset_clip,
+            commands::set_style_for_all,
+            commands::rerender_clips,
+            commands::cancel_rerender,
+            commands::get_busy,
+            commands::ensure_proxy_range,
             $($extra),*
         ]
     };
@@ -285,7 +329,6 @@ pub fn run() {
         commands::delete_model,
         commands::whisper_gpu_info,
         commands::reset_whisper_gpu,
-        commands::get_transcript,
         commands::export_transcript_srt,
         commands::export_clip_preview,
         commands::export_subtitle_preview,

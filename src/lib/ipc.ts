@@ -45,8 +45,37 @@ export interface Transcript {
 /** clips.json */
 export type ClipStatus = "candidate" | "approved" | "rendered" | "error";
 
-/** Кто выбрал клип: AI (Gemini, Groq) или локальная эвристика без сети. */
-export type ClipProvider = "gemini" | "groq" | "heuristic";
+/** Кто выбрал клип: AI (Gemini, Groq), локальная эвристика без сети или пользователь. */
+export type ClipProvider = "gemini" | "groq" | "heuristic" | "user";
+
+/** Кадрирование: слежение за лицом, по центру, размытый фон (опция задачи и клипа). */
+export type CropMode = "auto" | "center" | "blur";
+
+/** Стиль субтитров вместе с «Без субтитров». */
+export type SubtitleChoice = SubtitleStyleId | "none";
+
+/** Клип в исходном виде (для «Вернуть как предложил AI» и пределов обрезки). */
+export interface ClipOriginal {
+  start: number;
+  end: number;
+  startWord: number;
+  endWord: number;
+  title: string;
+}
+
+/** Ручной сдвиг кропа на сцене: `[from; to)` — шкала видео, `x` — px кадра рендера. */
+export interface CropOverride {
+  from: number;
+  to: number;
+  x: number;
+}
+
+/** Слово субтитров после правки (шкала видео). */
+export interface EditedWord {
+  w: string;
+  start: number;
+  end: number;
+}
 
 export interface Clip {
   id: string;
@@ -58,12 +87,28 @@ export interface Clip {
   end: number;
   title: string;
   hook: string;
-  /** Оценка 0–100 (у эвристики — не выше 60). */
-  score: number;
+  /** Оценка 0–100 (у эвристики — не выше 60); у своих клипов нет. */
+  score?: number;
   /** Почему момент хорош — по-русски. */
   reason: string;
   provider: ClipProvider;
   status: ClipStatus;
+  // --- Правка (этап 9); у старых файлов полей нет ---
+  /** Нет — `"ai"`. */
+  origin?: "ai" | "user";
+  hidden?: boolean;
+  original?: ClipOriginal;
+  /** Стиль клипа вместо стиля задачи. */
+  subtitleStyle?: SubtitleChoice;
+  /** Кадр клипа вместо опции задачи. */
+  crop?: CropMode;
+  cropOverrides?: CropOverride[];
+  /** «Для всего клипа»: x кропа на весь клип. */
+  cropX?: number;
+  /** Текст субтитров после правки; нет — слова транскрипта. */
+  words?: EditedWord[];
+  /** Номер правки (нет — 0). */
+  rev?: number;
 }
 
 export interface ClipsMeta {
@@ -322,7 +367,9 @@ export interface JobOptions {
    * Пресет субтитров. В старых `state.json` бывает `"default"`: этап `subtitles` (как и для
    * неизвестных id) берёт «Классику» и пишет об этом в `job.log`.
    */
-  subtitleStyle: SubtitleStyleId | (string & {});
+  subtitleStyle: SubtitleChoice | (string & {});
+  /** Кадрирование (этап 9; в старых `state.json` нет — `"auto"`). */
+  crop?: CropMode;
 }
 
 export const DEFAULT_JOB_OPTIONS: JobOptions = {
@@ -331,6 +378,7 @@ export const DEFAULT_JOB_OPTIONS: JobOptions = {
   minSec: 15,
   maxSec: 30,
   subtitleStyle: "classic",
+  crop: "auto",
 };
 
 /** Отпечаток исходника: по нему видно, что файл переместили или изменили. */
@@ -373,6 +421,10 @@ export interface JobState {
   stages: Record<Stage, StageStatus>;
   error?: StageFailure;
   options: JobOptions;
+  /** Длительность исходника, с (после `probe`). */
+  sourceDurationSec?: number;
+  /** Время этапов (и `"export"`) последнего успешного прохода, мс. */
+  stageMs?: Partial<Record<Stage | "export", number>>;
 }
 
 /**
@@ -573,6 +625,8 @@ export interface ClipRenderReport {
   ms: number;
   /** По-русски; подробности — в job.log. */
   error?: string;
+  /** `rev` клипа, из которой сделан ролик (нет — 0). */
+  rev?: number;
 }
 
 /** `out/render.json` — отчёт этапа рендера. */
@@ -595,6 +649,8 @@ export interface ExportFile {
   path: string;
   sizeBytes: number;
   mtimeMs: number;
+  /** `rev` скопированного ролика (нет — 0). */
+  rev?: number;
 }
 
 /** `export.json` в папке задачи: куда и какие ролики скопированы. */
@@ -618,7 +674,8 @@ export interface JobResultItem {
   hook: string;
   start: number;
   end: number;
-  score: number;
+  /** У своих клипов нет. */
+  score?: number;
   provider: ClipProvider;
   status: "done" | "error";
   /** Абсолютный путь `out/<id>.mp4` (превью, «Открыть»). */
@@ -631,6 +688,21 @@ export interface JobResultItem {
   crop?: ClipCrop;
   /** По-русски. */
   error?: string;
+  // --- Правка (этап 9) ---
+  origin: "ai" | "user";
+  hidden: boolean;
+  /** Клип отличается от предложенного. */
+  edited: boolean;
+  /** Номер правки клипа, ролика и скопированного ролика. */
+  rev: number;
+  renderedRev: number;
+  exportedRev?: number;
+  /** Копии нет, она старее ролика или названа по старому заголовку. */
+  copyStale: boolean;
+  cropMode: CropMode;
+  style: SubtitleChoice;
+  /** Последнее состояние перерендера (очередь, идёт, ошибка). */
+  rerender?: ClipEvent;
 }
 
 /** `get_job_result`: всё для экрана результатов одним вызовом. */
@@ -641,8 +713,10 @@ export interface JobResult {
   /** `null` — нет `out/render.json`. */
   render: RenderReport | null;
   export: ExportInfo | null;
-  /** Пусто, если нет `clips.json` или `render.json`. */
+  /** Пусто, если нет `clips.json` или `render.json`. Все клипы, включая скрытые. */
   items: JobResultItem[];
+  /** Исходник пропал или изменился (по-русски): править ролики нельзя. */
+  sourceProblem?: string;
 }
 
 /** Окно «О программе». */
@@ -764,9 +838,6 @@ export const cancelJob = (jobId: string): Promise<void> => invoke<void>("cancel_
 /** DEV-ONLY (как `probeFile`): путь к папке задачи. */
 export const jobDir = (jobId: string): Promise<string> => invoke<string>("job_dir", { jobId });
 
-export const updateClip = (jobId: string, clip: Clip): Promise<void> =>
-  invoke<void>("update_clip", { jobId, clip });
-
 /** Рамки лиц клипа (этап `facetrack`). Чужой `runId` — ошибка «Устаревший запуск…». */
 export const saveFaces = (
   jobId: string,
@@ -831,6 +902,292 @@ export const openUrl = (url: string): Promise<void> => invoke<void>("open_url", 
 /** Адрес файла `out/*.mp4` для `<video>` (asset protocol; другие пути не отдаются). */
 export const previewSrc = (path: string): string => convertFileSrc(path);
 
+// ---------------------------------------------------------------------------
+// Редактор клипа (этап 9)
+// ---------------------------------------------------------------------------
+
+/** Окно на шкале видео, с. */
+export interface TimeWindow {
+  start: number;
+  end: number;
+}
+
+/** Прокси клипа для превью (`proxy/<id>.mp4`): полный кадр в геометрии рендера, уменьшенный. */
+export interface ProxyInfo {
+  /** Абсолютный путь (asset protocol). */
+  file: string;
+  /** Окно исходника, которое покрывает прокси. */
+  window: TimeWindow;
+  width: number;
+  height: number;
+  /** Кадр рендера — координаты трека кропа. */
+  srcW: number;
+  srcH: number;
+}
+
+/** Слово строки субтитров превью на холсте 1080×1920. */
+export interface LayoutWord {
+  text: string;
+  /** Центр по горизонтали. */
+  x: number;
+  width: number;
+  scaleX: number;
+  /** Подсветка [on; off), с от начала клипа. */
+  on: number;
+  off: number;
+}
+
+export interface LayoutLine {
+  /** [start; end), с от начала клипа (те же сотые, что в ASS). */
+  start: number;
+  end: number;
+  words: LayoutWord[];
+  plate: { x: number; y: number; w: number; h: number } | null;
+  /** Слова черновика строки: `words[from..=to]` раскладки. */
+  from: number;
+  to: number;
+}
+
+/** Стиль субтитров превью (размеры — на холсте). */
+export interface PreviewStyle {
+  id: SubtitleStyleId;
+  /** Файл шрифта — он же имя семейства `FontFace`. */
+  fontFile: string;
+  fontPath: string;
+  /** em в px холста. */
+  fontSize: number;
+  /** Высота строки (кегль ASS). */
+  cell: number;
+  text: string;
+  accent: string;
+  outline: number;
+  outlineColor: string;
+  shadow: number;
+  shadowColor: string;
+  blur: number;
+  bounce: { peak: number; upMs: number; endMs: number } | null;
+  plate: { color: string; radius: number } | null;
+  uppercase: boolean;
+  centerY: number;
+}
+
+/** Раскладка субтитров для превью — та же разбивка, что в ASS ролика. */
+export interface SubtitleLayout {
+  /** `null` — без субтитров (строки есть — для правки текста). */
+  style: PreviewStyle | null;
+  lines: LayoutLine[];
+  /** Слова черновика (шкала видео). */
+  words: EditedWord[];
+  /** Текст отличается от транскрипта. */
+  edited: boolean;
+  /** Границы клипа черновика, шкала видео. */
+  start: number;
+  end: number;
+  canvasW: number;
+  canvasH: number;
+}
+
+export interface SourceGeom {
+  durationSec: number;
+  srcW: number;
+  srcH: number;
+  cropW: number;
+  cropH: number;
+  fps: number;
+}
+
+/** Кадрирование клипа для превью (время — шкала видео). */
+export interface CropView {
+  /** Выбор у клипа (или у задачи) и опция задачи. */
+  mode: CropMode;
+  jobMode: CropMode;
+  /** Что даёт «Авто»: трек лица, центр (трека нет) или размытый фон (лица мало). */
+  auto: ClipCrop;
+  /** Ключевые кадры трека на шкале видео (у `center` — одна точка центра). */
+  keyframes: TrackKeyframe[];
+  faceShare: number | null;
+  overrides: CropOverride[];
+  cropX: number | null;
+  /** Параметры `blur` рендера (холст 1080×1920). */
+  blur: { fgBottom: number; radius: number; dim: number };
+}
+
+/** Пределы ручек обрезки (шкала видео). */
+export interface ClipLimits {
+  startMin: number;
+  startMax: number;
+  endMin: number;
+  endMax: number;
+  minLen: number;
+  maxLen: number;
+}
+
+/** Слово транскрипта для обрезки. */
+export interface EditorWord {
+  i: number;
+  w: string;
+  start: number;
+  end: number;
+  sentenceEnd: boolean;
+  pauseAfter: number;
+}
+
+export interface OtherClip {
+  id: string;
+  index: number;
+  title: string;
+  start: number;
+  end: number;
+  hidden: boolean;
+}
+
+/** `get_clip_editor` — всё для редактора одним вызовом. */
+export interface ClipEditorData {
+  clip: Clip;
+  /** 1, 2, … — позиция в `clips.json`. */
+  index: number;
+  edited: boolean;
+  source: SourceGeom & { centerX: number; maxX: number };
+  limits: ClipLimits;
+  /** Слова транскрипта вокруг клипа (ход ручек ± 1 с). */
+  words: EditorWord[];
+  others: OtherClip[];
+  /** Склейки на шкале видео. */
+  cuts: number[];
+  crop: CropView;
+  /** Стиль клипа и стиль задачи. */
+  style: SubtitleChoice;
+  jobStyle: SubtitleChoice;
+  subtitles: SubtitleLayout;
+  /** `null` — прокси ещё нет (`ensureProxy`). */
+  proxy: ProxyInfo | null;
+  rendered: { file: string | null; rev: number };
+}
+
+export const getClipEditor = (jobId: string, clipId: string): Promise<ClipEditorData> =>
+  invoke<ClipEditorData>("get_clip_editor", { jobId, clipId });
+
+/** Почему ручка обрезки остановилась. */
+export type BoundLimit = "range" | "length" | "video";
+
+export interface SnapResult {
+  start: number;
+  end: number;
+  startWord: number;
+  endWord: number;
+  limitedStart: BoundLimit | null;
+  limitedEnd: BoundLimit | null;
+  overlaps: { clipId: string; sec: number }[];
+}
+
+/** Ручки обрезки → границы по словам (окончательная проверка — Rust). */
+export const snapClipBounds = (
+  jobId: string,
+  clipId: string,
+  start: number,
+  end: number,
+  handle: "start" | "end" | "both",
+): Promise<SnapResult> =>
+  invoke<SnapResult>("snap_clip_bounds", { jobId, clipId, start, end, handle });
+
+/** Черновик для раскладки субтитров (и правки строки). */
+export interface LayoutDraft {
+  startWord: number;
+  endWord: number;
+  words?: EditedWord[];
+  /** Для каких слов транскрипта `words`. */
+  wordsFor?: [number, number];
+  style: SubtitleChoice;
+  edit?: { from: number; to: number; text: string };
+}
+
+export const subtitleLayout = (jobId: string, draft: LayoutDraft): Promise<SubtitleLayout> =>
+  invoke<SubtitleLayout>("subtitle_layout", { jobId, draft });
+
+/** Что меняет правка (нет поля — не менять; `cropX: null` — снять). */
+export interface ClipPatch {
+  startWord?: number;
+  endWord?: number;
+  title?: string;
+  words?: EditedWord[];
+  subtitleStyle?: SubtitleChoice;
+  crop?: CropMode;
+  cropOverrides?: CropOverride[];
+  cropX?: number | null;
+}
+
+/** Проверить, нормализовать и сохранить правку (без рендера). */
+export const updateClip = (jobId: string, clipId: string, patch: ClipPatch): Promise<Clip> =>
+  invoke<Clip>("update_clip", { jobId, clipId, patch });
+
+/** Свой клип по словам транскрипта. */
+export const addClip = (
+  jobId: string,
+  startWord: number,
+  endWord: number,
+  title?: string,
+): Promise<Clip> => invoke<Clip>("add_clip", { jobId, startWord, endWord, title: title ?? null });
+
+export const setClipHidden = (jobId: string, clipId: string, hidden: boolean): Promise<Clip> =>
+  invoke<Clip>("set_clip_hidden", { jobId, clipId, hidden });
+
+/** «Вернуть как предложил AI». */
+export const resetClip = (jobId: string, clipId: string): Promise<Clip> =>
+  invoke<Clip>("reset_clip", { jobId, clipId });
+
+/** «Стиль для всех»: возвращает клипы, которые нужно перерендерить. */
+export const setStyleForAll = (jobId: string, style: SubtitleChoice): Promise<string[]> =>
+  invoke<string[]>("set_style_for_all", { jobId, style });
+
+export const rerenderClips = (jobId: string, clipIds: string[]): Promise<void> =>
+  invoke<void>("rerender_clips", { jobId, clipIds });
+
+export const cancelRerender = (jobId: string, clipId: string | null): Promise<void> =>
+  invoke<void>("cancel_rerender", { jobId, clipId });
+
+/** Фаза перерендера клипа. */
+export type ClipPhase =
+  "queued" | "frames" | "faces" | "render" | "export" | "done" | "error" | "cancelled";
+
+/** Событие `clip://progress`. */
+export interface ClipEvent {
+  jobId: string;
+  clipId: string;
+  phase: ClipPhase;
+  pct: number;
+  error?: string;
+  warning?: string;
+}
+
+export const CLIP_EVENT = "clip://progress";
+
+/** Превью куска для «Добавить клип». */
+export const ensureProxyRange = (
+  jobId: string,
+  start: number,
+  end: number,
+): Promise<{ proxy: ProxyInfo; source: SourceGeom & { centerX: number; maxX: number } }> =>
+  invoke("ensure_proxy_range", { jobId, start, end });
+
+/** Что сейчас обрабатывается. */
+export interface Busy {
+  jobId: string;
+  fileName: string;
+  kind: "pipeline" | "rerender";
+}
+
+export const getBusy = (): Promise<Busy | null> => invoke<Busy | null>("get_busy");
+
+export const onClipProgress = (handler: (e: ClipEvent) => void): Promise<UnlistenFn> =>
+  listen<ClipEvent>(CLIP_EVENT, (e) => handler(e.payload));
+
+/** Прокси клипа: готовый или создать (ждёт готовности). */
+export const ensureProxy = (jobId: string, clipId: string): Promise<ProxyInfo> =>
+  invoke<ProxyInfo>("ensure_proxy", { jobId, clipId });
+
+/** Адрес файла программы для `<video>` / `FontFace` (asset protocol, только разрешённые пути). */
+export const assetSrc = (path: string): string => convertFileSrc(path);
+
 /** Модели whisper из таблицы приложения. */
 export const listModels = (): Promise<ModelInfo[]> => invoke<ModelInfo[]>("list_models");
 
@@ -856,7 +1213,7 @@ export const whisperGpuInfo = (): Promise<WhisperGpuInfo> =>
 /** DEV-ONLY: «Перепроверить GPU» — удалить `whisper-gpu.json`. */
 export const resetWhisperGpu = (): Promise<void> => invoke<void>("reset_whisper_gpu");
 
-/** DEV-ONLY: `transcript.json` задачи. */
+/** `transcript.json` задачи (панель «Добавить клип»; с этапа 9 — не только dev). */
 export const getTranscript = (jobId: string): Promise<Transcript> =>
   invoke<Transcript>("get_transcript", { jobId });
 
@@ -891,8 +1248,19 @@ export const facetrackExtract = (
 export const frameSrc = (path: string): string => convertFileSrc(path);
 
 /** Пресеты стиля субтитров (экран Import, этап 9). */
-export const listSubtitleStyles = (): Promise<SubtitleStyleInfo[]> =>
-  invoke<SubtitleStyleInfo[]>("list_subtitle_styles");
+/** Стили субтитров: пресеты (с образцом) и «Без субтитров». */
+export interface StyleOption {
+  id: SubtitleChoice;
+  name: string;
+  isDefault: boolean;
+  font: string;
+  accent: string;
+  /** Для образца; у «Без субтитров» — `null`. */
+  preview: PreviewStyle | null;
+}
+
+export const listSubtitleStyles = (): Promise<StyleOption[]> =>
+  invoke<StyleOption[]>("list_subtitle_styles");
 
 /**
  * Только debug: ASS выбранным стилем (без стиля — стиль задачи) в `preview/` и быстрый кроп
