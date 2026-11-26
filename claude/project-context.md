@@ -37,18 +37,28 @@
 reels-maker/
 ├─ claude/                   # документы проекта (этот файл, архитектура, план, промпты этапов)
 ├─ src/                      # фронтенд
-│  ├─ screens/               # Import, Progress, Results (+ Clips, Settings позже)
-│  ├─ components/            # DropZone, AboutDialog, JobCard (+ DoneJobCard), ApiKeysDialog (+ ApiKeysPanel)
-│  │                         #   (+ Player, ClipCard, Trimmer, SubtitleEditor... — этап 9)
-│  ├─ hooks/                 # useJob — подписка на job://state и job://progress
+│  ├─ screens/               # Import (drop + опции), Progress (этапы, ETA), Clips (сетка роликов) (+ Settings — этап 10)
+│  ├─ components/            # DropZone, AboutDialog, JobCard (+ DoneJobCard), ApiKeysDialog (+ ApiKeysPanel),
+│  │                         #   common (Toasts, KeyboardHelp, StylePicker, StyleSample);
+│  │                         #   clips/ (ClipCard, cardState — состояние карточки);
+│  │                         #   editor/ (ClipEditor, ProxyPlayer + previewSync — кроп и субтитры по кадру,
+│  │                         #   Trimmer, SubtitleEditor, TranscriptPanel — «Добавить свой клип»)
+│  ├─ ui/                    # набор элементов (Button, Kbd, Spinner, ProgressBar, Badge, Alert, EmptyState,
+│  │                         #   Segmented, Stepper, Combobox, Menu, Dialog, Confirm), cx
+│  ├─ hooks/                 # useJob — подписка на job://state и job://progress; useHotkeys (уровни: экран,
+│  │                         #   редактор, окно поверх; поля ввода не перехватываются)
 │  ├─ dev/                   # DevPanel, WhisperDev, HighlightsDev, SubtitlesDev, RenderDev, FacetrackDev — только в
 │  │                         #   dev-сборке (import.meta.env.DEV); ключи AI — тот же ApiKeysPanel
 │  ├─ facetrack/             # детекция лиц для этапа facetrack: runner (запросы этапа, слушатель в App, прогрев),
 │  │                         #   pool (главный поток + Worker), detector (MediaPipe), worker (module worker),
 │  │                         #   models, bench (только dev: замеры моделей через CDP)
 │  ├─ lib/ipc.ts             # единственная точка вызова Tauri (правило ESLint) + все типы контрактов
-│  ├─ lib/                   # format.ts, jobs.ts — вспомогательные функции UI
-│  └─ store/                 # Zustand (app.ts: экран "import" | "progress" | "results" и задача)
+│  ├─ lib/                   # strings.ts — ВСЕ тексты интерфейса (этап 10 добавит английский), format, jobs,
+│  │                         #   eta (ETA ожидающих этапов), crop (x(t) трека как в рендере), snap, fonts
+│  │                         #   (FontFace из asset protocol), languages (100 языков whisper), styles
+│  ├─ index.css              # токены оформления — @theme Tailwind v4 (цвета, радиусы, тени)
+│  └─ store/                 # Zustand: app.ts (экран "import" | "progress" | "clips", задача, окно клавиш),
+│                            #   options.ts (опции Import, localStorage), toasts.ts
 ├─ public/mediapipe/         # models/blaze_face_full_range.tflite (в git); wasm/ — копия из node_modules (не в git)
 ├─ scripts/
 │  ├─ fetch-ffmpeg.ps1       # скачать закреплённый ffmpeg, проверить SHA256
@@ -64,7 +74,12 @@ reels-maker/
 │  └─ verify-binaries.mjs    # перед `tauri build`: бинарники на месте
 ├─ src-tauri/
 │  ├─ src/
-│  │  ├─ commands/           # Tauri-команды (тонкий слой)
+│  │  ├─ commands/           # Tauri-команды (тонкий слой); edit.rs — правка роликов (этап 9)
+│  │  ├─ clips/              # правка клипов (этап 9): proxy (прокси превью, фоновая очередь), layout (раскладка
+│  │  │                      #   субтитров для превью — та же, что ASS), editor (данные редактора), bounds
+│  │  │                      #   (привязка к словам, пределы), text (правка строки, перераспределение времени),
+│  │  │                      #   normalize (проверка и нормализация правки, свои клипы u01…), crop (ручные
+│  │  │                      #   сдвиги, пересчёт трека без детекции), apply (Rerenderer — перерендер клипа)
 │  │  ├─ pipeline/           # probe, audio, transcribe/ (backend, stderr, words, filter, srt) — готовы;
 │  │  │                      #   highlights/ (chunk, prompt + prompt.txt, schema, providers/{gemini,groq},
 │  │  │                      #   run — цепочка источников, boundaries, select, heuristic, preview) — готов;
@@ -76,7 +91,8 @@ reels-maker/
 │  │  │                      #   params, track — чистый расчёт трека, source — FaceSource/FacetrackHub/WebView,
 │  │  │                      #   stage — раннер, debug — для FacetrackDev) — готов; progress (парсер -progress и ETA)
 │  │  ├─ models/             # модели whisper: таблица, загрузка (Range, повторы, зеркало), SHA256, импорт
-│  │  ├─ jobs/               # задачи: mod (JobManager: этапы, экспорт после рендера, запрос питания, итог в job.log),
+│  │  ├─ jobs/               # задачи: mod (JobManager: этапы, экспорт после рендера, запрос питания, итог в job.log,
+│  │  │                      #   очередь перерендера — один слот с конвейером), rerender (очередь, clip://progress),
 │  │  │                      #   model (state.json и переходы), store, stages (трейт этапа, StageCtx, заглушки),
 │  │  │                      #   ffmpeg_run (процесс ffmpeg с прогрессом, меткой и сторожем), events (+ панель задач),
 │  │  │                      #   result (JobResult), log (job.log), fsio (атомарная запись), clock
@@ -116,9 +132,9 @@ reels-maker/
 - `<appData>/whisper-gpu.json` — запомненный сбой GPU в whisper (`{ key, mode: "cpu" | "noCoopmat", reason, atMs }`); ключ — ключ кэша `hw` + модель, при смене ключа запись не действует. Сброс — «Перепроверить GPU» в dev-панели.
 - `<localAppData>/models/` — модели whisper, общие для всех задач: `<file>.bin`, `<file>.bin.verified` (отметка о проверенном SHA256: размер + mtime), `<file>.bin.part` (недокачанный, переживает отмену — для докачки). Не входят в выходы этапов.
 - Задачи: `<localAppData>/jobs/<jobId>/` (`%LOCALAPPDATA%`, а не Roaming: wav и кадры весят сотни МБ):
-  `state.json` (пишет только `JobManager`) · `job.log` · `export.json` (пишет экспорт; не выход этапа — при перезапуске не удаляется) · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`, превью кадрирования `<clipId>.track.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` (`00000.jpg, …` — кадры детекции 320 px, 4 к/с, `t = номер / 4`; `cuts.txt` — вывод `scdet`) · `track/` (`<clipId>.json`, `<clipId>.faces.json`, `index.json`; выходы этапа `facetrack` — папки `frames/` и `track/`) · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4` + `out/render.json` (выход этапа `render` — папка `out/`)
+  `state.json` (пишет только `JobManager`) · `job.log` · `export.json` (пишет экспорт; не выход этапа — при перезапуске не удаляется) · `source.json` (ffprobe) · `audio.wav` (16 кГц моно, на шкале видео) · `whisper.json` (сырой вывод `-ojf`) · `transcript.json` · `transcript.words.srt` (только debug-экспорт) · `highlights.raw.json` (сырые ответы LLM: по каждому запросу провайдер, модель, часть, токены, время, HTTP-код, ответ или ошибка; без ключа и транскрипта) · `clips.json` · `preview/` (только debug, не выход этапа: `<clipId>.mp4`, превью субтитров `<clipId>.916.mp4`, `<clipId>.<стиль>.ass`, `<clipId>.<стиль>.mp4`, превью кадрирования `<clipId>.track.mp4`; файлы клипов, которых нет в `clips.json`, удаляются) · `frames/<clipId>/` (`00000.jpg, …` — кадры детекции 320 px, 4 к/с, `t = номер / 4`; `cuts.txt` — вывод `scdet`) · `track/` (`<clipId>.json`, `<clipId>.faces.json`, `index.json`; выходы этапа `facetrack` — папки `frames/` и `track/`) · `subs/<clipId>.ass` (выход этапа — папка `subs/`) · `out/<clipId>.mp4` + `out/render.json` (выход этапа `render` — папка `out/`) · `proxy/` (этап 9, кэш превью редактора, не выход этапа: `<clipId>.mp4` + `<clipId>.json` — окно [начало предложенного − 10; конец + 10] с, полный кадр в геометрии рендера (квадратный пиксель, поворот) 480 px по меньшей стороне, libx264 `ultrafast` `fastdecode` CRF 26, GOP ½ с, AAC 96k, faststart; `_add.mp4` — кусок для «Добавить свой клип»; устарел — пересоздаётся; создаётся фоном с пониженным приоритетом после `done`)
 - **Папка роликов:** `<Видео>\Reels Maker\<имя исходника без расширения>\` (`FOLDERID_Videos`, может быть в OneDrive); недоступна → `<Документы>\Reels Maker\…`; недоступна и она → ролики остаются в `out/` задачи (ошибка экспорта с текстом). Имя папки занято не этой задачей → ` (2)`, ` (3)`…; своя папка — из `export.json`. Файлы `01 — <title>.mp4`, `02 — …` (номер — позиция в `clips.json`), имена очищаются под Windows (≤ 80 символов, путь ≤ 240 UTF-16). Выбор папки — этап 10.
-- **Превью и кадры в WebView** — asset protocol Tauri (`tauri` feature `protocol-asset`), область только `$APPLOCALDATA/jobs/*/out/*.mp4` и `$APPLOCALDATA/jobs/*/frames/*/*.jpg` (`*` не проходит через `\`, `..` отвергается; Range-запросы — 206; `cuts.txt`, `track/`, `state.json`, `job.log`, `audio.wav` — 403, проверено). Кадры грузятся через `Image` с `crossOrigin = "anonymous"` (asset protocol — другой источник, иначе WebGL MediaPipe кадр не берёт; Tauri отдаёт CORS-заголовки). Debug-превью кадрирования добавляется в область во время работы (`asset_protocol_scope().allow_file`, только debug). CSP включена: `script-src 'self' 'wasm-unsafe-eval'` (WASM MediaPipe), `connect-src 'self' ipc: http://ipc.localhost` (`'self'` — `fetch` WASM и модели; к asset `fetch` по-прежнему закрыт), `media-src`/`img-src` — `asset:`, `http://asset.localhost`; Worker — `'self'` через `default-src`; в `devCsp` — ещё `ws://localhost:1420` для Vite. `'unsafe-eval'` нет.
+- **Превью и кадры в WebView** — asset protocol Tauri (`tauri` feature `protocol-asset`), область только `$APPLOCALDATA/jobs/*/out/*.mp4`, `$APPLOCALDATA/jobs/*/frames/*/*.jpg`, `$APPLOCALDATA/jobs/*/proxy/*.mp4` и `$RESOURCE/fonts/*.ttf` (шрифты субтитров для `FontFace` превью; `font-src asset: http://asset.localhost`) (`*` не проходит через `\`, `..` отвергается; Range-запросы — 206; `cuts.txt`, `track/`, `state.json`, `job.log`, `audio.wav` — 403, проверено). Кадры грузятся через `Image` с `crossOrigin = "anonymous"` (asset protocol — другой источник, иначе WebGL MediaPipe кадр не берёт; Tauri отдаёт CORS-заголовки). Debug-превью кадрирования добавляется в область во время работы (`asset_protocol_scope().allow_file`, только debug). CSP включена: `script-src 'self' 'wasm-unsafe-eval'` (WASM MediaPipe), `connect-src 'self' ipc: http://ipc.localhost` (`'self'` — `fetch` WASM и модели; к asset `fetch` по-прежнему закрыт), `media-src`/`img-src` — `asset:`, `http://asset.localhost`; Worker — `'self'` через `default-src`; в `devCsp` — ещё `ws://localhost:1420` для Vite. `'unsafe-eval'` нет.
 - **Сон:** пока задача `running`, держится запрос `PowerRequestSystemRequired` («Reels Maker обрабатывает видео», видно в `powercfg /requests`); снимается при любом выходе из обработки (охранник в `RunGuard`, и при панике). Экран гаснуть может.
 - Выходы этапов пишутся во временные имена `*.part` и атомарно переименовываются. Перед запуском этапа его старые выходы удаляются: любой этап можно перезапустить.
 - Ключи API — Windows Credential Manager: служба `ReelsMaker`, записи `gemini_api_key`, `groq_api_key` (в «Диспетчере учётных данных» — `ReelsMaker:gemini_api_key`, хранение Local). Полный ключ на фронтенд не уходит; в `job.log`, `highlights.raw.json`, тексты ошибок и панику не попадает (проверено тестом).
@@ -141,6 +157,8 @@ type Stage = "probe" | "audio" | "transcribe" | "highlights" | "facetrack" | "su
   status: "idle" | "running" | "done" | "error" | "cancelled" | "interrupted",
   stage: Stage,                                     // текущий или последний запущенный
   stages: Record<Stage, "pending" | "running" | "done" | "error">,
+  sourceDurationSec?: number,                       // этап 9: длительность исходника (после probe) — ETA
+  stageMs?: Partial<Record<Stage | "export", number>>,  // этап 9: время этапов последнего успешного прохода
   error?: { stage: Stage, message: string,          // по-русски, для пользователя; подробности — в job.log
             code?: "model_download" | "model_corrupt" | "disk_full"
                  | "source_missing"     // исходник не найден (удалён, флешка отключена) — «Повторить»
@@ -149,8 +167,12 @@ type Stage = "probe" | "audio" | "transcribe" | "highlights" | "facetrack" | "su
 }
 type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: number /*15*/,
                     maxSec: number /*30*/,
-                    subtitleStyle: SubtitleStyleId /*"classic"; "default" (старые state.json) и
-                                                     неизвестные id → "classic" с записью в job.log*/ }
+                    subtitleStyle: SubtitleChoice /*"classic"; "default" (старые state.json) и
+                                                     неизвестные id → "classic" с записью в job.log*/,
+                    crop?: CropMode /*этап 9; нет — "auto"*/ }
+type CropMode = "auto" | "center" | "blur"     // «Авто (слежение за лицом)», «По центру», «Размытый фон»
+type SubtitleChoice = SubtitleStyleId | "none" // "none" — «Без субтитров» (ASS не пишется, граф без subtitles)
+// Import: язык — "auto" или один из 100 кодов whisper (src/lib/languages.ts = transcribe/languages.rs)
 
 // transcript.json
 { language: string,                    // определённый whisper ("auto") или заданный в опциях
@@ -172,18 +194,33 @@ type JobOptions = { language: "auto" | string, clipCount: number /*5*/, minSec: 
            start: number, end: number,      // секунды на шкале видео, с отступами (−0,15 / +0,30 с)
            title: string,                   // ≤ 60 символов, на языке видео
            hook: string,                    // ≤ 120, на языке видео
-           score: number /*0-100; у эвристики 30–60*/,
+           score?: number /*0-100; у эвристики 30–60; у своих клипов нет*/,
            reason: string,                  // ≤ 200, по-русски
-           provider: "gemini" | "groq" | "heuristic",
-           status: "candidate" | "approved" | "rendered" | "error" }[] }
+           provider: "gemini" | "groq" | "heuristic" | "user",
+           status: "candidate" | "approved" | "rendered" | "error",
+           // --- правка (этап 9), у старых файлов полей нет; пишет только JobManager::edit_clips ---
+           origin?: "ai" | "user",          // нет — "ai"; свои клипы — id u01, u02, … (в конце списка)
+           hidden?: boolean,                // скрыт: рендерится, но не копируется (копия удаляется)
+           original?: { start, end, startWord, endWord, title },  // как предложено; ставится при первой правке
+           subtitleStyle?: SubtitleChoice,  // стиль клипа вместо стиля задачи
+           crop?: CropMode,                 // кадр клипа вместо опции задачи
+           cropOverrides?: { from: number, to: number /*шкала видео*/, x: number /*px кадра рендера*/ }[],
+                                            // ручной сдвиг кропа на сцене (между склейками)
+           cropX?: number,                  // ручной сдвиг на весь клип
+           words?: { w: string, start: number, end: number }[],  // текст субтитров после правки, шкала видео
+           rev?: number }[] }               // номер правки; нет — 0; правка только заголовка rev не меняет
 // Инварианты: clips отсортированы по score ↓; id — c01, c02, … в этом порядке; не пересекаются;
 // minSec ≤ end−start ≤ maxSec; words[startWord−1].end ≤ start ≤ words[startWord].start;
 // words[endWord].end ≤ end ≤ words[endWord+1].start; 0 ≤ start, end ≤ длительность видео.
 // Ноль клипов — ошибка этапа «В видео нет фрагмента речи длиннее N с».
+// Правка (этап 9): границы — по словам, не дальше ±10 с от original, длина 15–60 с, внутри видео;
+// пересечения с другими клипами разрешены (сортировка по score и запрет пересечений — только для
+// выбора моментов). Номер клипа (index, имя копии) — позиция в clips.json и при правке не меняется.
 
 type SubtitleStyleId = "classic" | "box" | "minimal"     // «Классика» (по умолчанию), «Плашка», «Минимал»
-type SubtitleStyleInfo = { id: SubtitleStyleId, name: string /*по-русски*/, isDefault: boolean,
-                           font: string /*"Montserrat ExtraBold"*/, accent: string /*"#RRGGBB"*/ }
+type StyleOption = { id: SubtitleChoice, name: string /*по-русски*/, isDefault: boolean,
+                     font: string /*"Montserrat ExtraBold"*/, accent: string /*"#RRGGBB"*/,
+                     preview: PreviewStyle | null }   // для образца (у "none" — null); этап 9, вместо SubtitleStyleInfo
 // subs/<clipId>.ass — для каждого клипа из clips.json (все статусы). Холст PlayRes 1080×1920,
 // WrapStyle 2, ScaledBorderAndShadow yes, YCbCr Matrix TV.709; время от начала клипа (0 = clip.start),
 // события в [0; end − start]; текст вместе с обводкой, тенью, плашкой и пиком «прыжка» — в
@@ -256,14 +293,17 @@ type ClipCrop = "center" | "track" | "blur"
            hdr: "pq" | "hlg" | null, tonemapped?: boolean,
            crop?: ClipCrop,             // этап 8; у старых отчётов нет
            ms: number,                  // время рендера клипа, включая замер громкости
+           rev?: number,                // этап 9: rev клипа, из которой сделан ролик (нет — 0)
            error?: string }[] }         // по-русски; подробности — в job.log
+// Перерендер клипа (этап 9) заменяет только его запись (upsert), остальные не трогаются.
 // Этап done, если готов хотя бы один ролик; ни одного → ошибка этапа. clips.json рендер не меняет.
 
 // export.json — в папке задачи, пишет экспорт (атомарно); не выход этапа
 { schemaVersion: 1,
   dir: string,                          // абсолютный путь папки с роликами (out/ задачи при откате)
   at: number,                           // мс Unix-времени
-  files: { clipId: string, path: string /*абсолютный*/, sizeBytes: number, mtimeMs: number }[],
+  files: { clipId: string, path: string /*абсолютный*/, sizeBytes: number, mtimeMs: number,
+           rev?: number /*этап 9: rev скопированного ролика*/ }[],
   error?: { message: string /*по-русски*/, code?: "disk_full" } }
 // = ExportInfo в IPC. Повторный экспорт: файлы прошлого экспорта заменяемых клипов, у которых
 // совпали размер и mtime, удаляются; изменённые и чужие не трогаются; совпало имя → " (2)".
@@ -280,7 +320,25 @@ type ClipCrop = "center" | "track" | "blur"
            exported?: string,           // абсолютный путь копии (только если файл существует)
            sizeBytes?: number, durationSec?: number,
            crop?: ClipCrop,             // кадрирование готового ролика
-           error?: string }[] }         // по-русски; render "done", а файла нет → error
+           error?: string,              // по-русски; render "done", а файла нет → error
+           // этап 9; items — ВСЕ клипы, включая скрытые; score?, provider + "user"
+           origin: "ai" | "user", hidden: boolean, edited: boolean /*отличается от original*/,
+           rev: number, renderedRev: number, exportedRev?: number,
+           copyStale: boolean,          // копии нет, она старее ролика или названа по старому заголовку
+           cropMode: CropMode, style: SubtitleChoice,   // выбранные (клип или задача)
+           rerender?: ClipEvent }[],    // последнее состояние перерендера
+  sourceProblem?: string }              // этап 9: исходник пропал/изменился — править нельзя (по-русски)
+
+// Редактор (этап 9; полные типы — ipc.ts):
+// ProxyInfo { file, window: { start, end }, width, height, srcW, srcH }
+// SubtitleLayout { style: PreviewStyle | null, lines: { start, end /*с от клипа*/, words: { text, x, width,
+//   scaleX, on, off }[], plate, from, to }[], words, edited, start, end, canvasW: 1080, canvasH: 1920 }
+//   — та же разбивка, позиции и подсветка, что ass::generate (превью субтитров — HTML поверх видео)
+// ClipEditorData { clip, index, edited, source, limits, words /*±1 с вокруг ходов ручек*/, others, cuts,
+//   crop: CropView /*ключевые кадры на шкале видео, overrides, cropX, auto, blur*/, style, jobStyle,
+//   subtitles, proxy, rendered }
+// ClipEvent (clip://progress) { jobId, clipId, phase: "queued" | "frames" | "faces" | "render" | "export"
+//   | "done" | "error" | "cancelled", pct, error?, warning? }
 
 // HwInfo (get_hw_info, кэш <appData>/hw.json)
 { os: string, osVersion: string /*номер сборки*/, arch: string,
@@ -309,6 +367,7 @@ type ClipCrop = "center" | "track" | "blur"
 
 - `job://progress`: `{ jobId, stage, pct, etaSec?, message? }` — не чаще 10 раз в секунду на задачу, 0 и 100 отправляются всегда; финальные 100 % идут с последним текстом этапа. ETA — только после ≥3 % и ≥2 с, сглаженная. `stage: "export"` — копирование в папку пользователя (не этап; задача в это время `running`, все этапы `done`).
 - `job://state`: полный `JobState` при каждой смене статуса задачи или этапа.
+- `clip://progress`: `ClipEvent` — перерендер клипа (этап 9; отдельно от `job://progress`: прогресс конвейера и правок не смешиваются), не чаще 4 раз в секунду на клип; фазы `frames`/`faces` — только когда границы вышли за кадры, где искали лица.
 - `facetrack://request`: `{ jobId, runId, clips: { clipId, frameW, frameH, frames: { t, file }[] }[] }` — кадры клипа готовы (по одному событию на клип, как только извлечены). Слушатель — на уровне `App`.
 - `facetrack://cancel`: `{ jobId, runId }` — этап закончил, отменён или перестал ждать: детекция этого запуска прекращается.
 - Только debug: `model://progress` — `{ modelId, phase: "waiting" | "download" | "verify", done, total }` при загрузке модели из dev-панели.
@@ -322,7 +381,7 @@ type ClipCrop = "center" | "track" | "blur"
 - `cancel_job(jobId)` — можно вызывать повторно; возвращается, когда процессы убиты и состояние записано.
 - `get_api_keys() -> ApiKeyStatus[]` · `set_api_key(provider, key | null)` (`null` — удалить; снимает запомненный в сеансе сбой источника) · `test_api_key(provider) -> ApiKeyCheck` (лёгкий запрос: Gemini — `models/<model>`, Groq — `/models`).
 - `list_models() -> ModelInfo[]` · `import_model(modelId, path) -> ModelInfo` — проверяет размер и SHA256 и копирует файл в папку моделей (через `.part` и rename, исходный не трогает); при несовпадении — ошибка «Это не файл модели <id>».
-- `list_subtitle_styles() -> SubtitleStyleInfo[]` — пресеты для экрана Import (этап 9).
+- `list_subtitle_styles() -> StyleOption[]` — пресеты и «Без субтитров» с образцом (Import, редактор).
 - `get_job_result(jobId) -> JobResult` — всё для экрана результатов одним вызовом.
 - `export_clips(jobId, clipIds | null) -> ExportInfo` — скопировать готовые ролики в папку пользователя: `null` — все («Скопировать снова»), список — только эти клипы (этап 9; записи остальных в `export.json` сохраняются). Ошибка копирования — в `ExportInfo.error`; для идущей задачи — ошибка команды.
 - `open_path(path)` (программа по умолчанию, `ShellExecuteW`) · `reveal_path(path)` (Проводник с выделением, `SHOpenFolderAndSelectItems`) — только пути внутри папки задач и папок из `export.json` (канонизация: `..`, другой диск, ссылки наружу — ошибка «Открывать можно только ролики и папки программы»).
@@ -331,11 +390,17 @@ type ClipCrop = "center" | "track" | "blur"
 - `save_faces(jobId, runId, clipId, faces: { frameW, frameH, model, delegate, frames })` — рамки клипа от детектора; Rust пишет `faces.json`, считает и пишет `track.json`. Чужой `jobId`/`runId` или закрытый сеанс — ошибка «Устаревший запуск кадрирования — ответ отброшен».
 - `facetrack_progress(jobId, runId, clipId, done, error?)` — обработано `done` кадров клипа (прогресс этапа и «пульс» для таймаута; не чаще 4 раз в секунду) или `error` (по-русски) — детектор не работает, этап больше не ждёт.
 - `facetrack_pending() -> FacetrackRequest | null` — необработанные запросы текущего сеанса (фронтенд забирает их при монтировании: событие без слушателя теряется).
-- Позже: `update_clip(jobId, clip)` · `get_settings` / `set_settings`
+- Правка роликов (этап 9, `commands/edit.rs`; всё, кроме прокси и перерендера, — без рендера):
+  - `get_transcript(jobId) -> Transcript` (стала постоянной: панель «Добавить свой клип») · `get_clip_editor(jobId, clipId) -> ClipEditorData` · `ensure_proxy(jobId, clipId) -> ProxyInfo` (создаёт, если нет или устарел; ждёт готовности, подхватывает фоновое создание) · `ensure_proxy_range(jobId, start, end) -> { proxy, source }` (`proxy/_add.mp4`, кусок ± 2 с).
+  - `snap_clip_bounds(jobId, clipId, start, end, handle) -> SnapResult` (привязка к словам, почему ручка остановилась: `range` | `length` | `video`, пересечения) · `subtitle_layout(jobId, draft) -> SubtitleLayout` (с `edit` — правка строки: Rust перераспределяет время слов и возвращает новые слова).
+  - `update_clip(jobId, clipId, patch) -> Clip` — проверка и нормализация в Rust, `original` при первой правке, `rev += 1`; правка только заголовка — сразу переименование копии · `add_clip(jobId, startWord, endWord, title?) -> Clip` (`u01…`, без оценки) · `set_clip_hidden(jobId, clipId, hidden) -> Clip` (скрыть — удалить свою копию по правилу повторного экспорта; вернуть — скопировать) · `reset_clip(jobId, clipId) -> Clip` («Вернуть как предложил AI»; стиль клипа остаётся) · `set_style_for_all(jobId, style) -> string[]` (стиль задачи, переопределения сняты; возвращает клипы к перерендеру).
+  - `rerender_clips(jobId, clipIds)` — в очередь, дальше `clip://progress` · `cancel_rerender(jobId, clipId | null)` · `get_busy() -> { jobId, fileName, kind: "pipeline" | "rerender" } | null`.
+- Позже: `get_settings` / `set_settings`
 
 **Жизненный цикл задачи:** отмена → этап `pending`, задача `cancelled`, временные файлы этапа удалены, готовые этапы остаются `done`. Закрытие окна во время обработки → то же, но `interrupted`. После падения приложения задачи `running` при старте становятся `interrupted` (этап `running` → `pending`). Возобновление ручное: карточки «Продолжить» / «Удалить» на экране Import. Запуск «с этапа X», когда раньше остался недоделанный этап, начинается с недоделанного.
 **Кадрирование (`facetrack`):** этап открывает сеанс с новым `runId`; кадры и склейки клипов извлекаются пулом (3), запрос по клипу уходит фронтенду сразу. Фронтенд (слушатель в `App`; детектор прогревается, как только задача пошла) шлёт `facetrack_progress` и `save_faces`. Отмена / закрытие окна → `facetrack://cancel`, этап возвращает отмену сразу, `frames/` и `track/` удаляются. Нет первого ответа 30 с, тишина 15 с или `error` → этап `done`, клипы без трека по центру, причина — `track/index.json` → предупреждение рендера «Кадрирование по центру: не удалось найти лица — <причина> (N из M роликов)». Исходник уже 9:16 (или запас по ширине < 4 %) — все клипы по центру без детекции.
 **Экспорт:** сразу после успешного `render` в этом же запуске `JobManager` копирует ролики (задача `running`, все этапы `done`, прогресс `stage: "export"`, тот же токен отмены). Ошибка, отмена или закрытие окна во время копирования → задача `done`, итог в `export.json` (`.part` удалены). Падение приложения во время копирования → при старте задача `done`. Ошибка этапа при пропавшем/изменённом исходнике получает код `source_missing`/`source_changed`.
+**Перерендер (этап 9):** «Применить» = `update_clip` + `rerender_clips`. Очередь задачи в одном слоте с конвейером (`JobManager`: одна задача или одна очередь правок за раз; конвейер другой задачи → ошибка «Идёт обработка…»), клипы — пулом по правилам рендера. На клип: кадры и детекция лиц — только если границы вышли за кадры `frames/<clipId>/` (тогда весь клип заново), иначе трек пересчитывается по `faces.json` без детекции; ручные сдвиги поверх трека; ASS (`"none"` — без ASS); `render_clip` (атомарная замена `out/<id>.mp4`); upsert записи в `render.json`; копия этого клипа под тем же номером (`export_lock`). Ошибка — прежний ролик и копия не меняются, `clip://progress` `error`. Отмена / закрытие окна — процессы убиты, ролик прежний. Исходник пропал или изменился — правка запрещена (`sourceProblem`). Записи в `job.log` — метки `[edit]` и `[proxy]`.
 **`job.log`:** в начале запуска — версия, ОС, CPU/ОЗУ, GPU с драйверами, энкодер, модель whisper, опции, исходник; в конце — «итог»: результат, время каждого этапа и экспорта, роликов готово из скольких, источник моментов, папка и итог копирования. Без ключей и текста транскрипта.
 **Панель задач:** прогресс на кнопке (общий по весам этапов, красный при ошибке — снимается при фокусе окна), по окончании (`done`/`error`) при окне не в фокусе — мигание (`request_user_attention`).
 
@@ -361,6 +426,8 @@ type ClipCrop = "center" | "track" | "blur"
 - `REELS_RENDER_FAIL=<clipId>` (только debug) — этот клип падает и на libx264 (проверка частичного успеха).
 - `REELS_EXPORT_DIR=<путь>` (только debug) — корневая папка экспорта вместо `<Видео>\Reels Maker` (проверки, чтобы не засорять «Видео»).
 - `REELS_EXPORT_FAIL=1` (только debug) — экспорт падает (проверка «Скопировать снова»). Обе читаются при каждом экспорте.
+- `REELS_RERENDER_FAIL=<clipId>` (только debug) — перерендер этого клипа падает (прежний ролик остаётся).
+- `REELS_RERENDER_DELAY=<сек>` (только debug) — пауза перед рендером при перерендере (проверка отмены и закрытия окна). `REELS_FACETRACK` действует и на перерендер.
 - Тесты: `REELS_UPDATE_GOLDEN=1` (перезаписать golden-файлы ASS этапа 5), `REELS_TEST_MODEL=<id>` (модель интеграционных тестов, по умолчанию `base`), `REELS_TTS_FIXTURE_DIR` (папка эталона `make-tts-fixture.ps1`).
 
 ## Правила работы по этапам
@@ -431,6 +498,15 @@ type ClipCrop = "center" | "track" | "blur"
   - Новые модули: `pipeline/facetrack/`, `examples/facetrack_eval.rs`; на фронтенде `src/facetrack/` (runner, pool, detector, worker, models, bench), `src/dev/FacetrackDev.tsx`; `public/mediapipe/`, `scripts/copy-mediapipe.mjs`.
   - Зависимости: npm `@mediapipe/tasks-vision` 1.2.2 (Apache-2.0); крейтов нет. Версии, размеры и SHA256 WASM и модели — `binaries/VERSIONS.md` / `versions.json`, лицензия — `resources/licenses/MediaPipe-Apache-2.0.txt`, «О программе».
   - Отладка: `REELS_FACETRACK`, `REELS_FACETRACK_TIMEOUT`.
+- **26.11.2026** — итоги этапа 9 (интерфейс):
+  - Экраны: Import (drop + опции: язык из 100, число роликов 3–10, стиль с образцом, кадр; запоминаются), Progress (ETA общего времени по `stageMs`/`sourceDurationSec`, подтверждение отмены), **Clips** (вместо Results: сетка карточек, скрытые, «Стиль для всех», «Добавить свой клип», очередь перерендера); редактор клипа (прокси-плеер с кропом и субтитрами по кадру, обрезка по словам, текст, стиль, кадр и ручной сдвиг, «Отменить изменения», «Вернуть как предложил AI», «Применить»). Экспорт остаётся автоматическим: «Скопировать» у карточки и «Скопировать снова».
+  - Контракты: `JobOptions.crop`, `subtitleStyle` + `"none"`; `state.json` + `sourceDurationSec`, `stageMs`; `clips.json` — поля правки (`origin`, `hidden`, `original`, `subtitleStyle`, `crop`, `cropOverrides`, `cropX`, `words`, `rev`), `score?`, `provider: "user"`, клипы `u01…`; `render.json` и `export.json` + `rev`; `JobResult.items` + поля правки, `sourceProblem`; `StyleOption` вместо `SubtitleStyleInfo`; новые `ProxyInfo`, `SubtitleLayout`, `ClipEditorData`, `ClipEvent`.
+  - IPC: `get_transcript` (постоянная), `get_clip_editor`, `ensure_proxy`, `ensure_proxy_range`, `snap_clip_bounds`, `subtitle_layout`, `update_clip`, `add_clip`, `set_clip_hidden`, `reset_clip`, `set_style_for_all`, `rerender_clips`, `cancel_rerender`, `get_busy`; событие `clip://progress`.
+  - Данные: `proxy/` в папке задачи; asset protocol + `proxy/*.mp4`, `$RESOURCE/fonts/*.ttf`; CSP + `font-src`. Окно 1280×800, минимум 1024×680.
+  - Конвейер: рендер без субтитров (`ass: Option`), стиль и слова по клипу на этапе `subtitles`, опция кадра задачи в `facetrack`, проверка длины 15–60 с; `sidecar` — пониженный приоритет (фоновые прокси); `JobHooks.after_done`.
+  - Новые модули: `clips/`, `jobs/rerender.rs`, `commands/edit.rs`, `pipeline/transcribe/languages.rs`; на фронтенде `ui/`, `lib/strings.ts` и др., `components/clips/`, `components/editor/`, `screens/Clips.tsx` (вместо `Results.tsx`), `store/options.ts`, `store/toasts.ts`, `hooks/useHotkeys.ts`; токены — `@theme` в `index.css`.
+  - Зависимостей не добавлено.
+  - Отладка: `REELS_RERENDER_FAIL`, `REELS_RERENDER_DELAY`.
 - **23.11.2026** — итоги этапа 7 (сквозной MVP):
   - Drop или выбор файла сразу создаёт задачу и запускает обработку; после `render` ролики копируются в `<Видео>\Reels Maker\<имя>\` (экспорт — не этап, `export/`); экран результатов `Results` с превью 9:16 (asset protocol, область `jobs/*/out/*.mp4`, CSP включена); диалог ключей AI `components/ApiKeysDialog` в release; история готовых задач на Import.
   - Контракты: `export.json` (= `ExportInfo`), `JobResult`; `state.json` `error.code` + `source_missing`, `source_changed`; `job://progress` + `stage: "export"`, финальные 100 % с последним текстом этапа.
