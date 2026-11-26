@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { EditorWord, SubtitleLayout } from "../../lib/ipc";
 import { t } from "../../lib/strings";
-import { cx } from "../../ui";
+import { cx } from "../../ui/cx";
 import { formatClock } from "./previewSync";
 
 /**

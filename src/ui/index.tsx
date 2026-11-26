@@ -12,10 +12,7 @@ import {
 } from "react";
 
 import { t } from "../lib/strings";
-
-export function cx(...parts: (string | false | null | undefined)[]): string {
-  return parts.filter(Boolean).join(" ");
-}
+import { cx } from "./cx";
 
 // ---------------------------------------------------------------------------
 // Кнопки
@@ -196,8 +193,10 @@ export function Segmented<T extends string>({
       aria-label={label}
       className="border-line bg-surface-1 inline-flex overflow-hidden rounded-xl border"
       onKeyDown={(e) => {
-        if (e.key === "ArrowRight") (e.preventDefault(), move(1));
-        if (e.key === "ArrowLeft") (e.preventDefault(), move(-1));
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          move(e.key === "ArrowRight" ? 1 : -1);
+        }
       }}
     >
       {options.map((o, i) => {
@@ -387,11 +386,20 @@ export function Combobox({
             aria-activedescendant={`${listId}-${active}`}
             placeholder={searchPlaceholder}
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown")
-                (e.preventDefault(), setActive((a) => Math.min(shown.length - 1, a + 1)));
-              if (e.key === "ArrowUp") (e.preventDefault(), setActive((a) => Math.max(0, a - 1)));
-              if (e.key === "Enter") (e.preventDefault(), choose(shown[active]));
-              if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), setOpen(false));
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setActive((a) => Math.min(shown.length - 1, a + 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setActive((a) => Math.max(0, a - 1));
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                choose(shown[active]);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+              }
             }}
             className="border-line bg-surface-1 focus:border-accent-500 mb-1 w-full rounded-lg border px-2.5 py-1.5 text-sm outline-none"
           />

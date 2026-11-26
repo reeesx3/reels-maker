@@ -2,43 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 
 import type { BoundLimit, ClipLimits, EditorWord, OtherClip } from "../../lib/ipc";
 import { t } from "../../lib/strings";
-import { cx } from "../../ui";
+import { cx } from "../../ui/cx";
+import { PAD_END, PAD_START, snapLocal } from "../../lib/snap";
 import { formatClock } from "./previewSync";
-
-/** Отступы границ, как у этапа выбора моментов (окончательная привязка — Rust). */
-const PAD_START = 0.15;
-const PAD_END = 0.3;
-
-/**
- * Привязка ручки к словам на лету (TS-копия правил Rust ради отзывчивости ручек):
- * начало — перед первым словом, которое кончается после `t`, конец — после последнего
- * слова, которое начинается до `t`; без захода в соседнее слово.
- */
-export function snapLocal(
-  words: readonly EditorWord[],
-  tPos: number,
-  handle: "start" | "end",
-): { t: number; word: number } | null {
-  if (!words.length) return null;
-  if (handle === "start") {
-    const k = words.findIndex((w) => w.end > tPos);
-    const i = k < 0 ? words.length - 1 : k;
-    const w = words[i]!;
-    const prev = words[i - 1];
-    return { t: Math.max(prev ? prev.end : 0, w.start - PAD_START), word: w.i };
-  }
-  let k = -1;
-  for (let j = words.length - 1; j >= 0; j--) {
-    if (words[j]!.start < tPos) {
-      k = j;
-      break;
-    }
-  }
-  const i = Math.max(0, k);
-  const w = words[i]!;
-  const next = words[i + 1];
-  return { t: next ? Math.min(next.start, w.end + PAD_END) : w.end + PAD_END, word: w.i };
-}
 
 export interface TrimmerProps {
   words: readonly EditorWord[];
@@ -106,11 +72,10 @@ export function Trimmer({
   });
 
   // Перетаскивание ручки.
-  const drag = useRef<"start" | "end" | null>(null);
-  const move = (clientX: number, final: boolean) => {
-    const h = drag.current;
+  const [dragging, setDragging] = useState<"start" | "end" | null>(null);
+  const move = (h: "start" | "end", clientX: number, final: boolean) => {
     const el = box.current;
-    if (!h || !el) return;
+    if (!el) return;
     const tt = tAt(clientX - el.getBoundingClientRect().left);
     const s = snapLocal(words, tt, h);
     if (!s) return;
@@ -122,52 +87,28 @@ export function Trimmer({
       onDrag(start, Math.min(v, start + limits.maxLen), "end", final);
     }
   };
-  const handleProps = (h: "start" | "end") => ({
-    role: "slider" as const,
-    tabIndex: 0,
-    "aria-label": h === "start" ? t.editor.handleStart : t.editor.handleEnd,
-    "aria-valuemin": h === "start" ? limits.startMin : limits.endMin,
-    "aria-valuemax": h === "start" ? limits.startMax : limits.endMax,
-    "aria-valuenow": h === "start" ? start : end,
-    "aria-valuetext": formatClock(h === "start" ? start : end),
-    onPointerDown: (e: React.PointerEvent) => {
-      e.stopPropagation();
-      drag.current = h;
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    },
-    onPointerMove: (e: React.PointerEvent) => drag.current && move(e.clientX, false),
-    onPointerUp: (e: React.PointerEvent) => {
-      if (drag.current) move(e.clientX, true);
-      drag.current = null;
-    },
-    // ←/→ на ручке — к соседнему слову (не плейхед).
-    onKeyDown: (e: React.KeyboardEvent) => {
-      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-      e.preventDefault();
-      e.stopPropagation();
-      const dir = e.key === "ArrowRight" ? 1 : -1;
-      const cur = h === "start" ? start : end;
-      const next =
-        dir > 0
-          ? words.find((w) => (h === "start" ? w.start - PAD_START : w.end + PAD_END) > cur + 0.01)
-          : [...words]
-              .reverse()
-              .find((w) => (h === "start" ? w.start - PAD_START : w.end + PAD_END) < cur - 0.01);
-      if (!next) return;
-      const tt = h === "start" ? next.start : next.end;
-      if (h === "start") onDrag(snapLocal(words, tt, "start")?.t ?? cur, end, "start", true);
-      else onDrag(start, snapLocal(words, tt + 0.001, "end")?.t ?? cur, "end", true);
-    },
-  });
+  /** ←/→ на ручке — к соседнему слову (не плейхед). */
+  const stepHandle = (h: "start" | "end", dir: 1 | -1) => {
+    const cur = h === "start" ? start : end;
+    const edge = (w: EditorWord) => (h === "start" ? w.start - PAD_START : w.end + PAD_END);
+    const next =
+      dir > 0
+        ? words.find((w) => edge(w) > cur + 0.01)
+        : [...words].reverse().find((w) => edge(w) < cur - 0.01);
+    if (!next) return;
+    if (h === "start") onDrag(snapLocal(words, next.start, "start")?.t ?? cur, end, "start", true);
+    else onDrag(start, snapLocal(words, next.end + 0.001, "end")?.t ?? cur, "end", true);
+  };
 
   // Подписи слов — где помещаются.
-  let lastX = -Infinity;
-  const labels = words.map((w) => {
+  const labels: { w: EditorWord; x: number; show: boolean }[] = [];
+  let lastEnd = -Infinity;
+  for (const w of words) {
     const x = px(w.start);
-    const show = x > lastX + 4 && x >= 0 && x < width;
-    if (show) lastX = x + w.w.length * 6.2;
-    return { w, x, show };
-  });
+    const show = x > lastEnd + 4 && x >= 0 && x < width;
+    if (show) lastEnd = x + w.w.length * 6.2;
+    labels.push({ w, x, show });
+  }
 
   const len = end - start;
   const lenWarn =
@@ -256,15 +197,33 @@ export function Trimmer({
           className="bg-accent-500/20 border-accent-400 pointer-events-none absolute inset-y-0 border-x-2"
           style={{ left: px(start), width: px(end) - px(start) }}
         />
-        <div
-          {...handleProps("start")}
-          className="bg-accent-400 focus-visible:outline-accent-300 absolute inset-y-0 w-2.5 -translate-x-1/2 cursor-ew-resize rounded-sm focus-visible:outline-2"
-          style={{ left: px(start) }}
+        <TrimHandle
+          h="start"
+          x={px(start)}
+          value={start}
+          min={limits.startMin}
+          max={limits.startMax}
+          dragging={dragging === "start"}
+          onStart={() => setDragging("start")}
+          onMove={(cx, final) => {
+            if (final) setDragging(null);
+            move("start", cx, final);
+          }}
+          onStep={(d) => stepHandle("start", d)}
         />
-        <div
-          {...handleProps("end")}
-          className="bg-accent-400 focus-visible:outline-accent-300 absolute inset-y-0 w-2.5 -translate-x-1/2 cursor-ew-resize rounded-sm focus-visible:outline-2"
-          style={{ left: px(end) }}
+        <TrimHandle
+          h="end"
+          x={px(end)}
+          value={end}
+          min={limits.endMin}
+          max={limits.endMax}
+          dragging={dragging === "end"}
+          onStart={() => setDragging("end")}
+          onMove={(cx, final) => {
+            if (final) setDragging(null);
+            move("end", cx, final);
+          }}
+          onStep={(d) => stepHandle("end", d)}
         />
         <div
           ref={head}
@@ -284,5 +243,55 @@ export function Trimmer({
         <span className="ml-auto">{t.editor.trimKeys}</span>
       </div>
     </div>
+  );
+}
+
+/** Ручка обрезки: тянется указателем, ←/→ — к соседнему слову. */
+function TrimHandle({
+  h,
+  x,
+  value,
+  min,
+  max,
+  dragging,
+  onStart,
+  onMove,
+  onStep,
+}: {
+  h: "start" | "end";
+  x: number;
+  value: number;
+  min: number;
+  max: number;
+  dragging: boolean;
+  onStart: () => void;
+  onMove: (clientX: number, final: boolean) => void;
+  onStep: (dir: 1 | -1) => void;
+}) {
+  return (
+    <div
+      role="slider"
+      tabIndex={0}
+      aria-label={h === "start" ? t.editor.handleStart : t.editor.handleEnd}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={value}
+      aria-valuetext={formatClock(value)}
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        onStart();
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => dragging && onMove(e.clientX, false)}
+      onPointerUp={(e) => dragging && onMove(e.clientX, true)}
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        e.stopPropagation();
+        onStep(e.key === "ArrowRight" ? 1 : -1);
+      }}
+      className="bg-accent-400 focus-visible:outline-accent-300 absolute inset-y-0 w-2.5 -translate-x-1/2 cursor-ew-resize rounded-sm focus-visible:outline-2"
+      style={{ left: x }}
+    />
   );
 }

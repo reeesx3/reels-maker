@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ApiKeysDialog } from "../components/ApiKeysDialog";
-import { cardState, ClipCard } from "../components/clips/ClipCard";
-import { StyleSample, styleName, useStyles } from "../components/common";
+import { cardState } from "../components/clips/cardState";
+import { ClipCard } from "../components/clips/ClipCard";
+import { StyleSample } from "../components/common";
 import { ClipEditor } from "../components/editor/ClipEditor";
 import { TranscriptPanel } from "../components/editor/TranscriptPanel";
 import { useHotkeys } from "../hooks/useHotkeys";
@@ -30,6 +31,7 @@ import {
 } from "../lib/ipc";
 import { anyKeySet, fileName } from "../lib/jobs";
 import { t } from "../lib/strings";
+import { styleName, useStyles } from "../lib/styles";
 import { useAppStore } from "../store/app";
 import { toast } from "../store/toasts";
 import { Alert, Button, Confirm, EmptyState, Kbd, Menu } from "../ui";
@@ -582,6 +584,7 @@ export function Clips() {
         <TranscriptPanel
           jobId={job.jobId}
           clips={items}
+          jobStyle={job.options.subtitleStyle as SubtitleChoice}
           onClose={() => setAdding(false)}
           onAdded={(id) => {
             setAdding(false);
