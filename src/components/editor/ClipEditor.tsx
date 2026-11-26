@@ -322,7 +322,7 @@ export function ClipEditor({
     };
   }, [data, draft, layout]);
 
-  const playerH = Math.max(300, Math.min(560, size.h - 330));
+  const playerH = Math.max(280, Math.min(600, size.h - 400));
   const fullW = Math.min(size.w - 560, 900);
   const blur = preview?.crop.blur ?? false;
 
@@ -372,132 +372,133 @@ export function ClipEditor({
         {!error && !data && <p className="text-muted p-6">{t.app.loading}</p>}
 
         {data && draft && layout && (
-          <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(20rem,1fr)] gap-5 overflow-auto px-5 py-4">
-            <section className="flex flex-col items-center gap-2">
-              {proxy && preview ? (
-                <ProxyPlayer
-                  source={data.source}
-                  blurParams={data.crop.blur}
-                  proxy={proxy}
-                  preview={preview}
-                  view={view}
-                  height={playerH}
-                  fullWidth={fullW}
-                  apiRef={api}
-                  onFrame={(tv) => {
-                    lastTv.current = tv;
-                    playhead.current?.(tv);
-                    const tt = tv - layout.start;
-                    const li = layout.lines.findIndex((l) => tt >= l.start && tt < l.end);
-                    if (li !== line) setLine(li);
-                    const sc = sceneAt(data.cuts, layout.start, layout.end, tv);
-                    if (!scene || sc.from !== scene.from || sc.to !== scene.to) setScene(sc);
-                  }}
-                  onRectDrag={blur ? undefined : onRectDrag}
-                />
-              ) : (
-                <div
-                  className="text-muted flex flex-col items-center justify-center gap-2 rounded-lg bg-black p-4 text-center text-sm"
-                  style={{ width: (playerH * 9) / 16, height: playerH }}
-                >
-                  {proxyError ? (
-                    <span className="text-red-200">{t.editor.previewFailed(proxyError)}</span>
-                  ) : (
-                    <>
-                      <Spinner className="size-6" />
-                      {t.editor.preparing}
-                    </>
-                  )}
-                </div>
-              )}
-              <Segmented
-                value={view}
-                options={[
-                  { value: "916", label: t.editor.view916 },
-                  { value: "full", label: t.editor.viewFull },
-                ]}
-                onChange={setView}
-                label={t.editor.crop}
-                size="sm"
-              />
-              <p className="text-dim max-w-xs text-center text-[11px]">{t.editor.approx}</p>
-            </section>
-
-            <section className="flex min-w-0 flex-col gap-4">
-              <div>
-                <h3 className="text-dim mb-1.5 text-[11px] tracking-wide uppercase">
-                  {t.editor.text}
-                </h3>
-                <SubtitleEditor
-                  layout={layout}
-                  transcript={data.words}
-                  currentLine={line}
-                  onSeek={(tv) => api.current?.seek(tv)}
-                  onEdit={(from, to, text) =>
-                    run(relayout({ ...draft, words: layout.words }, { from, to, text }))
-                  }
-                />
-                <p className="text-dim mt-1 text-[11px]">{t.editor.textHint}</p>
-              </div>
-              <div>
-                <h3 className="text-dim mb-1.5 text-[11px] tracking-wide uppercase">
-                  {t.editor.style}
-                </h3>
-                <StylePicker
-                  value={draft.style}
-                  jobStyle={data.jobStyle}
-                  onChange={(style) => run(relayout({ ...draft, style }))}
-                  label={t.editor.style}
-                />
-              </div>
-              <div className="flex flex-col gap-2">
-                <h3 className="text-dim text-[11px] tracking-wide uppercase">{t.editor.crop}</h3>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(20rem,1fr)] gap-5 overflow-auto px-5 pt-4 pb-2">
+              <section className="flex flex-col items-center gap-2">
+                {proxy && preview ? (
+                  <ProxyPlayer
+                    source={data.source}
+                    blurParams={data.crop.blur}
+                    proxy={proxy}
+                    preview={preview}
+                    view={view}
+                    height={playerH}
+                    fullWidth={fullW}
+                    apiRef={api}
+                    onFrame={(tv) => {
+                      lastTv.current = tv;
+                      playhead.current?.(tv);
+                      const tt = tv - layout.start;
+                      const li = layout.lines.findIndex((l) => tt >= l.start && tt < l.end);
+                      if (li !== line) setLine(li);
+                      const sc = sceneAt(data.cuts, layout.start, layout.end, tv);
+                      if (!scene || sc.from !== scene.from || sc.to !== scene.to) setScene(sc);
+                    }}
+                    onRectDrag={blur ? undefined : onRectDrag}
+                  />
+                ) : (
+                  <div
+                    className="text-muted flex flex-col items-center justify-center gap-2 rounded-lg bg-black p-4 text-center text-sm"
+                    style={{ width: (playerH * 9) / 16, height: playerH }}
+                  >
+                    {proxyError ? (
+                      <span className="text-red-200">{t.editor.previewFailed(proxyError)}</span>
+                    ) : (
+                      <>
+                        <Spinner className="size-6" />
+                        {t.editor.preparing}
+                      </>
+                    )}
+                  </div>
+                )}
                 <Segmented
-                  value={draft.crop}
-                  options={CROP_OPTIONS}
-                  onChange={(crop) => setDraft({ ...draft, crop })}
+                  value={view}
+                  options={[
+                    { value: "916", label: t.editor.view916 },
+                    { value: "full", label: t.editor.viewFull },
+                  ]}
+                  onChange={setView}
                   label={t.editor.crop}
                   size="sm"
                 />
-                {blur ? (
-                  <p className="text-dim text-[11px]">{t.editor.blurNoShift}</p>
-                ) : view === "full" ? (
-                  <div className="text-muted flex flex-wrap items-center gap-2 text-xs">
-                    <span>{t.editor.shiftScope}</span>
-                    <Segmented
-                      value={scope}
-                      options={[
-                        {
-                          value: "scene",
-                          label: scene
-                            ? t.editor.shiftScene(
-                                formatClock(scene.from - layout.start),
-                                formatClock(scene.to - layout.start),
-                              )
-                            : t.editor.shiftClip,
-                        },
-                        { value: "clip", label: t.editor.shiftClip },
-                      ]}
-                      onChange={setScope}
-                      label={t.editor.shiftScope}
-                      size="sm"
-                    />
-                    {(draft.overrides.length > 0 || draft.cropX != null) && (
-                      <Button
-                        size="sm"
-                        onClick={() => setDraft({ ...draft, overrides: [], cropX: null })}
-                      >
-                        {t.editor.shiftReset}
-                      </Button>
-                    )}
-                  </div>
-                ) : (
-                  <p className="text-dim text-[11px]">{t.editor.cropHint}</p>
-                )}
-              </div>
-            </section>
+                <p className="text-dim max-w-xs text-center text-[11px]">{t.editor.approx}</p>
+              </section>
 
-            <section className="col-span-2 flex flex-col gap-1.5">
+              <section className="flex min-w-0 flex-col gap-4">
+                <div>
+                  <h3 className="text-dim mb-1.5 text-[11px] tracking-wide uppercase">
+                    {t.editor.text}
+                  </h3>
+                  <SubtitleEditor
+                    layout={layout}
+                    transcript={data.words}
+                    currentLine={line}
+                    onSeek={(tv) => api.current?.seek(tv)}
+                    onEdit={(from, to, text) =>
+                      run(relayout({ ...draft, words: layout.words }, { from, to, text }))
+                    }
+                  />
+                  <p className="text-dim mt-1 text-[11px]">{t.editor.textHint}</p>
+                </div>
+                <div>
+                  <h3 className="text-dim mb-1.5 text-[11px] tracking-wide uppercase">
+                    {t.editor.style}
+                  </h3>
+                  <StylePicker
+                    value={draft.style}
+                    jobStyle={data.jobStyle}
+                    onChange={(style) => run(relayout({ ...draft, style }))}
+                    label={t.editor.style}
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <h3 className="text-dim text-[11px] tracking-wide uppercase">{t.editor.crop}</h3>
+                  <Segmented
+                    value={draft.crop}
+                    options={CROP_OPTIONS}
+                    onChange={(crop) => setDraft({ ...draft, crop })}
+                    label={t.editor.crop}
+                    size="sm"
+                  />
+                  {blur ? (
+                    <p className="text-dim text-[11px]">{t.editor.blurNoShift}</p>
+                  ) : view === "full" ? (
+                    <div className="text-muted flex flex-wrap items-center gap-2 text-xs">
+                      <span>{t.editor.shiftScope}</span>
+                      <Segmented
+                        value={scope}
+                        options={[
+                          {
+                            value: "scene",
+                            label: scene
+                              ? t.editor.shiftScene(
+                                  formatClock(scene.from - layout.start),
+                                  formatClock(scene.to - layout.start),
+                                )
+                              : t.editor.shiftClip,
+                          },
+                          { value: "clip", label: t.editor.shiftClip },
+                        ]}
+                        onChange={setScope}
+                        label={t.editor.shiftScope}
+                        size="sm"
+                      />
+                      {(draft.overrides.length > 0 || draft.cropX != null) && (
+                        <Button
+                          size="sm"
+                          onClick={() => setDraft({ ...draft, overrides: [], cropX: null })}
+                        >
+                          {t.editor.shiftReset}
+                        </Button>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-dim text-[11px]">{t.editor.cropHint}</p>
+                  )}
+                </div>
+              </section>
+            </div>
+            <section className="border-line flex flex-col gap-1.5 border-t px-5 pt-2 pb-1">
               <Trimmer
                 words={data.words}
                 limits={data.limits}

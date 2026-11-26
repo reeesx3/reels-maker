@@ -77,7 +77,7 @@ export function ClipCard({
       case "noRender":
         return { tone: "err", text: t.clips.statusError(st.why || t.clips.statusNoRender) };
       case "stale":
-        return { tone: "warn", text: t.clips.statusStale };
+        return { tone: "warn", text: item.exported ? t.clips.statusStale : t.clips.statusNoCopy };
       case "ready":
         return { tone: "ok", text: t.clips.statusReady };
     }

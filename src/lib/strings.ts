@@ -140,6 +140,7 @@ const ru = {
     statusNotApplied: "Правка не применена",
     statusError: (why: string) => `Ошибка — ${why}`,
     statusStale: "Копия устарела",
+    statusNoCopy: "Нет копии в папке",
     statusNoRender: "Ролика нет",
     errorKept: "Прежний ролик не изменился.",
     score: (n: number) => `оценка ${n}`,
@@ -170,7 +171,8 @@ const ru = {
         own > 0 ? `${edited > 0 ? " и " : ""}добавленные клипы (${own})` : "",
       ].join("") + " будут потеряны. Моменты выберутся заново.",
     retryAiYes: "Повторить с AI",
-    updating: (n: number) => `Обновляются ${plural(n, CLIPS)}`,
+    updating: (n: number) =>
+      `${n % 10 === 1 && n % 100 !== 11 ? "Обновляется" : "Обновляются"} ${plural(n, CLIPS)}`,
     cancelAll: "Отменить все",
   },
   editor: {
