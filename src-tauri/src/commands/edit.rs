@@ -358,7 +358,9 @@ pub async fn ensure_proxy_range(
         cancel: crate::sidecar::CancellationToken::new(),
         low_priority: false,
     };
-    let proxy = ensure(&locks, &job_id, &pj).await.map_err(|e| e.to_string())?;
+    let proxy = ensure(&locks, &job_id, &pj)
+        .await
+        .map_err(|e| e.to_string())?;
     let f = &data.frame;
     Ok(RangePreview {
         proxy,
