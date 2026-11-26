@@ -157,6 +157,20 @@ pub fn source_missing(path: &str) -> String {
     )
 }
 
+/// Что не так с исходником — для правки роликов (этап 9): текст без «Повторить».
+pub fn edit_source_problem(state: &JobState) -> Option<String> {
+    source_problem(state).map(|(_, code)| match code {
+        FailureCode::SourceChanged => format!(
+            "Исходный файл {} изменился — править ролики этой задачи нельзя. Обработайте видео заново.",
+            state.source_path
+        ),
+        _ => format!(
+            "Для правки нужен исходный файл: {} — он перемещён или удалён. Верните его на место (или подключите диск).",
+            state.source_path
+        ),
+    })
+}
+
 /// Что не так с исходником: `None` — на месте и не изменился.
 pub fn source_problem(state: &JobState) -> Option<(String, FailureCode)> {
     match fingerprint(Path::new(&state.source_path)) {

@@ -77,7 +77,7 @@ const ru = {
     title: "Обработка",
     remaining: (eta: string) => `осталось ${eta}`,
     totalLeft: (eta: string) => `Осталось ${eta}`,
-    approx: (eta: string) => `≈ ${eta}`,
+    approx: (eta: string) => eta,
     took: (s: string) => s,
     created: (when: string) => `Начата ${when}`,
     minimize: "Можно свернуть окно — по окончании кнопка на панели задач замигает.",
@@ -105,8 +105,7 @@ const ru = {
     copying: "Копирую…",
     styleAll: "Стиль для всех",
     styleAllTitle: (style: string) => `Сделать все ролики стилем «${style}»?`,
-    styleAllText: (n: number) =>
-      `Перерендерится ${plural(n, CLIPS)}; копии в папке обновятся сами.`,
+    styleAllText: (n: number) => `Роликов к перерендеру: ${n}. Копии в папке обновятся сами.`,
     styleAllNothing: "У всех роликов уже этот стиль.",
     addClip: "＋ Добавить клип",
     edit: "Править",

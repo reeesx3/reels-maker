@@ -859,7 +859,7 @@ impl JobManager {
         };
         let log = Arc::new(JobLog::open(&dir));
         log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: применение правки"));
-        if let Some((message, _)) = source_problem(&job) {
+        if let Some(message) = store::edit_source_problem(&job) {
             log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: {message}"));
             self.clip_event(job_id, clip_id, ClipPhase::Error, 0.0, Some(message), None);
             return;

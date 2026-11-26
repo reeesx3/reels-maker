@@ -178,7 +178,7 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
             });
         }
     }
-    let source_problem = super::store::source_problem(&job).map(|(m, _)| m);
+    let source_problem = super::store::edit_source_problem(&job);
     JobResult {
         job,
         clips,
