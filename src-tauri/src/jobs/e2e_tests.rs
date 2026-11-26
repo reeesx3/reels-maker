@@ -1,6 +1,7 @@
 //! Сквозной тест MVP: `Pipeline::standard` (настоящие ffmpeg и whisper-cli) + экспорт в
 //! папку пользователя, затем «Повторить с AI» (с этапа `highlights`) и повторный экспорт
-//! в ту же папку.
+//! в ту же папку. Этап 9: правка текста и стиля первого ролика → перерендер только его →
+//! копия в папке обновилась под тем же номером.
 //!
 //! Нужны бинарники (`scripts/fetch-ffmpeg.ps1`, `scripts/build-whisper.ps1`), модель
 //! `REELS_TEST_MODEL` (по умолчанию `base`) в папке моделей приложения и эталон речи
@@ -17,16 +18,22 @@ use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use super::events::MemEvents;
+use super::rerender::ClipPhase;
 use super::*;
+use crate::clips::apply::{ApplyDeps, Rerenderer};
+use crate::clips::normalize::{self, ClipPatch, EditCtx};
+use crate::clips::text;
 use crate::export::manifest;
 use crate::hw::{HwInfo, HwProvider};
 use crate::models::ModelManager;
 use crate::pipeline::facetrack::model::{ClipCrop, FaceBox};
+use crate::pipeline::facetrack::params::FacetrackParams;
 use crate::pipeline::facetrack::source::fake::{Behavior, FakeFaceSource};
 use crate::pipeline::facetrack::stage::{FacetrackDebug, FacetrackDeps};
 use crate::pipeline::highlights::HighlightDeps;
 use crate::pipeline::highlights::params::HighlightParams;
 use crate::pipeline::highlights::run::{Force, LlmSettings, Session};
+use crate::pipeline::highlights::select::ClipsFile;
 use crate::pipeline::render::graph::Rate;
 use crate::pipeline::render::params::RenderParams;
 use crate::pipeline::render::verify::{VerifySpec, verify_file};
@@ -34,7 +41,7 @@ use crate::pipeline::render::{RenderDebug, RenderDeps};
 use crate::pipeline::subtitles::SubtitleDeps;
 use crate::pipeline::subtitles::params::SubtitleParams;
 use crate::pipeline::transcribe::backend::GpuStateStore;
-use crate::pipeline::transcribe::{TranscribeDeps, WATCHDOG};
+use crate::pipeline::transcribe::{TRANSCRIPT_FILE, TranscribeDeps, Transcript, WATCHDOG};
 use crate::settings::{ApiKeys, MemKeyStore};
 use crate::sidecar::{RunOptions, Sidecar};
 use crate::test_util::{TempDir, sidecars};
@@ -121,6 +128,12 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
     );
     llm.force = Some(Force::Heuristic);
     let fonts = crate::pipeline::subtitles::fonts::repo_fonts_dir();
+    let render_deps = |hw: Arc<dyn HwProvider>| RenderDeps {
+        hw,
+        fonts_dir: fonts.clone(),
+        params: RenderParams::default(),
+        debug: RenderDebug::default(),
+    };
     // «Лицо» слева от центра на всех кадрах: все клипы — трек.
     let faces = FakeFaceSource::new(
         Behavior::Answer,
@@ -156,7 +169,7 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
             params: HighlightParams::default(),
         },
         FacetrackDeps {
-            source: faces,
+            source: faces.clone(),
             params: Default::default(),
             debug: FacetrackDebug::default(),
         },
@@ -164,13 +177,16 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
             fonts_dir: fonts.clone(),
             params: SubtitleParams::default(),
         },
-        RenderDeps {
-            hw,
-            fonts_dir: fonts,
-            params: RenderParams::default(),
-            debug: RenderDebug::default(),
-        },
+        render_deps(hw.clone()),
     );
+    let rerenderer = Arc::new(Rerenderer::new(ApplyDeps {
+        render: render_deps(hw),
+        faces,
+        facetrack: FacetrackParams::default(),
+        facetrack_debug: FacetrackDebug::default(),
+        subtitles: SubtitleParams::default(),
+        debug: Default::default(),
+    }));
     let events = Arc::new(MemEvents::default());
     let m = JobManager::with_hooks(
         JobStore::new(tmp.join("jobs")),
@@ -184,7 +200,7 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
                 fail: false,
             })),
             run_info: None,
-            rerender: None,
+            rerender: Some(rerenderer),
             after_done: None,
         },
     );
@@ -355,6 +371,86 @@ async fn standard_pipeline_with_export_and_reexport() {
         "{:?}",
         second.files
     );
+
+    // Этап 9: правка текста и стиля первого ролика — перерендер только его, копия
+    // обновилась под тем же именем, остальные копии не тронуты.
+    let dir = m.job_dir(&job.job_id).unwrap();
+    let transcript: Transcript =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(TRANSCRIPT_FILE)).unwrap()).unwrap();
+    let mtimes = |info: &manifest::ExportInfo| -> HashMap<String, std::time::SystemTime> {
+        info.files
+            .iter()
+            .map(|f| {
+                let t = std::fs::metadata(&f.path).unwrap().modified().unwrap();
+                (f.clip_id.clone(), t)
+            })
+            .collect()
+    };
+    let before = mtimes(&second);
+    let first_id = second.files[0].clip_id.clone();
+    let t0 = Instant::now();
+    m.edit_clips(&job.job_id, |_, job, clips| {
+        let ctx = EditCtx {
+            words: &transcript.words,
+            duration: transcript.duration,
+            job_style: &job.options.subtitle_style,
+            job_crop: job.options.crop,
+            max_x: 1280.0 - 404.0,
+            params: &HighlightParams::default(),
+        };
+        let c = clips.clips.iter_mut().find(|c| c.id == first_id).unwrap();
+        let mut w = text::from_transcript(&transcript.words, c.start_word, c.end_word);
+        w[0].w = "ПРАВКА".into();
+        let patch = ClipPatch {
+            words: Some(w),
+            subtitle_style: Some("box".into()),
+            ..Default::default()
+        };
+        *c = normalize::apply(c, &patch, &ctx)?;
+        Ok(())
+    })
+    .unwrap();
+    m.rerender_clips(&job.job_id, vec![first_id.clone()])
+        .unwrap();
+    let state = wait_done(&m, &job.job_id).await;
+    assert_eq!(state.status, JobStatus::Done);
+    eprintln!(
+        "перерендер одного ролика: {:.1} с",
+        t0.elapsed().as_secs_f64()
+    );
+    assert_eq!(
+        m.rerender_status(&job.job_id)
+            .get(&first_id)
+            .map(|e| e.phase),
+        Some(ClipPhase::Done)
+    );
+    let clips: ClipsFile =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("clips.json")).unwrap()).unwrap();
+    let edited_clip = clips.clips.iter().find(|c| c.id == first_id).unwrap();
+    assert_eq!(edited_clip.rev, 1);
+    let third = check_export(&m, &job.job_id).await;
+    assert_eq!(third.dir, second.dir, "та же папка");
+    let after = mtimes(&third);
+    for f in &third.files {
+        let path = second
+            .files
+            .iter()
+            .find(|g| g.clip_id == f.clip_id)
+            .map(|g| g.path.clone());
+        assert_eq!(Some(f.path.clone()), path, "номер и имя копии не меняются");
+        if f.clip_id == first_id {
+            assert_eq!(f.rev, 1);
+            assert_ne!(before[&f.clip_id], after[&f.clip_id], "копия обновилась");
+        } else {
+            assert_eq!(f.rev, 0);
+            assert_eq!(
+                before[&f.clip_id], after[&f.clip_id],
+                "чужая копия не тронута"
+            );
+        }
+    }
+    let ass = std::fs::read_to_string(dir.join("subs").join(format!("{first_id}.ass"))).unwrap();
+    assert!(ass.contains("ПРАВКА"), "текст правки в субтитрах");
 }
 
 use std::io::Write as _;
