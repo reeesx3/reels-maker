@@ -201,7 +201,7 @@ export function ClipEditor({
       : null;
 
   const apply = async () => {
-    if (!draft || !base || blocked || saving) return;
+    if (!draft || !base || blocked || saving || !(dirty || pending)) return;
     setSaving(true);
     try {
       const patch = patchOf(draft, base);
