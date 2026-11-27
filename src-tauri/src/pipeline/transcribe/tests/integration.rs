@@ -48,17 +48,18 @@ async fn hw_info() -> HwInfo {
     info
 }
 
-struct Setup {
+pub(super) struct Setup {
     hw: HwInfo,
     models_dir: PathBuf,
     base_urls: Vec<String>,
     force_gpu: bool,
     break_gpu: bool,
     gpu_state: PathBuf,
+    pub(super) turbo: Option<crate::pipeline::transcribe::groq::TurboDeps>,
 }
 
 impl Setup {
-    async fn new(tmp: &TempDir) -> Self {
+    pub(super) async fn new(tmp: &TempDir) -> Self {
         Self {
             hw: hw_info().await,
             models_dir: app_models_dir(),
@@ -66,10 +67,11 @@ impl Setup {
             force_gpu: false,
             break_gpu: false,
             gpu_state: tmp.path().join(GPU_STATE_FILE),
+            turbo: None,
         }
     }
 
-    fn stage(&self) -> TranscribeStage {
+    pub(super) fn stage(&self) -> TranscribeStage {
         TranscribeStage::new(TranscribeDeps {
             hw: Arc::new(FixedHw(self.hw.clone())),
             models: Arc::new(ModelManager::new(
@@ -82,6 +84,7 @@ impl Setup {
             use_vad: true,
             force_gpu: self.force_gpu,
             break_gpu: self.break_gpu,
+            turbo: self.turbo.clone(),
         })
     }
 }
@@ -103,7 +106,7 @@ async fn ffmpeg(args: &[OsString]) {
 }
 
 /// mp4 из wav и цветного фона; звук сдвинут на `offset` с.
-async fn mp4_from_wav(wav: &Path, out: &Path, offset: f64) {
+pub(super) async fn mp4_from_wav(wav: &Path, out: &Path, offset: f64) {
     let secs = std::fs::metadata(wav).unwrap().len() as f64 / 32_000.0 + offset + 0.5;
     let color = format!("color=c=0x203040:s=640x360:r=25:d={secs:.2}");
     let off = format!("{offset}");
@@ -163,13 +166,13 @@ async fn run_pipeline(
     Ok(serde_json::from_str(&text).unwrap())
 }
 
-fn read_log(dir: &Path) -> String {
+pub(super) fn read_log(dir: &Path) -> String {
     std::fs::read_to_string(dir.join(LOG_FILE)).unwrap_or_default()
 }
 
 /// Для сравнения: без регистра и знаков; числительные эталона → цифры (whisper пишет
 /// «1, 2, 3»).
-fn norm(s: &str) -> String {
+pub(super) fn norm(s: &str) -> String {
     let w: String = s
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -214,7 +217,7 @@ struct TruthWord {
     t: f64,
 }
 
-fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
+pub(super) fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
     let dir = std::env::var_os("REELS_TTS_FIXTURE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tts-fixture"))
@@ -231,7 +234,7 @@ fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
 }
 
 /// Сопоставить слова по порядку: (Δ start для совпавших, сколько совпало).
-fn deltas(words: &[Word], truth: &[(String, f64)]) -> Vec<f64> {
+pub(super) fn deltas(words: &[Word], truth: &[(String, f64)]) -> Vec<f64> {
     let mut j = 0;
     let mut d = Vec::new();
     for w in words {
@@ -244,7 +247,7 @@ fn deltas(words: &[Word], truth: &[(String, f64)]) -> Vec<f64> {
     d
 }
 
-fn percentile(sorted: &[f64], q: f64) -> f64 {
+pub(super) fn percentile(sorted: &[f64], q: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * q).round() as usize]
 }
 

@@ -22,6 +22,7 @@
 
 pub mod backend;
 pub mod filter;
+pub mod groq;
 pub mod languages;
 #[cfg(any(debug_assertions, test))]
 pub mod srt;
@@ -73,6 +74,8 @@ pub const WATCHDOG: Duration = Duration::from_secs(180);
 pub enum BackendKind {
     Vulkan,
     Cpu,
+    /// «Турбо»: Groq `whisper-large-v3-turbo` в облаке (этап 10).
+    Groq,
 }
 
 /// `transcript.json`.
@@ -83,6 +86,9 @@ pub struct Transcript {
     pub model: String,
     pub backend: BackendKind,
     pub words: Vec<Word>,
+    /// Этап 10: почему «Турбо» не сработал и речь распознана на компьютере (язык задачи).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 /// Зависимости этапа (подменяются в тестах).
@@ -97,6 +103,8 @@ pub struct TranscribeDeps {
     pub force_gpu: bool,
     /// Только debug (`REELS_WHISPER_BREAK_GPU=1`): заведомо неверное устройство.
     pub break_gpu: bool,
+    /// «Турбо» (Groq); `None` — недоступен (откат «нет ключа»).
+    pub turbo: Option<groq::TurboDeps>,
 }
 
 impl TranscribeDeps {
@@ -694,7 +702,12 @@ impl StageRunner for TranscribeStage {
     }
 
     fn outputs(&self) -> Vec<String> {
-        vec![WHISPER_FILE.into(), TRANSCRIPT_FILE.into()]
+        vec![
+            WHISPER_FILE.into(),
+            TRANSCRIPT_FILE.into(),
+            groq::RAW_FILE.into(),
+            groq::TURBO_DIR.into(),
+        ]
     }
 
     fn run<'a>(&'a self, ctx: &'a StageCtx) -> StageFuture<'a> {
@@ -710,12 +723,87 @@ impl StageRunner for TranscribeStage {
 }
 
 impl TranscribeStage {
+    /// «Турбо». `Ok(None)` — готово, `transcript.json` записан; `Ok(Some(причина))` —
+    /// распознавать локально.
+    async fn turbo(&self, ctx: &StageCtx, duration: f64) -> Result<Option<String>, StageError> {
+        let l = ctx.lang();
+        let log = |text: &str| ctx.log.write(Some(Stage::Transcribe), text);
+        let started = Instant::now();
+        let outcome = match &self.deps.turbo {
+            Some(t) => groq::run(ctx, t, duration).await,
+            None => groq::Outcome::Fallback {
+                why: crate::i18n::transcribe::TurboWhy::NoKey,
+                detail: "turbo isn't configured".into(),
+            },
+        };
+        match outcome {
+            groq::Outcome::Cancelled => Err(StageError::Cancelled),
+            groq::Outcome::Fallback { why, detail } => {
+                let reason = crate::i18n::transcribe::turbo_fallback(l, why);
+                log(&format!(
+                    "turbo: fallback to local recognition after {:.1} s — {why:?}: {detail}",
+                    started.elapsed().as_secs_f64()
+                ));
+                Ok(Some(reason))
+            }
+            groq::Outcome::Done {
+                words,
+                language,
+                parts,
+                bytes,
+            } => {
+                let auto = ctx.job.options.language.trim().eq_ignore_ascii_case("auto");
+                let language = if auto {
+                    language.unwrap_or_else(|| "auto".into())
+                } else {
+                    ctx.job.options.language.trim().to_owned()
+                };
+                log(&format!(
+                    "result: model {} (Groq), language {language}, audio {duration:.1} s, \
+                     recognition {:.1} s, parts {parts}, sent {bytes} bytes, words {}",
+                    groq::MODEL_ID,
+                    started.elapsed().as_secs_f64(),
+                    words.len()
+                ));
+                let transcript = Transcript {
+                    language,
+                    duration: (duration * 1000.0).round() / 1000.0,
+                    model: groq::MODEL_ID.to_owned(),
+                    backend: BackendKind::Groq,
+                    words,
+                    fallback_reason: None,
+                };
+                let json = serde_json::to_vec_pretty(&transcript).map_err(|e| {
+                    StageError::with_detail(m::transcript_save_failed(l), e.to_string())
+                })?;
+                write_output(&ctx.dir.join(TRANSCRIPT_FILE), &json).map_err(|e| {
+                    StageError::with_detail(m::transcript_save_failed(l), e.to_string())
+                })?;
+                ctx.progress.report(100.0, Some(&m::turbo_parsing(l)));
+                Ok(None)
+            }
+        }
+    }
+
     async fn run_inner(&self, ctx: &StageCtx) -> Result<(), StageError> {
         let log = |text: &str| ctx.log.write(Some(Stage::Transcribe), text);
         let source = read_source(&ctx.dir, ctx.lang())?;
         let duration = source.duration_sec;
         if !ctx.dir.join(AUDIO_FILE).is_file() {
             return Err(StageError::failed(m::no_audio_file(ctx.lang())));
+        }
+
+        // «Турбо»: Groq в облаке; любой сбой — локально, с причиной в transcript.json.
+        let mut fallback_reason = None;
+        if ctx.job.options.transcription == crate::settings::TranscriptionMode::Turbo {
+            match self.turbo(ctx, duration).await? {
+                Some(reason) => {
+                    fallback_reason = Some(reason);
+                    let _ = remove_any(&ctx.dir.join(groq::TURBO_DIR));
+                    ctx.progress.new_phase();
+                }
+                None => return Ok(()),
+            }
         }
 
         let (hw, hw_key) = self.deps.hw.hw().await;
@@ -822,6 +910,7 @@ impl TranscribeStage {
             model: spec.id.to_owned(),
             backend: backend_kind,
             words: parsed.words,
+            fallback_reason,
         };
         let json = serde_json::to_vec_pretty(&transcript).map_err(|e| {
             StageError::with_detail(m::transcript_save_failed(ctx.lang()), e.to_string())

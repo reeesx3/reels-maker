@@ -146,6 +146,7 @@ fn transcript_shape() {
             end: 0.5,
             p: 0.9,
         }],
+        fallback_reason: None,
     };
     let v = serde_json::to_value(&t).unwrap();
     assert_eq!(v["backend"], "vulkan");
@@ -156,3 +157,4 @@ fn transcript_shape() {
 
 #[cfg(test)]
 mod integration;
+mod turbo;

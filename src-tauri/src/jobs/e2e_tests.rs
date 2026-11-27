@@ -163,6 +163,7 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
             use_vad: true,
             force_gpu: false,
             break_gpu: false,
+            turbo: None,
         },
         HighlightDeps {
             llm,

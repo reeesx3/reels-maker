@@ -22,11 +22,15 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-dialog = "2"
 tokio = { version = "1", features = ["process", "time", "macros", "io-util", "sync", "rt", "fs"] }
-tokio-util = "0.7"
+# io — ReaderStream для тела запроса «Турбо».
+tokio-util = { version = "0.7", features = ["io"] }
 # Загрузка моделей whisper. TLS — native-tls (на Windows это Schannel: корневые сертификаты
 # из хранилища Windows, в том числе корпоративные); system-proxy — системный прокси из
 # реестра. HTTP/2 и прочие возможности по умолчанию не нужны.
-reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy"] }
+# stream — тело запроса «Турбо» потоком (прогресс отправки и отмена); новых крейтов не
+# добавляет (futures-util, tokio-util уже в дереве). multipart собираем сами: feature
+# `multipart` тянет mime_guess.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "stream"] }
 # 0.10 уже приходит через Tauri — вторая копия не нужна.
 sha2 = "0.10"
 sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }

@@ -210,6 +210,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 use_vad: true,
                 force_gpu,
                 break_gpu,
+                turbo: Some(pipeline::transcribe::groq::TurboDeps::from_env(llm.clone())),
             },
             HighlightDeps {
                 llm: llm.clone(),

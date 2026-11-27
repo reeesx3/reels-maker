@@ -136,6 +136,7 @@ async fn fixture(tag: &str, debug: ApplyDebug) -> Fx {
             use_vad: true,
             force_gpu: false,
             break_gpu: false,
+            turbo: None,
         },
         HighlightDeps {
             llm,
