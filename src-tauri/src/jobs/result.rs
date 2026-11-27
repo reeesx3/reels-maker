@@ -84,9 +84,13 @@ pub struct JobResult {
     pub export: Option<ExportInfo>,
     /// Пусто, если нет `clips.json` или `render.json`. Все клипы, включая скрытые.
     pub items: Vec<ResultItem>,
-    /// Исходник пропал или изменился (по-русски): править ролики нельзя.
+    /// Исходник пропал или изменился (язык интерфейса): править ролики нельзя.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_problem: Option<String>,
+    /// Этап 10: «Турбо» не сработал — речь распознана на компьютере
+    /// (`transcript.json.fallbackReason`, язык задачи).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript_fallback: Option<String>,
 }
 
 /// Копия названа по текущему заголовку (без учёта « (2)» при совпадении имён).
@@ -179,6 +183,11 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
         }
     }
     let source_problem = super::store::edit_source_problem(&job, crate::i18n::ui_lang());
+    let transcript_fallback =
+        std::fs::read_to_string(dir.join(crate::pipeline::transcribe::TRANSCRIPT_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("fallbackReason")?.as_str().map(str::to_owned));
     JobResult {
         job,
         clips,
@@ -186,6 +195,7 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
         export,
         items,
         source_problem,
+        transcript_fallback,
     }
 }
 

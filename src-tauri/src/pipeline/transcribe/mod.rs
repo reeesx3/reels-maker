@@ -86,7 +86,11 @@ pub struct Transcript {
     pub backend: BackendKind,
     pub words: Vec<Word>,
     /// Этап 10: почему «Турбо» не сработал и речь распознана на компьютере (язык задачи).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "fallbackReason",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub fallback_reason: Option<String>,
 }
 
