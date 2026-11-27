@@ -20,6 +20,7 @@ use super::boundaries::{
 use super::params::{ClipSpan, HighlightParams};
 use super::schema::{first_words, truncate_chars};
 use super::select::{Candidate, ClipProvider};
+use crate::i18n::{Lang, highlights as m};
 use crate::pipeline::transcribe::words::Word;
 
 /// Слова-признаки хука (нормальная форма, RU/EN).
@@ -106,7 +107,8 @@ struct Window {
     end: f64,
     /// 0–1.
     quality: f64,
-    traits: Vec<&'static str>,
+    /// Признаки окна (текст — на языке задачи, см. `i18n::highlights::trait_*`).
+    traits: Vec<fn(Lang) -> &'static str>,
 }
 
 /// Медиана скорости речи (слов в секунду) по строкам-предложениям.
@@ -157,12 +159,12 @@ fn evaluate(
     let (start, end) = pad(words, s, e, duration, p);
     let n = e + 1 - s;
     let speech = words[e].end - words[s].start;
-    let mut traits = Vec::new();
+    let mut traits: Vec<fn(Lang) -> &'static str> = Vec::new();
 
     let rate = n as f64 / speech.max(0.1);
     let f_density = ((rate / rate_median.max(0.1) - 0.7) / 0.6).clamp(0.0, 1.0);
     if f_density > 0.7 {
-        traits.push("плотная речь");
+        traits.push(m::trait_dense);
     }
 
     let long_pauses = (s..e)
@@ -170,7 +172,7 @@ fn evaluate(
         .count();
     let f_pause = (1.0 - long_pauses as f64 * 0.34).max(0.0);
     if long_pauses == 0 {
-        traits.push("без долгих пауз");
+        traits.push(m::trait_no_pauses);
     }
 
     let fe = first_sentence_end(words, s, e);
@@ -178,25 +180,25 @@ fn evaluate(
     let mut f_hook: f64 = 0.0;
     if is_question(&words[fe].w) {
         f_hook += 0.45;
-        traits.push("вопрос в начале");
+        traits.push(m::trait_question);
     }
     if first
         .iter()
         .any(|w| w.w.chars().any(|c| c.is_ascii_digit()))
     {
         f_hook += 0.3;
-        traits.push("цифры в начале");
+        traits.push(m::trait_numbers);
     }
     if first.len() <= 8 && fe < e {
         f_hook += 0.2;
-        traits.push("короткая первая фраза");
+        traits.push(m::trait_short_first);
     }
     if first
         .iter()
         .any(|w| HOOK_WORDS.contains(&normalize(&w.w).as_str()))
     {
         f_hook += 0.35;
-        traits.push("цепляющие слова");
+        traits.push(m::trait_hook_words);
     }
     let f_hook = f_hook.min(1.0);
 
@@ -291,6 +293,7 @@ pub fn heuristic_candidates(
     span: ClipSpan,
     count: usize,
     p: &HighlightParams,
+    l: Lang,
 ) -> Vec<Candidate> {
     if words.is_empty() || count == 0 {
         return Vec::new();
@@ -341,9 +344,9 @@ pub fn heuristic_candidates(
             let score = (30.0 + (max - 30) as f64 * w.quality).round() as u32;
             let fe = first_sentence_end(words, w.s, w.e);
             let traits = if w.traits.is_empty() {
-                "законченный фрагмент речи".to_owned()
+                m::trait_complete(l).to_owned()
             } else {
-                w.traits.join(", ")
+                w.traits.iter().map(|t| t(l)).collect::<Vec<_>>().join(", ")
             };
             Candidate {
                 start_word: w.s,
@@ -351,10 +354,7 @@ pub fn heuristic_candidates(
                 title: truncate_chars(&first_words(words, w.s, w.e, 6), p.title_max_chars),
                 hook: truncate_chars(&first_words(words, w.s, fe, 40), p.hook_max_chars),
                 score: score.min(max),
-                reason: truncate_chars(
-                    &format!("Выбрано автоматически, без AI: {traits}"),
-                    p.reason_max_chars,
-                ),
+                reason: truncate_chars(&m::auto_reason(l, &traits), p.reason_max_chars),
                 provider: ClipProvider::Heuristic,
                 chunk: 0,
             }
@@ -374,8 +374,8 @@ mod tests {
         let p = HighlightParams::default();
         let w = sentences(120); // 10 мин
         let dur = w.last().unwrap().end + 0.5;
-        let a = heuristic_candidates(&w, dur, SPAN, 5, &p);
-        let b = heuristic_candidates(&w, dur, SPAN, 5, &p);
+        let a = heuristic_candidates(&w, dur, SPAN, 5, &p, Lang::Ru);
+        let b = heuristic_candidates(&w, dur, SPAN, 5, &p, Lang::Ru);
         assert_eq!(a, b);
         assert!(!a.is_empty());
         assert!(a.iter().all(|c| c.score <= 60 && c.score >= 30));
@@ -403,8 +403,8 @@ mod tests {
         b.push_str("конец.");
         let wa = words_from(&a, 0.4, 0.1, 0.0);
         let wb = words_from(&b, 0.4, 0.1, 0.0);
-        let ca = heuristic_candidates(&wa, 100.0, SPAN, 1, &p);
-        let cb = heuristic_candidates(&wb, 100.0, SPAN, 1, &p);
+        let ca = heuristic_candidates(&wa, 100.0, SPAN, 1, &p, Lang::Ru);
+        let cb = heuristic_candidates(&wb, 100.0, SPAN, 1, &p, Lang::Ru);
         assert!(
             ca[0].score > cb[0].score,
             "{} vs {}",
@@ -418,7 +418,7 @@ mod tests {
     fn works_without_punctuation() {
         let p = HighlightParams::default();
         let w = words_from(&"слово ".repeat(200), 0.4, 0.1, 0.0);
-        let c = heuristic_candidates(&w, 101.0, SPAN, 3, &p);
+        let c = heuristic_candidates(&w, 101.0, SPAN, 3, &p, Lang::Ru);
         assert!(!c.is_empty());
     }
 
@@ -427,7 +427,7 @@ mod tests {
         let p = HighlightParams::default();
         let w = sentences(240); // 20 мин
         let dur = w.last().unwrap().end + 0.5;
-        let c = heuristic_candidates(&w, dur, SPAN, 5, &p);
+        let c = heuristic_candidates(&w, dur, SPAN, 5, &p, Lang::Ru);
         let out = select(c, &w, dur, SPAN, 5, &p);
         let mut starts: Vec<f64> = out.clips.iter().map(|c| c.start).collect();
         starts.sort_by(|a, b| a.partial_cmp(b).unwrap());

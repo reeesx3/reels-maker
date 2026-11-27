@@ -258,6 +258,7 @@ async fn check_export(m: &JobManager, id: &str) -> manifest::ExportInfo {
                 * 1000.0
                 * 1.05) as u64,
             audio_rate: params.audio_rate,
+            lang: crate::i18n::Lang::Ru,
         };
         verify_file(&sidecars(), Path::new(copy), &spec, None)
             .await

@@ -5,6 +5,7 @@
 //! Кэш, а не выход этапа: `proxy/<clipId>.mp4` + `proxy/<clipId>.json`. Не совпали окно,
 //! отпечаток исходника или параметры — создаётся заново.
 
+use crate::i18n::{edit as m, ui_lang};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -338,7 +339,7 @@ pub enum ProxyError {
 impl std::fmt::Display for ProxyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Cancelled => f.write_str("Создание превью отменено"),
+            Self::Cancelled => f.write_str(&m::preview_cancelled(ui_lang())),
             Self::Failed(m) => f.write_str(m),
         }
     }
@@ -352,7 +353,7 @@ pub async fn create(job: &ProxyJob<'_>) -> Result<ProxyInfo, ProxyError> {
     let size = proxy_size(frame.src_w, frame.src_h, job.params.height);
     let dir = job.job_dir.join(PROXY_DIR);
     std::fs::create_dir_all(&dir)
-        .map_err(|e| ProxyError::Failed(format!("Не удалось создать папку превью: {e}")))?;
+        .map_err(|e| ProxyError::Failed(m::preview_dir_failed(ui_lang(), &e.to_string())))?;
     let out = proxy_file(job.job_dir, job.clip_id);
     let meta_path = meta_file(job.job_dir, job.clip_id);
     let _ = remove_any(&meta_path);
@@ -369,7 +370,7 @@ pub async fn create(job: &ProxyJob<'_>) -> Result<ProxyInfo, ProxyError> {
         job.params,
         &part,
     );
-    let tag = format!("{} превью", job.clip_id);
+    let tag = format!("{} preview", job.clip_id);
     let run = FfmpegRun {
         sidecars: job.sidecars,
         log: job.log,
@@ -384,17 +385,17 @@ pub async fn create(job: &ProxyJob<'_>) -> Result<ProxyInfo, ProxyError> {
         let _ = remove_any(&part);
         return Err(match e {
             FfmpegError::Cancelled => ProxyError::Cancelled,
-            other => ProxyError::Failed(format!(
-                "Не удалось подготовить превью: {}",
+            other => ProxyError::Failed(m::preview_failed(
+                ui_lang(),
                 tail_lines(&other.stderr(), 2)
                     .lines()
                     .last()
-                    .unwrap_or("ffmpeg завершился с ошибкой")
+                    .unwrap_or("ffmpeg failed"),
             )),
         });
     }
     rename_with_retry(&part, &out)
-        .map_err(|e| ProxyError::Failed(format!("Не удалось сохранить превью: {e}")))?;
+        .map_err(|e| ProxyError::Failed(m::preview_save_failed(ui_lang(), &e.to_string())))?;
     let meta = ProxyMeta {
         schema_version: SCHEMA_VERSION,
         clip_id: job.clip_id.to_owned(),
@@ -408,13 +409,13 @@ pub async fn create(job: &ProxyJob<'_>) -> Result<ProxyInfo, ProxyError> {
         ms: started.elapsed().as_millis() as u64,
     };
     let json = serde_json::to_vec_pretty(&meta)
-        .map_err(|e| ProxyError::Failed(format!("Не удалось сохранить превью: {e}")))?;
+        .map_err(|e| ProxyError::Failed(m::preview_save_failed(ui_lang(), &e.to_string())))?;
     write_output(&meta_path, &json)
-        .map_err(|e| ProxyError::Failed(format!("Не удалось сохранить превью: {e}")))?;
+        .map_err(|e| ProxyError::Failed(m::preview_save_failed(ui_lang(), &e.to_string())))?;
     job.log.write_scope(
         LOG_TAG,
         &format!(
-            "{}: окно {:.2}–{:.2} с, {}×{}, {:.2} с",
+            "{}: window {:.2}–{:.2} s, {}×{}, {:.2} s",
             job.clip_id,
             meta.window.start,
             meta.window.end,
@@ -468,10 +469,10 @@ pub async fn prefetch(
     let (Ok(job), Ok(dir)) = (jobs.get_job(job_id), jobs.job_dir(job_id)) else {
         return;
     };
-    let Ok(clips) = crate::pipeline::render::read_clips(&dir) else {
+    let Ok(clips) = crate::pipeline::render::read_clips(&dir, crate::i18n::Lang::En) else {
         return;
     };
-    let Ok(source) = crate::pipeline::render::read_source(&dir) else {
+    let Ok(source) = crate::pipeline::render::read_source(&dir, crate::i18n::Lang::En) else {
         return;
     };
     let log = JobLog::open(&dir);
@@ -481,7 +482,7 @@ pub async fn prefetch(
     let mut made = 0;
     for clip in clips.clips.iter().filter(|c| !c.hidden) {
         if jobs.is_running() {
-            log.write_scope(LOG_TAG, "фоновые превью прерваны: началась обработка");
+            log.write_scope(LOG_TAG, "background previews stopped: processing started");
             return;
         }
         let pj = ProxyJob {
@@ -508,7 +509,7 @@ pub async fn prefetch(
         log.write_scope(
             LOG_TAG,
             &format!(
-                "фоновые превью: {made} за {:.1} с",
+                "background previews: {made} in {:.1} s",
                 started.elapsed().as_secs_f64()
             ),
         );

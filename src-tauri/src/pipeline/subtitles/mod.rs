@@ -23,8 +23,9 @@ mod tests;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use crate::i18n::{Lang, subtitles as m};
 use ass::{AssDoc, generate};
-use fonts::{FONTS_MISSING, missing_fonts};
+use fonts::missing_fonts;
 use metrics::FontSet;
 use params::SubtitleParams;
 use styles::{SubtitleStyleId, preset};
@@ -63,7 +64,7 @@ pub fn clip_words(transcript: &Transcript, clip: &Clip) -> Result<Vec<InputWord>
         .filter(|_| clip.start_word <= clip.end_word)
         .ok_or_else(|| {
             format!(
-                "клип {}: слова {}..={} вне транскрипта ({} слов)",
+                "clip {}: words {}..={} outside the transcript ({} words)",
                 clip.id,
                 clip.start_word,
                 clip.end_word,
@@ -99,47 +100,40 @@ pub fn clip_ass(
 }
 
 /// Загрузить шрифты; ошибка — текст для пользователя + подробности.
-pub fn load_fonts(dir: &std::path::Path) -> Result<FontSet, StageError> {
+pub fn load_fonts(dir: &std::path::Path, l: Lang) -> Result<FontSet, StageError> {
     let missing = missing_fonts(dir);
     if !missing.is_empty() {
         return Err(StageError::with_detail(
-            FONTS_MISSING,
-            format!("нет в {}: {}", dir.display(), missing.join(", ")),
+            crate::i18n::render::fonts_missing(l),
+            format!("missing in {}: {}", dir.display(), missing.join(", ")),
         ));
     }
-    FontSet::load(dir).map_err(|e| StageError::with_detail(FONTS_MISSING, e))
+    FontSet::load(dir)
+        .map_err(|e| StageError::with_detail(crate::i18n::render::fonts_missing(l), e))
 }
 
 /// Прочитать `clips.json` и `transcript.json` папки задачи.
-pub fn read_inputs(dir: &std::path::Path) -> Result<(ClipsFile, Transcript), StageError> {
+pub fn read_inputs(dir: &std::path::Path, l: Lang) -> Result<(ClipsFile, Transcript), StageError> {
     let clips_text = std::fs::read_to_string(dir.join(CLIPS_FILE)).map_err(|e| {
         StageError::with_detail(
-            "Нет списка клипов — сначала нужно выбрать моменты",
+            crate::i18n::jobs::no_clips_list(l),
             format!("{CLIPS_FILE}: {e}"),
         )
     })?;
     let clips: ClipsFile = serde_json::from_str(&clips_text).map_err(|e| {
         StageError::with_detail(
-            "Список клипов повреждён — перезапустите выбор моментов",
+            crate::i18n::jobs::clips_list_corrupt(l),
             format!("{CLIPS_FILE}: {e}"),
         )
     })?;
     if clips.clips.is_empty() {
-        return Err(StageError::failed(
-            "Список клипов пуст — субтитры делать не для чего",
-        ));
+        return Err(StageError::failed(m::clips_empty(l)));
     }
     let tr_text = std::fs::read_to_string(dir.join(TRANSCRIPT_FILE)).map_err(|e| {
-        StageError::with_detail(
-            "Нет транскрипта — перезапустите распознавание речи",
-            format!("{TRANSCRIPT_FILE}: {e}"),
-        )
+        StageError::with_detail(m::no_transcript(l), format!("{TRANSCRIPT_FILE}: {e}"))
     })?;
     let transcript: Transcript = serde_json::from_str(&tr_text).map_err(|e| {
-        StageError::with_detail(
-            "Транскрипт повреждён — перезапустите распознавание речи",
-            format!("{TRANSCRIPT_FILE}: {e}"),
-        )
+        StageError::with_detail(m::transcript_corrupt(l), format!("{TRANSCRIPT_FILE}: {e}"))
     })?;
     Ok((clips, transcript))
 }
@@ -148,16 +142,16 @@ pub fn read_inputs(dir: &std::path::Path) -> Result<(ClipsFile, Transcript), Sta
 pub fn report_line(clip_id: &str, doc: &AssDoc, words: usize) -> String {
     let r = &doc.report;
     let mut s = format!(
-        "{clip_id}: слов {words}, строк {}, событий {}",
+        "{clip_id}: words {words}, lines {}, events {}",
         r.lines, r.events
     );
     if !r.squeezed.is_empty() {
-        s.push_str(&format!("; ужаты по ширине: {}", r.squeezed.join(", ")));
+        s.push_str(&format!("; squeezed to fit: {}", r.squeezed.join(", ")));
     }
     if !r.missing_glyphs.is_empty() {
         let list: String = r.missing_glyphs.iter().collect();
         s.push_str(&format!(
-            "; нет в шрифте {} (libass подставит системный шрифт): {list}",
+            "; missing in font {} (libass will substitute a system font): {list}",
             preset(r.style).font_file
         ));
     }
@@ -188,25 +182,25 @@ impl StageRunner for SubtitleStage {
                 log(&w);
             }
             log(&format!(
-                "стиль: {} («{}»), шрифты: {}",
+                "style: {} ({}), fonts: {}",
                 style,
                 preset(style).name,
                 self.deps.fonts_dir.display()
             ));
-            let fonts = load_fonts(&self.deps.fonts_dir)?;
+            let l = ctx.lang();
+            let fonts = load_fonts(&self.deps.fonts_dir, l)?;
             let st = preset(style);
             log(&format!(
-                "шрифт {} ({}), кегль {} (em {:.0} px)",
+                "font {} ({}), size {} (em {:.0} px)",
                 st.font_name,
                 st.font_file,
                 st.size,
                 st.size * fonts.get(st.font_file).em_per_size()
             ));
-            let (clips, transcript) = read_inputs(&ctx.dir)?;
+            let (clips, transcript) = read_inputs(&ctx.dir, l)?;
             let out_dir = ctx.dir.join(SUBS_DIR);
-            std::fs::create_dir_all(&out_dir).map_err(|e| {
-                StageError::with_detail("Не удалось создать папку субтитров", e.to_string())
-            })?;
+            std::fs::create_dir_all(&out_dir)
+                .map_err(|e| StageError::with_detail(m::dir_failed(l), e.to_string()))?;
 
             let n = clips.clips.len();
             ctx.progress.report(0.0, None);
@@ -216,8 +210,8 @@ impl StageRunner for SubtitleStage {
                 }
                 if clip.id.is_empty() || !clip.id.chars().all(|c| c.is_ascii_alphanumeric()) {
                     return Err(StageError::with_detail(
-                        "Список клипов повреждён — перезапустите выбор моментов",
-                        format!("неверный id клипа {:?}", clip.id),
+                        crate::i18n::jobs::clips_list_corrupt(l),
+                        format!("invalid clip id {:?}", clip.id),
                     ));
                 }
                 let path = out_dir.join(format!("{}.ass", clip.id));
@@ -231,7 +225,7 @@ impl StageRunner for SubtitleStage {
                 let Some(clip_style) =
                     clip_style.filter(|_| !no_subs || clip.subtitle_style.is_some())
                 else {
-                    log(&format!("{}: без субтитров", clip.id));
+                    log(&format!("{}: no subtitles", clip.id));
                     ctx.progress.report((i + 1) as f64 * 100.0 / n as f64, None);
                     continue;
                 };
@@ -245,17 +239,9 @@ impl StageRunner for SubtitleStage {
                     )),
                     None => clip_ass(&transcript, clip, clip_style, &fonts, &self.deps.params),
                 }
-                .map_err(|e| {
-                    StageError::with_detail(
-                        "Клипы не совпадают с транскриптом — перезапустите выбор моментов",
-                        e,
-                    )
-                })?;
+                .map_err(|e| StageError::with_detail(m::clips_mismatch(l), e))?;
                 write_output(&path, doc.text.as_bytes()).map_err(|e| {
-                    StageError::with_detail(
-                        "Не удалось записать субтитры",
-                        format!("{}: {e}", path.display()),
-                    )
+                    StageError::with_detail(m::write_failed(l), format!("{}: {e}", path.display()))
                 })?;
                 log(&report_line(
                     &clip.id,
@@ -265,7 +251,7 @@ impl StageRunner for SubtitleStage {
                 ctx.progress.report((i + 1) as f64 * 100.0 / n as f64, None);
             }
             log(&format!(
-                "готово: {n} файлов за {} мс",
+                "done: {n} files in {} ms",
                 t0.elapsed().as_millis()
             ));
             Ok(())

@@ -36,7 +36,9 @@ pub async fn get_hw_info(
     hw: State<'_, Arc<HwService>>,
     refresh: Option<bool>,
 ) -> CmdResult<HwInfo> {
-    Ok(hw.get(refresh.unwrap_or(false)).await)
+    let mut info = hw.get(refresh.unwrap_or(false)).await;
+    info.model_reason = crate::hw::model::reason_for(&info, crate::i18n::ui_lang());
+    Ok(info)
 }
 
 /// Окно «О программе»: версии, лицензии, ссылки на исходники.
@@ -44,7 +46,12 @@ pub async fn get_hw_info(
 pub fn get_about(app: AppHandle, sidecars: State<'_, Sidecars>) -> CmdResult<AboutInfo> {
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let version = app.package_info().version.to_string();
-    Ok(crate::about::about(version, &resource_dir, &sidecars))
+    Ok(crate::about::about(
+        version,
+        &resource_dir,
+        &sidecars,
+        crate::i18n::ui_lang(),
+    ))
 }
 
 /// Только debug-сборка: метаданные файла через ffprobe (dev-панель). В пайплайне probe
@@ -63,12 +70,18 @@ pub async fn probe_file(
 // Этап 2: задачи и пайплайн. Команды async: Tauri выполняет синхронные команды в
 // главном потоке, а здесь есть файловые операции.
 
+/// Новая задача. Язык текстов задачи и режим распознавания фиксируются здесь — из
+/// языка интерфейса и настроек (фронтенд их не передаёт): «Продолжить» и «Повторить»
+/// пойдут тем же путём и на том же языке, даже если настройки потом поменяют.
 #[tauri::command]
 pub async fn create_job(
     jobs: State<'_, JobManager>,
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
     path: String,
-    options: JobOptions,
+    mut options: JobOptions,
 ) -> CmdResult<JobState> {
+    options.ui_language = crate::i18n::ui_lang();
+    options.transcription = store.get().transcription.mode;
     jobs.create_job(&path, options)
 }
 
@@ -261,11 +274,11 @@ pub async fn whisper_gpu_info(
             no_coopmat,
         } => (
             format!(
-                "Vulkan: {} (по {}){}",
+                "Vulkan: {} (by {}){}",
                 device.name,
                 matched.label(),
                 if *no_coopmat {
-                    ", без матричных ядер"
+                    ", without matrix cores"
                 } else {
                     ""
                 }
@@ -295,7 +308,7 @@ pub async fn reset_whisper_gpu(gpu_state: State<'_, GpuStateStore>) -> CmdResult
 fn read_transcript(jobs: &JobManager, job_id: &str) -> CmdResult<(std::path::PathBuf, Transcript)> {
     let dir = jobs.job_dir(job_id)?;
     let text = std::fs::read_to_string(dir.join(TRANSCRIPT_FILE))
-        .map_err(|e| format!("нет {TRANSCRIPT_FILE}: {e}"))?;
+        .map_err(|e| format!("no {TRANSCRIPT_FILE}: {e}"))?;
     let t = serde_json::from_str(&text).map_err(|e| format!("{TRANSCRIPT_FILE}: {e}"))?;
     Ok((dir, t))
 }
@@ -352,7 +365,7 @@ pub async fn facetrack_extract(
     let dir = jobs.job_dir(&job_id)?;
     let suffix = suffix.unwrap_or_default();
     if suffix.contains(['/', '\\', '.']) {
-        return Err("недопустимый суффикс".into());
+        return Err("invalid suffix".into());
     }
     crate::pipeline::facetrack::debug_extract(
         &sidecars,
@@ -389,7 +402,7 @@ pub async fn list_subtitle_styles(
     use crate::pipeline::subtitles::styles::{SubtitleStyleId, list, preset};
     let set = cache.fonts(&fonts.0).ok();
     let p = SubtitleParams::default();
-    let mut out: Vec<StyleOption> = list()
+    let mut out: Vec<StyleOption> = list(crate::i18n::ui_lang())
         .into_iter()
         .map(|i| StyleOption {
             id: i.id.as_str().to_owned(),
@@ -404,7 +417,7 @@ pub async fn list_subtitle_styles(
         .collect();
     out.push(StyleOption {
         id: "none".into(),
-        name: "Без субтитров".into(),
+        name: crate::i18n::common::no_subtitles(crate::i18n::ui_lang()),
         is_default: false,
         font: String::new(),
         accent: String::new(),
@@ -465,15 +478,17 @@ pub async fn ensure_proxy(
     use crate::clips::proxy::{ProxyJob, ProxyParams, ensure};
 
     let job = jobs.get_job(&job_id)?;
-    crate::jobs::store::check_source(&job)?;
+    crate::jobs::store::check_source(&job, crate::i18n::ui_lang())?;
     let dir = jobs.job_dir(&job_id)?;
-    let clips = crate::pipeline::render::read_clips(&dir).map_err(stage_msg)?;
+    let clips =
+        crate::pipeline::render::read_clips(&dir, crate::i18n::ui_lang()).map_err(stage_msg)?;
     let clip = clips
         .clips
         .iter()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| format!("Клипа {clip_id} нет в задаче"))?;
-    let source = crate::pipeline::render::read_source(&dir).map_err(stage_msg)?;
+        .ok_or_else(|| crate::i18n::common::clip_not_in_job(crate::i18n::ui_lang(), &clip_id))?;
+    let source =
+        crate::pipeline::render::read_source(&dir, crate::i18n::ui_lang()).map_err(stage_msg)?;
     let log = crate::jobs::log::JobLog::open(&dir);
     let params = ProxyParams::default();
     let source_path = std::path::PathBuf::from(&job.source_path);
@@ -557,7 +572,7 @@ pub fn recompute_track(
     params: Option<crate::pipeline::facetrack::debug::TrackParamsPatch>,
 ) -> CmdResult<crate::pipeline::facetrack::debug::TrackView> {
     if jobs.is_running() {
-        return Err("Идёт обработка — пересчёт трека после неё".into());
+        return Err("Processing is running — recompute the track after it".into());
     }
     let dir = jobs.job_dir(&job_id)?;
     crate::pipeline::facetrack::debug::recompute_track(&dir, &clip_id, &params.unwrap_or_default())
@@ -663,7 +678,7 @@ pub async fn reveal_path(jobs: State<'_, JobManager>, path: String) -> CmdResult
 pub async fn open_job_log(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<()> {
     let path = jobs.job_dir(&job_id)?.join(crate::jobs::log::LOG_FILE);
     if !path.is_file() {
-        return Err("Журнал задачи не найден".into());
+        return Err(crate::i18n::jobs::job_log_missing(crate::i18n::ui_lang()));
     }
     tokio::task::spawn_blocking(move || crate::shell::open(&path))
         .await

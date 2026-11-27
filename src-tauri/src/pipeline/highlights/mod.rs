@@ -40,6 +40,7 @@ use select::{
     SelectOutcome,
 };
 
+use crate::i18n::{Lang, highlights as m};
 use crate::jobs::clock::now_ms;
 use crate::jobs::fsio::write_output;
 use crate::jobs::model::{JobOptions, Stage};
@@ -51,8 +52,8 @@ use crate::settings::LlmProvider;
 
 pub const RAW_FILE: &str = "highlights.raw.json";
 
-/// Строка о конфиденциальности (решение 14; онбординг этапа 10 скажет это явно).
-pub const PRIVACY_NOTE: &str = "Gemini, бесплатный тариф: присланный текст транскрипта Google может использовать для улучшения своих продуктов. Аудио в облако не отправляется";
+/// Строка о конфиденциальности в `job.log` (решение 14; мастер этапа 10 говорит это явно).
+pub const PRIVACY_NOTE: &str = "Gemini, free tier: Google may use the transcript text it receives to improve its products. Audio isn't sent to the cloud";
 
 /// Зависимости этапа (подменяются в тестах).
 #[derive(Clone)]
@@ -88,15 +89,16 @@ pub fn validate_options(o: &JobOptions) -> Result<(ClipSpan, usize), StageError>
         && o.min_sec < o.max_sec
         && o.max_sec <= 90.0;
     if !ok {
-        return Err(StageError::failed(format!(
-            "Неверная длительность клипов: {}–{} с (нужно 5 ≤ мин < макс ≤ 90)",
-            o.min_sec, o.max_sec
+        return Err(StageError::failed(m::bad_lengths(
+            o.ui_language,
+            o.min_sec,
+            o.max_sec,
         )));
     }
     if !(1..=20).contains(&o.clip_count) {
-        return Err(StageError::failed(format!(
-            "Неверное число клипов: {} (нужно от 1 до 20)",
-            o.clip_count
+        return Err(StageError::failed(m::bad_count(
+            o.ui_language,
+            o.clip_count,
         )));
     }
     Ok((
@@ -116,37 +118,27 @@ fn fmt_sec(x: f64) -> String {
     }
 }
 
-fn read_transcript(dir: &Path) -> Result<Transcript, StageError> {
+fn read_transcript(dir: &Path, l: Lang) -> Result<Transcript, StageError> {
     let text = std::fs::read_to_string(dir.join(TRANSCRIPT_FILE)).map_err(|e| {
-        StageError::with_detail(
-            "Нет расшифровки речи — перезапустите обработку с распознавания",
-            format!("{TRANSCRIPT_FILE}: {e}"),
-        )
+        StageError::with_detail(m::no_transcript(l), format!("{TRANSCRIPT_FILE}: {e}"))
     })?;
     serde_json::from_str(&text).map_err(|e| {
-        StageError::with_detail(
-            "Расшифровка речи повреждена — перезапустите обработку с распознавания",
-            format!("{TRANSCRIPT_FILE}: {e}"),
-        )
+        StageError::with_detail(m::transcript_corrupt(l), format!("{TRANSCRIPT_FILE}: {e}"))
     })
 }
 
-fn write_json<T: Serialize>(path: &Path, v: &T) -> Result<(), StageError> {
-    let bytes = serde_json::to_vec_pretty(v).map_err(|e| {
-        StageError::with_detail("Не удалось записать результат этапа", e.to_string())
-    })?;
+fn write_json<T: Serialize>(path: &Path, v: &T, l: Lang) -> Result<(), StageError> {
+    let bytes = serde_json::to_vec_pretty(v)
+        .map_err(|e| StageError::with_detail(m::write_failed(l), e.to_string()))?;
     write_output(path, &bytes).map_err(|e| {
-        StageError::with_detail(
-            "Не удалось записать результат этапа",
-            format!("{}: {e}", path.display()),
-        )
+        StageError::with_detail(m::write_failed(l), format!("{}: {e}", path.display()))
     })
 }
 
 /// Строка лога по итоговому клипу.
 pub fn clip_line(c: &Clip, words: &[Word]) -> String {
     format!(
-        "{} {:.2}–{:.2} ({:.1} с) score {} [{}] «{}»",
+        "{} {:.2}–{:.2} ({:.1} s) score {} [{}] \"{}\"",
         c.id,
         c.start,
         c.end,
@@ -170,8 +162,9 @@ impl StageRunner for HighlightStage {
         Box::pin(async move {
             let p = &self.deps.params;
             let (span, count) = validate_options(&ctx.job.options)?;
-            let tr = read_transcript(&ctx.dir)?;
-            let source = read_source(&ctx.dir)?;
+            let l = ctx.lang();
+            let tr = read_transcript(&ctx.dir, l)?;
+            let source = read_source(&ctx.dir, ctx.lang())?;
             let duration = if source.duration_sec > 0.0 {
                 source
                     .duration_sec
@@ -182,7 +175,7 @@ impl StageRunner for HighlightStage {
             let words = &tr.words;
             let log = |s: &str| ctx.log.write(Some(Stage::Highlights), s);
             log(&format!(
-                "слов {}, длительность {:.1} с, язык {}, клипов до {count}, {}–{} с, промпт {}",
+                "words {}, duration {:.1} s, language {}, up to {count} clips, {}–{} s, prompt {}",
                 words.len(),
                 duration,
                 tr.language,
@@ -191,12 +184,12 @@ impl StageRunner for HighlightStage {
                 prompt::PROMPT_VERSION
             ));
             if select::any_window(words, duration, span, p).is_none() {
-                return Err(StageError::failed(format!(
-                    "В видео нет фрагмента речи длиннее {} с",
-                    fmt_sec(span.min_sec)
+                return Err(StageError::failed(m::no_speech_window(
+                    l,
+                    &fmt_sec(span.min_sec),
                 )));
             }
-            ctx.progress.report(0.0, Some("Выбор моментов"));
+            ctx.progress.report(0.0, Some(&m::picking_stage(l)));
 
             let lines = chunk::build_lines(words, p);
             let input = Input {
@@ -207,6 +200,7 @@ impl StageRunner for HighlightStage {
                 count,
                 language: &tr.language,
                 params: p,
+                lang: l,
             };
             let report = |e: Event| match e {
                 Event::Progress { pct, message } => {
@@ -222,10 +216,17 @@ impl StageRunner for HighlightStage {
             if gathered.used.contains(&LlmProvider::Gemini) {
                 log(PRIVACY_NOTE);
             }
-            ctx.progress.report(95.0, Some("Отбор клипов"));
+            ctx.progress.report(95.0, Some(&m::selecting(l)));
 
-            let (out, fell_back) =
-                choose_clips(gathered.candidates.clone(), words, duration, span, count, p);
+            let (out, fell_back) = choose_clips(
+                gathered.candidates.clone(),
+                words,
+                duration,
+                span,
+                count,
+                p,
+                l,
+            );
             for l in &out.log {
                 log(l);
             }
@@ -240,17 +241,16 @@ impl StageRunner for HighlightStage {
             if fell_back && meta.providers.iter().any(|p| *p != ClipProvider::Heuristic) {
                 meta.providers = vec![ClipProvider::Heuristic];
                 meta.models.clear();
-                meta.fallback_reason =
-                    Some("Клипы от AI не прошли проверку — моменты выбраны автоматически".into());
-                log("клипы от AI не прошли проверку — эвристика");
+                meta.fallback_reason = Some(m::ai_rejected(l));
+                log("AI clips didn't pass the checks — heuristic");
             }
             for e in select::check_invariants(&out.clips, words, duration, span) {
-                log(&format!("нарушен инвариант clips.json: {e}"));
+                log(&format!("clips.json invariant broken: {e}"));
             }
             if out.clips.is_empty() {
-                return Err(StageError::failed(format!(
-                    "В видео нет фрагмента речи длиннее {} с",
-                    fmt_sec(span.min_sec)
+                return Err(StageError::failed(m::no_speech_window(
+                    l,
+                    &fmt_sec(span.min_sec),
                 )));
             }
             let file = ClipsFile {
@@ -263,10 +263,10 @@ impl StageRunner for HighlightStage {
                 created_at: now_ms(),
                 requests: &gathered.raw,
             };
-            write_json(&ctx.dir.join(RAW_FILE), &raw)?;
-            write_json(&ctx.dir.join(CLIPS_FILE), &file)?;
+            write_json(&ctx.dir.join(RAW_FILE), &raw, l)?;
+            write_json(&ctx.dir.join(CLIPS_FILE), &file, l)?;
             log(&format!(
-                "клипов: {} (источники по частям: {})",
+                "clips: {} (sources by part: {})",
                 file.clips.len(),
                 file.meta
                     .providers
@@ -296,6 +296,7 @@ pub fn choose_clips(
     span: ClipSpan,
     count: usize,
     p: &HighlightParams,
+    l: Lang,
 ) -> (SelectOutcome, bool) {
     let had_cands = !cands.is_empty();
     let out = select::select(cands, words, duration, span, count, p);
@@ -304,9 +305,9 @@ pub fn choose_clips(
     }
     let mut log = out.log;
     if had_cands {
-        log.push("ни один клип от AI не прошёл отбор — выбираем автоматически".into());
+        log.push("no AI clip passed the selection — picking automatically".into());
     }
-    let heur = heuristic::heuristic_candidates(words, duration, span, count, p);
+    let heur = heuristic::heuristic_candidates(words, duration, span, count, p, l);
     let out2 = select::select(heur, words, duration, span, count, p);
     log.extend(out2.log);
     if !out2.clips.is_empty() {
@@ -328,7 +329,9 @@ pub fn choose_clips(
         );
     };
     let (start, end) = boundaries::pad(words, s, e, duration, p);
-    log.push(format!("взято первое окно речи нужной длины: [{s}..{e}]"));
+    log.push(format!(
+        "took the first speech window of the right length: [{s}..{e}]"
+    ));
     let clip = Clip::proposed(
         "c01".into(),
         s,
@@ -338,7 +341,7 @@ pub fn choose_clips(
         schema::truncate_chars(&schema::first_words(words, s, e, 6), p.title_max_chars),
         schema::truncate_chars(&schema::first_words(words, s, e, 20), p.hook_max_chars),
         30,
-        "Выбрано автоматически, без AI: первый подходящий фрагмент речи".into(),
+        m::first_window_reason(l),
         ClipProvider::Heuristic,
     );
     (

@@ -14,6 +14,7 @@
 //!   `x-ratelimit-*` токенов в минуте не хватит;
 //! - все отказали → эвристика по этой части. Это не ошибка задачи.
 
+use crate::i18n::{Lang, highlights as m};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -336,30 +337,16 @@ pub struct Input<'a> {
     pub count: usize,
     pub language: &'a str,
     pub params: &'a HighlightParams,
+    /// Язык задачи: `fallbackReason`, прогресс, `reason` клипов эвристики.
+    pub lang: Lang,
 }
 
 /// Почему источник не дал клипы части.
 #[derive(Debug, Clone)]
 struct ChainFail {
     kind: Option<ProviderError>,
-    /// По-русски, коротко: «недоступен в вашем регионе», «лимит запросов».
+    /// Коротко, на языке задачи: «недоступен в вашем регионе», «лимит запросов».
     reason: String,
-}
-
-fn reason_text(kind: &ProviderError) -> &'static str {
-    match kind {
-        ProviderError::Region => "недоступен в вашем регионе",
-        ProviderError::InvalidKey => "ключ не подходит",
-        ProviderError::Quota => "дневной лимит исчерпан",
-        ProviderError::RateLimited { .. } => "лимит запросов",
-        ProviderError::Server => "сервер не отвечает",
-        ProviderError::Timeout => "не ответил вовремя",
-        ProviderError::Network => "нет соединения",
-        ProviderError::TooLarge => "запрос слишком большой",
-        ProviderError::BadResponse => "ответ не по формату",
-        ProviderError::Rejected => "запрос отклонён",
-        ProviderError::Cancelled => "отмена",
-    }
 }
 
 struct Run<'a> {
@@ -412,7 +399,7 @@ impl Run<'_> {
             let step = left.min(1.0);
             (self.report)(Event::Progress {
                 pct,
-                message: format!("{what} — ждём {} с", left.ceil() as u64),
+                message: m::waiting(self.input.lang, what, left.ceil() as u64),
             });
             self.cfg
                 .sleeper
@@ -461,6 +448,7 @@ impl Run<'_> {
             language: inp.language,
             total_dur: inp.duration,
             chunks_total,
+            reason_lang: inp.lang,
         };
         let schema = response_schema();
         let max_output = match prov.id() {
@@ -494,14 +482,14 @@ impl Run<'_> {
             let result = match self.offline_left() {
                 Some(left) if left.is_zero() => Err(ProviderFailure::new(
                     ProviderError::Network,
-                    "нет сети: бюджет ожидания исчерпан",
+                    "no network: waiting budget used up",
                 )),
                 Some(left) => {
                     match tokio::time::timeout(left, prov.select(&req, self.cancel)).await {
                         Ok(r) => r,
                         Err(_) => Err(ProviderFailure::new(
                             ProviderError::Network,
-                            "нет сети: бюджет ожидания исчерпан",
+                            "no network: waiting budget used up",
                         )),
                     }
                 }
@@ -522,7 +510,7 @@ impl Run<'_> {
                         &resp.text, chunk, inp.lines, inp.words, inp.span, inp.params,
                     );
                     self.log(format!(
-                        "{} {} · часть {label}, попытка {attempt}: HTTP {} за {:.1} с, токены: {}",
+                        "{} {} · part {label}, attempt {attempt}: HTTP {} in {:.1} s, tokens: {}",
                         prov.id().label(),
                         prov.model(),
                         resp.status,
@@ -550,7 +538,7 @@ impl Run<'_> {
                                 self.log(format!("  {n}"));
                             }
                             for r in &p.rejected {
-                                self.log(format!("  отброшен ответ модели: {r}"));
+                                self.log(format!("  model answer dropped: {r}"));
                             }
                             let provider = match prov.id() {
                                 LlmProvider::Gemini => ClipProvider::Gemini,
@@ -582,7 +570,7 @@ impl Run<'_> {
                                     inp.span.max_sec
                                 ));
                                 self.log(format!(
-                                    "  отброшено больше, чем годных ({} из {}) — повтор с просьбой исправить",
+                                    "  more dropped than kept ({} of {}) — retrying with a request to fix",
                                     rejected.len(),
                                     rejected.len() + cands.len()
                                 ));
@@ -593,19 +581,19 @@ impl Run<'_> {
                             return Ok(Ok(kept));
                         }
                         Err(e) => {
-                            self.log(format!("  ответ не прошёл проверку: {e}"));
+                            self.log(format!("  the answer failed the checks: {e}"));
                             if fixed_once && !kept.is_empty() {
                                 return Ok(Ok(kept));
                             }
                             if fixed_once {
                                 return Ok(Err(ChainFail {
                                     kind: Some(ProviderError::BadResponse),
-                                    reason: reason_text(&ProviderError::BadResponse).into(),
+                                    reason: m::reason(self.input.lang, &ProviderError::BadResponse),
                                 }));
                             }
                             fixed_once = true;
                             fix = Some(e.to_string());
-                            self.log("  повтор с просьбой исправить ответ");
+                            self.log("  retrying with a request to fix the answer");
                             continue;
                         }
                     }
@@ -626,7 +614,7 @@ impl Run<'_> {
                         at,
                     });
                     self.log(format!(
-                        "{} {} · часть {label}, попытка {attempt}: {}{} — {}",
+                        "{} {} · part {label}, attempt {attempt}: {}{} — {}",
                         prov.id().label(),
                         prov.model(),
                         f.kind.label(),
@@ -642,12 +630,12 @@ impl Run<'_> {
                                 prov.id(),
                                 Blocked {
                                     kind: f.kind.clone(),
-                                    message: reason_text(&f.kind).into(),
+                                    message: m::reason(Lang::En, &f.kind),
                                 },
                             );
                             return Ok(Err(ChainFail {
                                 kind: Some(f.kind.clone()),
-                                reason: reason_text(&f.kind).into(),
+                                reason: m::reason(self.input.lang, &f.kind),
                             }));
                         }
                         ProviderError::Network => {
@@ -656,13 +644,13 @@ impl Run<'_> {
                             }
                             return Ok(Err(ChainFail {
                                 kind: Some(ProviderError::Network),
-                                reason: reason_text(&ProviderError::Network).into(),
+                                reason: m::reason(self.input.lang, &ProviderError::Network),
                             }));
                         }
                         ProviderError::TooLarge | ProviderError::Rejected => {
                             return Ok(Err(ChainFail {
                                 kind: Some(f.kind.clone()),
-                                reason: reason_text(&f.kind).into(),
+                                reason: m::reason(self.input.lang, &f.kind),
                             }));
                         }
                         ProviderError::BadResponse => {
@@ -672,7 +660,7 @@ impl Run<'_> {
                             if fixed_once {
                                 return Ok(Err(ChainFail {
                                     kind: Some(f.kind.clone()),
-                                    reason: reason_text(&f.kind).into(),
+                                    reason: m::reason(self.input.lang, &f.kind),
                                 }));
                             }
                             fixed_once = true;
@@ -683,7 +671,7 @@ impl Run<'_> {
                             if retries >= self.cfg.retry_pauses.len() {
                                 return Ok(Err(ChainFail {
                                     kind: Some(f.kind.clone()),
-                                    reason: reason_text(&f.kind).into(),
+                                    reason: m::reason(self.input.lang, &f.kind),
                                 }));
                             }
                             let pause = retry_after
@@ -691,38 +679,41 @@ impl Run<'_> {
                                 .max(Duration::from_millis(200));
                             if pause > self.cfg.max_wait {
                                 self.log(format!(
-                                    "  ждать {} с — слишком долго, следующий источник",
+                                    "  waiting {} s is too long — next source",
                                     pause.as_secs()
                                 ));
                                 return Ok(Err(ChainFail {
                                     kind: Some(f.kind.clone()),
-                                    reason: reason_text(&f.kind).into(),
+                                    reason: m::reason(self.input.lang, &f.kind),
                                 }));
                             }
                             retries += 1;
                             self.log(format!(
-                                "  повтор {retries} через {:.1} с (лимит запросов)",
+                                "  retry {retries} in {:.1} s (rate limit)",
                                 pause.as_secs_f64()
                             ));
-                            self.wait(pause, &format!("Лимит запросов {}", prov.id().label()))
+                            self.wait(pause, &m::rate_limit_of(self.input.lang, prov.id().label()))
                                 .await?;
                         }
                         ProviderError::Server | ProviderError::Timeout => {
                             if retries >= self.cfg.retry_pauses.len() {
                                 return Ok(Err(ChainFail {
                                     kind: Some(f.kind.clone()),
-                                    reason: reason_text(&f.kind).into(),
+                                    reason: m::reason(self.input.lang, &f.kind),
                                 }));
                             }
                             let pause = self.cfg.retry_pauses[retries];
                             retries += 1;
                             self.log(format!(
-                                "  повтор {retries} через {:.0} с ({})",
+                                "  retry {retries} in {:.0} s ({})",
                                 pause.as_secs_f64(),
                                 f.kind.label()
                             ));
-                            self.wait(pause, &format!("{} не отвечает", prov.id().label()))
-                                .await?;
+                            self.wait(
+                                pause,
+                                &m::not_responding(self.input.lang, prov.id().label()),
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -747,10 +738,11 @@ impl Run<'_> {
         if let Some(w) = wait.filter(|w| !w.is_zero()) {
             let w = w + Duration::from_millis(500);
             self.log(format!(
-                "Groq: до лимита токенов в минуту не хватает — ждём {:.1} с",
+                "Groq: not enough tokens left in the minute — waiting {:.1} s",
                 w.as_secs_f64()
             ));
-            self.wait(w, "Лимит запросов Groq").await?;
+            self.wait(w, &m::rate_limit_of(self.input.lang, "Groq"))
+                .await?;
             if let Ok(mut g) = self.groq_rate.lock() {
                 *g = None;
             }
@@ -769,7 +761,7 @@ impl Run<'_> {
         let p = inp.params;
         // Бюджет на транскрипт: вход минус системная инструкция, заголовок и схема.
         let overhead = estimate_tokens(
-            &super::prompt::system_text(chunk.want, inp.span, inp.language),
+            &super::prompt::system_text(chunk.want, inp.span, inp.language, inp.lang),
             p,
         ) + estimate_tokens(&user_header(chunk, chunks_total, inp.duration), p)
             + estimate_tokens(&response_schema().to_string(), p)
@@ -810,7 +802,7 @@ impl Run<'_> {
                         p,
                     ) {
                         Some((a, b)) => {
-                            self.log(format!("  часть {label} слишком большая — делим пополам"));
+                            self.log(format!("  part {label} is too large — splitting in half"));
                             queue.insert(0, b);
                             queue.insert(0, a);
                         }
@@ -848,7 +840,7 @@ fn first_line(s: &str, max: usize) -> String {
 /// Доступные источники и пропущенные (с причиной).
 type Chain = (Vec<Arc<dyn Provider>>, Vec<(LlmProvider, String)>);
 
-fn chain(cfg: &LlmSettings) -> Chain {
+fn chain(cfg: &LlmSettings, l: Lang) -> Chain {
     let order: Vec<LlmProvider> = match cfg.force {
         Some(Force::Heuristic) => vec![],
         Some(Force::Gemini) => vec![LlmProvider::Gemini],
@@ -859,7 +851,7 @@ fn chain(cfg: &LlmSettings) -> Chain {
     let mut skipped = Vec::new();
     for p in order {
         if let Some(b) = cfg.session.blocked(p) {
-            skipped.push((p, format!("{} (запомнено в этом сеансе)", b.message)));
+            skipped.push((p, m::remembered(l, &m::reason(l, &b.kind))));
             continue;
         }
         let simulated = cfg.fail.iter().any(|(fp, _)| *fp == p);
@@ -868,7 +860,7 @@ fn chain(cfg: &LlmSettings) -> Chain {
             (Some(k), _) => k,
             (None, true) => SecretKey::new("simulated-key-0000000000"),
             (None, false) => {
-                skipped.push((p, "ключ не задан".into()));
+                skipped.push((p, m::no_key(l)));
                 continue;
             }
         };
@@ -899,32 +891,33 @@ pub async fn gather(
         pct: Mutex::new(0.0),
     };
     let p = input.params;
-    let (providers, skipped) = chain(cfg);
+    let l = input.lang;
+    let (providers, skipped) = chain(cfg, l);
     for (prov, why) in &skipped {
-        run.log(format!("{} пропущен: {why}", prov.label()));
+        run.log(format!("{} skipped: {why}", prov.label()));
     }
     let mut g = Gathered::default();
 
     // Без источников — эвристика по всему видео.
     if providers.is_empty() {
         let reason = if cfg.force == Some(Force::Heuristic) {
-            "Моменты выбраны автоматически, без AI (REELS_LLM_FORCE=heuristic)".to_owned()
-        } else if skipped.iter().all(|(_, w)| w == "ключ не задан") {
-            "Ключи AI не заданы — моменты выбраны автоматически".to_owned()
+            m::forced_heuristic(l)
+        } else if skipped.iter().all(|(_, w)| *w == m::no_key(l)) {
+            m::no_keys(l)
         } else {
-            format!(
-                "AI недоступен ({}) — моменты выбраны автоматически",
-                skipped
+            m::ai_unavailable(
+                l,
+                &skipped
                     .iter()
                     .map(|(p, w)| format!("{}: {w}", p.label()))
                     .collect::<Vec<_>>()
-                    .join("; ")
+                    .join("; "),
             )
         };
-        run.progress(10.0, "AI недоступен — выбираем моменты автоматически");
+        run.progress(10.0, m::ai_unavailable_progress(l));
         run.log(&reason);
         g.candidates =
-            heuristic_candidates(input.words, input.duration, input.span, input.count, p);
+            heuristic_candidates(input.words, input.duration, input.span, input.count, p, l);
         g.chunk_providers = vec![ClipProvider::Heuristic];
         g.chunks = 1;
         g.fallback_reason = Some(reason);
@@ -952,7 +945,7 @@ pub async fn gather(
     let total = plan.len();
     g.chunks = total;
     run.log(format!(
-        "Частей: {total} (план по {}), кандидатов на часть: {}",
+        "Parts: {total} (planned for {}), candidates per part: {}",
         primary.label(),
         plan.iter()
             .map(|c| c.want.to_string())
@@ -964,22 +957,15 @@ pub async fn gather(
     let mut heuristic_chunks = 0usize;
     for (ci, chunk) in plan.iter().enumerate() {
         let base_pct = 100.0 * ci as f64 / total as f64;
-        let part = if total > 1 {
-            format!(", часть {} из {total}", ci + 1)
-        } else {
-            String::new()
-        };
+        let part = (total > 1).then_some((ci + 1, total));
         let mut got: Option<ClipProvider> = None;
         let mut partial: Vec<Candidate> = Vec::new();
         for (pi, prov) in providers.iter().enumerate() {
             if let Some(b) = cfg.session.blocked(prov.id()) {
-                fails.push((prov.id(), b.message));
+                fails.push((prov.id(), m::reason(l, &b.kind)));
                 continue;
             }
-            run.progress(
-                base_pct,
-                format!("Выбор моментов — {}{part}", prov.id().label()),
-            );
+            run.progress(base_pct, m::picking(l, prov.id().label(), part));
             if !prov.simulated() && !g.used.contains(&prov.id()) {
                 g.used.push(prov.id());
             }
@@ -1016,12 +1002,7 @@ pub async fn gather(
                     {
                         run.progress(
                             base_pct,
-                            format!(
-                                "{} {} — пробуем {}",
-                                prov.id().label(),
-                                f.reason,
-                                next.id().label()
-                            ),
+                            m::trying_next(l, prov.id().label(), &f.reason, next.id().label()),
                         );
                     }
                 }
@@ -1031,20 +1012,20 @@ pub async fn gather(
             Some(prov) => g.chunk_providers.push(prov),
             None => {
                 heuristic_chunks += 1;
-                run.progress(base_pct, "AI недоступен — выбираем моменты автоматически");
+                run.progress(base_pct, m::ai_unavailable_progress(l));
                 g.candidates.extend(partial);
                 let lo = chunk.first_word;
                 let hi = chunk.last_word;
                 let local = &input.words[lo..=hi];
                 let dur = input.duration;
-                let mut c = heuristic_candidates(local, dur, input.span, chunk.want, p);
+                let mut c = heuristic_candidates(local, dur, input.span, chunk.want, p, l);
                 for x in &mut c {
                     x.start_word += lo;
                     x.end_word += lo;
                     x.chunk = chunk.index;
                 }
                 run.log(format!(
-                    "часть {}: AI не ответил — эвристика, кандидатов {}",
+                    "part {}: AI didn't answer — heuristic, candidates {}",
                     ci + 1,
                     c.len()
                 ));
@@ -1070,14 +1051,13 @@ pub async fn gather(
     let mut all_fails = skipped.clone();
     all_fails.extend(fails);
     if heuristic_chunks == total {
-        g.fallback_reason = Some(format!(
-            "AI недоступен ({}) — моменты выбраны автоматически",
-            uniq(&all_fails)
-        ));
+        g.fallback_reason = Some(m::ai_unavailable(l, &uniq(&all_fails)));
     } else if heuristic_chunks > 0 {
-        g.fallback_reason = Some(format!(
-            "Часть видео ({heuristic_chunks} из {total}) обработана без AI ({})",
-            uniq(&all_fails)
+        g.fallback_reason = Some(m::part_without_ai(
+            l,
+            heuristic_chunks,
+            total,
+            &uniq(&all_fails),
         ));
     } else if cfg.force.is_none()
         && g.chunk_providers.contains(&ClipProvider::Groq)
@@ -1089,9 +1069,9 @@ pub async fn gather(
             .filter(|p| **p == ClipProvider::Groq)
             .count();
         let scope = if n == total {
-            "Моменты выбраны через Groq".to_owned()
+            m::via_groq(l)
         } else {
-            format!("Часть видео ({n} из {total}) обработана через Groq")
+            m::part_via_groq(l, n, total)
         };
         g.fallback_reason = Some(format!("{scope} ({})", uniq(&all_fails)));
     }
@@ -1106,48 +1086,40 @@ pub async fn gather(
 pub async fn check_key(cfg: &LlmSettings, p: LlmProvider) -> crate::settings::ApiKeyCheck {
     use crate::settings::ApiKeyCheck;
     let res = |ok: bool, code: &'static str, message: String| ApiKeyCheck { ok, code, message };
+    let l = crate::i18n::ui_lang();
     let Some(key) = cfg.keys.key(p) else {
-        return res(false, "other", "Ключ не задан".into());
+        return res(false, "other", m::key_not_set(l));
     };
     let client = match cfg.client(p, key) {
         Ok(c) => c,
-        Err(e) => return res(false, "other", format!("Не удалось проверить ключ: {e}")),
+        Err(e) => return res(false, "other", m::key_check_failed(l, &e)),
     };
     let cancel = CancellationToken::new();
     let name = p.label();
     match client.check_key(&cancel).await {
         Ok(()) => {
             cfg.session.unblock(p);
-            res(true, "ok", "Ключ работает".into())
+            res(true, "ok", m::key_ok(l))
         }
         Err(f) => match f.kind {
-            ProviderError::InvalidKey => res(
-                false,
-                "invalid_key",
-                "Ключ не подходит — проверьте, что скопировали его целиком".into(),
-            ),
-            ProviderError::Region => res(
-                false,
-                "region",
-                format!("{name} недоступен в вашем регионе"),
-            ),
-            ProviderError::Quota | ProviderError::RateLimited { .. } => res(
-                false,
-                "quota",
-                "Лимит бесплатных запросов исчерпан — попробуйте позже".into(),
-            ),
-            ProviderError::Network | ProviderError::Timeout => res(
-                false,
-                "network",
-                format!("Нет соединения с {name} — проверьте интернет"),
-            ),
+            ProviderError::InvalidKey => res(false, "invalid_key", m::key_invalid(l)),
+            ProviderError::Region => res(false, "region", m::key_region(l, name)),
+            ProviderError::Quota | ProviderError::RateLimited { .. } => {
+                res(false, "quota", m::key_quota(l))
+            }
+            ProviderError::Network | ProviderError::Timeout => {
+                res(false, "network", m::key_network(l, name))
+            }
             other => res(
                 false,
                 "other",
-                format!(
-                    "Не удалось проверить ключ: {}{}",
-                    other.label(),
-                    f.status.map(|s| format!(" (HTTP {s})")).unwrap_or_default()
+                m::key_check_failed(
+                    l,
+                    &format!(
+                        "{}{}",
+                        other.label(),
+                        f.status.map(|s| format!(" (HTTP {s})")).unwrap_or_default()
+                    ),
                 ),
             ),
         },

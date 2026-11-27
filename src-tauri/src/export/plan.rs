@@ -92,7 +92,7 @@ pub fn assign_names(
     let mut out = Vec::with_capacity(wants.len());
     for w in wants {
         let base = names::clip_file_name(w.index, &w.title, room)
-            .ok_or_else(|| format!("слишком длинный путь к папке: {}", dir.display()))?;
+            .ok_or_else(|| format!("folder path too long: {}", dir.display()))?;
         let name = names::free_name(&base, true, |n| taken.contains(&names::name_key(n)));
         taken.insert(names::name_key(&name));
         // `.part` того же имени — от прерванного копирования, он перезапишется.

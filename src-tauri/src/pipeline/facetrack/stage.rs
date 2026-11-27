@@ -7,6 +7,7 @@
 //! ошибке) — **не ошибка задачи**: клипы без трека рендерятся по центру, причина — в
 //! `track/index.json` (предупреждение рендера) и `job.log`.
 
+use crate::i18n::facetrack as m;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -127,7 +128,7 @@ fn new_run_id() -> String {
 
 fn io_error(what: &str, e: impl std::fmt::Display) -> StageError {
     StageError::with_detail(
-        "Не удалось сохранить результат кадрирования",
+        m::save_failed(crate::i18n::Lang::En),
         format!("{what}: {e}"),
     )
 }
@@ -151,7 +152,7 @@ pub fn save_clip(
 ) -> Result<TrackFile, String> {
     if faces.frames.len() != ex.frames.len() {
         return Err(format!(
-            "детектор вернул {} кадров из {}",
+            "the detector returned {} frames of {}",
             faces.frames.len(),
             ex.frames.len()
         ));
@@ -202,9 +203,10 @@ impl FacetrackStage {
         let log = |t: &str| ctx.log.write(Some(Stage::Facetrack), t);
         let deps = &self.deps;
         let p = &deps.params;
-        ctx.progress.report(0.0, Some("Подготовка"));
-        let clips = read_clips(&ctx.dir)?;
-        let source = read_source(&ctx.dir)?;
+        let l = ctx.lang();
+        ctx.progress.report(0.0, Some(&m::preparing(l)));
+        let clips = read_clips(&ctx.dir, ctx.lang())?;
+        let source = read_source(&ctx.dir, ctx.lang())?;
         let geom = geometry(&source);
         let job_id = ctx.job.job_id.clone();
         let run_id = new_run_id();
@@ -232,25 +234,26 @@ impl FacetrackStage {
 
         if !geom.can_move() {
             log(&format!(
-                "кадр {}×{}, кроп {}×{}: исходник уже вертикальный — все клипы по центру",
+                "frame {}×{}, crop {}×{}: the source is already vertical — all clips centered",
                 geom.src_w, geom.src_h, geom.crop_w, geom.crop_h
             ));
-            all_center(&mut index, "исходник уже вертикальный");
+            all_center(&mut index, "the source is already vertical");
             write_json(&track_dir.join(INDEX_FILE), &index)?;
-            ctx.progress.report(100.0, Some("Видео уже вертикальное"));
+            ctx.progress
+                .report(100.0, Some(&m::video_already_vertical(l)));
             return Ok(());
         }
         // Опция задачи «По центру» / «Размытый фон» — как отладочное REELS_FACETRACK.
         let (forced, why) = match (deps.debug.forced, ctx.job.options.crop) {
             (Some(f), _) => (Some(f), None),
-            (None, CropMode::Center) => (Some(Forced::Center), Some("кадр «По центру»")),
-            (None, CropMode::Blur) => (Some(Forced::Blur), Some("кадр «Размытый фон»")),
+            (None, CropMode::Center) => (Some(Forced::Center), Some("crop option \"center\"")),
+            (None, CropMode::Blur) => (Some(Forced::Blur), Some("crop option \"blur\"")),
             (None, CropMode::Auto) => (None, None),
         };
         match forced {
             Some(Forced::Center) => {
                 let why = why.unwrap_or("REELS_FACETRACK=center");
-                log(&format!("{why}: все клипы по центру"));
+                log(&format!("{why}: all clips centered"));
                 all_center(&mut index, why);
                 write_json(&track_dir.join(INDEX_FILE), &index)?;
                 ctx.progress.report(100.0, None);
@@ -258,7 +261,7 @@ impl FacetrackStage {
             }
             Some(Forced::Blur) => {
                 let why = why.unwrap_or("REELS_FACETRACK=blur");
-                log(&format!("{why}: все клипы — размытый фон"));
+                log(&format!("{why}: all clips with a blurred background"));
                 for c in &clips.clips {
                     let t = TrackFile {
                         schema_version: SCHEMA_VERSION,
@@ -325,8 +328,7 @@ impl FacetrackStage {
         let mut states: Vec<ClipState> = (0..ids.len()).map(|_| ClipState::default()).collect();
         let mut rx = (forced != Some(Forced::Off)).then(|| deps.source.open(&job_id, &run_id));
         if rx.is_none() {
-            index.fallback_reason =
-                Some("модуль распознавания лиц отключён (REELS_FACETRACK=off)".into());
+            index.fallback_reason = Some(m::detector_off(l));
         }
         let mut extraction_left = ids.len();
         let mut extract_secs = 0.0;
@@ -363,7 +365,7 @@ impl FacetrackStage {
                     let (i, r) = match res {
                         Ok(v) => v,
                         Err(e) => {
-                            log(&format!("задача извлечения кадров упала: {e}"));
+                            log(&format!("frame extraction task crashed: {e}"));
                             continue;
                         }
                     };
@@ -371,7 +373,7 @@ impl FacetrackStage {
                     match r {
                         Ok(ex) if !ex.frames.is_empty() => {
                             log(&format!(
-                                "{id}: кадров {} ({}×{}), склеек {} {:?}, {:.2} с",
+                                "{id}: frames {} ({}×{}), cuts {} {:?}, {:.2} s",
                                 ex.frames.len(), ex.frame_w, ex.frame_h, ex.cuts.len(), ex.cuts,
                                 ex.ms as f64 / 1000.0
                             ));
@@ -390,11 +392,11 @@ impl FacetrackStage {
                             states[i].extracted = Some(ex);
                         }
                         Ok(_) => {
-                            log(&format!("{id}: кадры не извлечены — по центру"));
+                            log(&format!("{id}: frames not extracted — centered"));
                             states[i].result = Some(IndexClip {
                                 clip_id: id.clone(),
                                 mode: ClipCrop::Center,
-                                reason: Some("не удалось извлечь кадры".into()),
+                                reason: Some("couldn't extract frames".into()),
                             });
                         }
                         Err(FfmpegError::Cancelled) => {
@@ -405,18 +407,18 @@ impl FacetrackStage {
                             return Err(StageError::Cancelled);
                         }
                         Err(e) => {
-                            log(&format!("{id}: извлечение кадров не удалось — по центру: {}", e.stderr().lines().last().unwrap_or("")));
+                            log(&format!("{id}: frame extraction failed — centered: {}", e.stderr().lines().last().unwrap_or("")));
                             states[i].result = Some(IndexClip {
                                 clip_id: id.clone(),
                                 mode: ClipCrop::Center,
-                                reason: Some("не удалось извлечь кадры".into()),
+                                reason: Some("couldn't extract frames".into()),
                             });
                         }
                     }
                 }
-                ev = async { rx.as_mut().expect("канал есть").recv().await }, if rx.is_some() && index.fallback_reason.is_none() => {
+                ev = async { rx.as_mut().expect("the channel exists").recv().await }, if rx.is_some() && index.fallback_reason.is_none() => {
                     let Some(ev) = ev else {
-                        index.fallback_reason = Some("модуль распознавания лиц закрылся".into());
+                        index.fallback_reason = Some(m::detector_closed(l));
                         continue;
                     };
                     answered = true;
@@ -429,7 +431,7 @@ impl FacetrackStage {
                         }
                         SourceEvent::Faces { clip_id, faces } => {
                             let Some(i) = ids.iter().position(|x| *x == clip_id) else {
-                                log(&format!("рамки для неизвестного клипа {clip_id} — пропущены"));
+                                log(&format!("boxes for unknown clip {clip_id} — skipped"));
                                 continue;
                             };
                             let Some(ex) = states[i].extracted.as_ref() else { continue };
@@ -444,11 +446,11 @@ impl FacetrackStage {
                             states[i].result = Some(match saved {
                                 Ok(t) => {
                                     log(&format!(
-                                        "{clip_id}: рамок {boxes}, доля лица {:.2} → {}",
+                                        "{clip_id}: boxes {boxes}, face share {:.2} → {}",
                                         t.face_share,
                                         match t.mode {
-                                            TrackMode::Track => format!("трек ({} точек)", t.keyframes.len()),
-                                            TrackMode::Blur => "размытый фон".into(),
+                                            TrackMode::Track => format!("track ({} points)", t.keyframes.len()),
+                                            TrackMode::Blur => "blurred background".into(),
                                         }
                                     ));
                                     IndexClip {
@@ -461,11 +463,11 @@ impl FacetrackStage {
                                     }
                                 }
                                 Err(e) => {
-                                    log(&format!("{clip_id}: рамки не приняты ({e}) — по центру"));
+                                    log(&format!("{clip_id}: boxes rejected ({e}) — centered"));
                                     IndexClip {
                                         clip_id: clip_id.clone(),
                                         mode: ClipCrop::Center,
-                                        reason: Some("ответ детектора не подошёл".into()),
+                                        reason: Some("the detector's answer didn't fit".into()),
                                     }
                                 }
                             });
@@ -476,20 +478,20 @@ impl FacetrackStage {
                             }
                         }
                         SourceEvent::Failed { reason } => {
-                            log(&format!("детектор сообщил об ошибке: {reason}"));
+                            log(&format!("the detector reported an error: {reason}"));
                             index.fallback_reason = Some(reason);
                         }
                     }
                 }
                 _ = tokio::time::sleep_until(deadline.unwrap_or(far)), if detecting && deadline.is_some() => {
                     let reason = if answered {
-                        "модуль распознавания лиц перестал отвечать"
+                        m::detector_stopped(l)
                     } else {
-                        "модуль распознавания лиц не ответил"
+                        m::detector_silent(l)
                     };
                     let waited = if answered { deps.debug.stall_timeout } else { deps.debug.start_timeout };
-                    log(&format!("{reason} за {:.0} с", waited.as_secs_f64()));
-                    index.fallback_reason = Some(reason.into());
+                    log(&format!("{reason} in {:.0} s", waited.as_secs_f64()));
+                    index.fallback_reason = Some(reason);
                 }
                 _ = tick.tick() => {
                     let ext = ext_frac.lock().map(|v| v.iter().sum::<f64>() / v.len().max(1) as f64).unwrap_or(0.0);
@@ -499,9 +501,9 @@ impl FacetrackStage {
                     }).sum::<f64>().max(1.0);
                     let det = f64::from(done) / total;
                     let msg = if done > 0 {
-                        format!("Поиск лиц: {done} из {total:.0} кадров")
+                        m::searching(l, u64::from(done), total as u64)
                     } else {
-                        "Подготовка кадров".to_owned()
+                        m::preparing_frames(l)
                     };
                     ctx.progress.report(25.0 * ext + 75.0 * det.min(1.0), Some(&msg));
                 }
@@ -538,11 +540,11 @@ impl FacetrackStage {
             .filter(|c| c.mode != ClipCrop::Center)
             .count();
         log(&format!(
-            "извлечение кадров {extract_secs:.1} с ({frames_total} кадров, пул {}); детекция {detect_secs:.1} с \
-             ({}); модель {}, делегат {}; клипы: {}",
+            "frame extraction {extract_secs:.1} s ({frames_total} frames, pool {}); detection {detect_secs:.1} s \
+             ({}); model {}, delegate {}; clips: {}",
             p.extract.parallel,
             if frames_total > 0 && detect_secs > 0.0 {
-                format!("{:.1} мс/кадр", detect_secs * 1000.0 / frames_total as f64)
+                format!("{:.1} ms/frame", detect_secs * 1000.0 / frames_total as f64)
             } else {
                 "—".into()
             },
@@ -559,14 +561,14 @@ impl FacetrackStage {
         ));
         if let Some(r) = &index.fallback_reason {
             log(&format!(
-                "кадрирование по центру для клипов без трека: {r} (с треком {tracked} из {})",
+                "centered framing for clips without a track: {r} (with a track {tracked} of {})",
                 index.clips.len()
             ));
         }
         write_json(&track_dir.join(INDEX_FILE), &index)?;
         let msg = match &index.fallback_reason {
-            Some(_) => "Лица не найдены — кадрирование по центру".to_owned(),
-            None => format!("Готово: {} клипов", index.clips.len()),
+            Some(_) => m::no_faces(l),
+            None => m::done_clips(l, index.clips.len()),
         };
         ctx.progress.report(100.0, Some(&msg));
         Ok(())

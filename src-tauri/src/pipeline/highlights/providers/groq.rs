@@ -152,7 +152,7 @@ pub fn parse_success(body: &str) -> Result<(String, Usage), (ProviderError, Stri
     let v: Value = serde_json::from_str(body).map_err(|e| {
         (
             ProviderError::BadResponse,
-            format!("ответ API не JSON: {e}"),
+            format!("API response isn't JSON: {e}"),
         )
     })?;
     let usage = Usage {
@@ -165,9 +165,10 @@ pub fn parse_success(body: &str) -> Result<(String, Usage), (ProviderError, Stri
             .and_then(Value::as_u64),
         total: v.pointer("/usage/total_tokens").and_then(Value::as_u64),
     };
-    let choice = v
-        .pointer("/choices/0")
-        .ok_or((ProviderError::BadResponse, "в ответе нет choices".into()))?;
+    let choice = v.pointer("/choices/0").ok_or((
+        ProviderError::BadResponse,
+        "no choices in the response".into(),
+    ))?;
     let finish = choice
         .get("finish_reason")
         .and_then(Value::as_str)
@@ -180,13 +181,13 @@ pub fn parse_success(body: &str) -> Result<(String, Usage), (ProviderError, Stri
     match finish {
         "length" => Err((
             ProviderError::BadResponse,
-            "ответ обрезан (max_completion_tokens)".into(),
+            "response truncated (max_completion_tokens)".into(),
         )),
         "content_filter" => Err((
             ProviderError::BadResponse,
-            "ответ остановлен фильтром".into(),
+            "response stopped by a filter".into(),
         )),
-        _ if text.trim().is_empty() => Err((ProviderError::BadResponse, "пустой ответ".into())),
+        _ if text.trim().is_empty() => Err((ProviderError::BadResponse, "empty response".into())),
         _ => Ok((text, usage)),
     }
 }

@@ -149,7 +149,7 @@ fn timeline(
     let mut prev_end = 0u32;
     for (li, line) in lay.lines.iter().enumerate() {
         let first = &sub[line.words[0].index];
-        let last = &sub[line.words.last().expect("строка не пустая").index];
+        let last = &sub[line.words.last().expect("the line isn't empty").index];
         let next_first = lay.lines.get(li + 1).map(|l| &sub[l.words[0].index]);
 
         let start = cs(first.start).max(prev_end).min(dur_cs.saturating_sub(1));
@@ -233,7 +233,7 @@ fn write_ass(lines: &[LineOut], style: &SubtitleStyle, p: &SubtitleParams) -> St
     let _ = write!(
         s,
         "[Script Info]\n\
-         ; Reels Maker: субтитры клипа, стиль {id}\n\
+         ; Reels Maker: clip subtitles, style {id}\n\
          ScriptType: v4.00+\n\
          PlayResX: {w}\n\
          PlayResY: {h}\n\

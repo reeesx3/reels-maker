@@ -172,7 +172,7 @@ pub fn parse_response(
             .filter(|k| !FIELDS.contains(k))
             .collect();
         if !extra.is_empty() {
-            notes.push(format!("clips[{i}]: лишние поля {extra:?} пропущены"));
+            notes.push(format!("clips[{i}]: extra fields {extra:?} skipped"));
         }
         raw.push((
             int_field(o, "start_word", i)?,
@@ -231,7 +231,7 @@ pub fn parse_response(
             || hook.chars().count() > p.hook_max_chars
             || reason.chars().count() > p.reason_max_chars
         {
-            notes.push(format!("{tag}: длинные тексты обрезаны"));
+            notes.push(format!("{tag}: long texts truncated"));
         }
         clips.push(ModelClip {
             start_word: s,

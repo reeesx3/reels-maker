@@ -579,7 +579,10 @@ async fn silence_and_music_have_no_hallucinations() {
         match run_pipeline(&setup, &src, &dir, "auto").await {
             Err(StageError::Failed { message, .. }) => {
                 println!("{name}: {message}");
-                assert_eq!(message, NO_SPEECH);
+                assert_eq!(
+                    message,
+                    crate::i18n::transcribe::no_speech(crate::i18n::Lang::Ru)
+                );
             }
             Err(e) => panic!("{name}: {e:?}"),
             Ok(t) => {

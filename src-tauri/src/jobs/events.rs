@@ -167,7 +167,7 @@ impl JobEvents for TauriEvents {
     fn clip(&self, event: &super::rerender::ClipEvent) {
         use tauri::Emitter;
         if let Err(e) = self.app.emit(super::rerender::CLIP_EVENT, event) {
-            eprintln!("[jobs] не отправлено {}: {e}", super::rerender::CLIP_EVENT);
+            eprintln!("[jobs] not sent {}: {e}", super::rerender::CLIP_EVENT);
         }
     }
 
@@ -175,7 +175,7 @@ impl JobEvents for TauriEvents {
         use tauri::Emitter;
         use tauri::window::ProgressBarStatus;
         if let Err(e) = self.app.emit(STATE_EVENT, state) {
-            eprintln!("[jobs] не отправлено {STATE_EVENT}: {e}");
+            eprintln!("[jobs] not sent {STATE_EVENT}: {e}");
         }
         let was_running = {
             let Ok(mut t) = self.taskbar.lock() else {
@@ -213,7 +213,7 @@ impl JobEvents for TauriEvents {
     fn progress(&self, event: &ProgressEvent) {
         use tauri::Emitter;
         if let Err(e) = self.app.emit(PROGRESS_EVENT, event) {
-            eprintln!("[jobs] не отправлено {PROGRESS_EVENT}: {e}");
+            eprintln!("[jobs] not sent {PROGRESS_EVENT}: {e}");
         }
         let pct = {
             let Ok(mut t) = self.taskbar.lock() else {

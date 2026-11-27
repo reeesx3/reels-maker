@@ -110,6 +110,11 @@ pub struct StageCtx {
 }
 
 impl StageCtx {
+    /// Язык текстов задачи (ошибки, предупреждения, `reason` клипов).
+    pub fn lang(&self) -> crate::i18n::Lang {
+        self.job.options.ui_language
+    }
+
     /// Запустить ffmpeg с `-progress pipe:1` и транслировать прогресс.
     ///
     /// `expected_sec` — ожидаемая длительность выхода (для процента). `on_progress`
@@ -143,12 +148,9 @@ impl StageCtx {
             Err(FfmpegError::Cancelled) => Err(StageError::Cancelled),
             Err(FfmpegError::Aborted(e)) => Err(e),
             Err(FfmpegError::Sidecar(e)) => Err(self.sidecar_error(e)),
-            Err(FfmpegError::Exit(_) | FfmpegError::Stalled { .. }) => {
-                Err(StageError::failed(format!(
-                    "Не удалось выполнить этап «{}». Подробности — в job.log",
-                    self.stage.label()
-                )))
-            }
+            Err(FfmpegError::Exit(_) | FfmpegError::Stalled { .. }) => Err(StageError::failed(
+                crate::i18n::jobs::stage_failed_see_log(self.lang(), self.stage),
+            )),
         }
     }
 
@@ -156,15 +158,16 @@ impl StageCtx {
     pub fn sidecar_error(&self, e: SidecarError) -> StageError {
         match e {
             SidecarError::Cancelled { .. } => {
-                self.log.write(Some(self.stage), "процесс убит: отмена");
+                self.log
+                    .write(Some(self.stage), "process killed: cancelled");
                 StageError::Cancelled
             }
             SidecarError::NotFound { sidecar, .. } => StageError::with_detail(
-                format!("Не найден {} — переустановите приложение", sidecar.label()),
+                crate::i18n::jobs::program_missing(self.lang(), sidecar.label()),
                 e.to_string(),
             ),
             other => StageError::with_detail(
-                format!("Не удалось выполнить этап «{}»", self.stage.label()),
+                crate::i18n::jobs::stage_failed(self.lang(), self.stage),
                 other.to_string(),
             ),
         }
@@ -248,7 +251,7 @@ impl StageRunner for StubStage {
             let Some(sec) = self.cfg.sec else {
                 if fail {
                     return Err(StageError::with_detail(
-                        format!("Тестовый сбой этапа «{}» (REELS_STUB_FAIL)", stage.label()),
+                        crate::i18n::jobs::stub_failure(crate::i18n::Lang::Ru, stage),
                         format!("REELS_STUB_FAIL={stage}"),
                     ));
                 }
@@ -259,7 +262,7 @@ impl StageRunner for StubStage {
             ctx.run_ffmpeg(&Self::args(sec), sec, |pct| {
                 if fail && pct >= 50.0 {
                     Err(StageError::with_detail(
-                        format!("Тестовый сбой этапа «{}» (REELS_STUB_FAIL)", stage.label()),
+                        crate::i18n::jobs::stub_failure(crate::i18n::Lang::Ru, stage),
                         format!("REELS_STUB_FAIL={stage}: этап остановлен на {pct:.0} %"),
                     ))
                 } else {
@@ -283,7 +286,7 @@ impl Pipeline {
     pub fn new(runners: Vec<Arc<dyn StageRunner>>) -> Self {
         assert_eq!(runners.len(), Stage::ALL.len());
         for (r, s) in runners.iter().zip(Stage::ALL) {
-            assert_eq!(r.stage(), s, "этапы не по порядку");
+            assert_eq!(r.stage(), s, "stages out of order");
         }
         Self { runners }
     }
@@ -308,19 +311,19 @@ impl Pipeline {
                     Stage::Probe => Arc::new(ProbeStage) as Arc<dyn StageRunner>,
                     Stage::Audio => Arc::new(AudioStage),
                     Stage::Transcribe => Arc::new(TranscribeStage::new(
-                        transcribe.take().expect("один этап transcribe"),
+                        transcribe.take().expect("one transcribe stage"),
                     )),
                     Stage::Highlights => Arc::new(HighlightStage::new(
-                        highlights.take().expect("один этап highlights"),
+                        highlights.take().expect("one highlights stage"),
                     )),
                     Stage::Facetrack => Arc::new(FacetrackStage::new(
-                        facetrack.take().expect("один этап facetrack"),
+                        facetrack.take().expect("one facetrack stage"),
                     )),
                     Stage::Subtitles => Arc::new(SubtitleStage::new(
-                        subtitles.take().expect("один этап subtitles"),
+                        subtitles.take().expect("one subtitles stage"),
                     )),
                     Stage::Render => {
-                        Arc::new(RenderStage::new(render.take().expect("один этап render")))
+                        Arc::new(RenderStage::new(render.take().expect("one render stage")))
                     }
                 })
                 .collect(),

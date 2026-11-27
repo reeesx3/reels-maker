@@ -12,22 +12,26 @@
 use std::path::{Path, PathBuf};
 
 /// Хосты, которые можно открыть в браузере.
-pub const URL_HOSTS: [&str; 2] = ["aistudio.google.com", "console.groq.com"];
+use crate::i18n::{common, ui_lang};
 
-pub const NOT_ALLOWED: &str = "Открывать можно только ролики и папки программы";
+pub const URL_HOSTS: [&str; 2] = ["aistudio.google.com", "console.groq.com"];
 
 /// Канонический путь `path`, если он существует и лежит внутри одного из `roots`
 /// (несуществующие корни пропускаются).
 pub fn allowed(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let p = dunce(
         path.canonicalize()
-            .map_err(|_| "Файл или папка не найдены".to_owned())?,
+            .map_err(|_| common::path_not_found(ui_lang()))?,
     );
     let ok = roots
         .iter()
         .filter_map(|r| r.canonicalize().ok().map(dunce))
         .any(|r| p.starts_with(&r));
-    if ok { Ok(p) } else { Err(NOT_ALLOWED.into()) }
+    if ok {
+        Ok(p)
+    } else {
+        Err(common::open_not_allowed(ui_lang()))
+    }
 }
 
 /// Убрать префикс `\\?\` после `canonicalize` (Проводник и плееры его не любят).
@@ -55,7 +59,7 @@ pub fn open(path: &Path) -> Result<(), String> {
 /// Открыть ссылку в браузере по умолчанию.
 pub fn open_url(url: &str) -> Result<(), String> {
     if !url_allowed(url) {
-        return Err("Эту ссылку открыть нельзя".into());
+        return Err(common::url_not_allowed(ui_lang()));
     }
     shell_execute(std::ffi::OsStr::new(url))
 }
@@ -84,17 +88,17 @@ fn shell_execute(target: &std::ffi::OsStr) -> Result<(), String> {
     if h.0 as usize > 32 {
         Ok(())
     } else {
-        Err(format!(
-            "Не удалось открыть {} (код {})",
-            target.to_string_lossy(),
-            h.0 as usize
+        Err(common::open_failed(
+            ui_lang(),
+            &target.to_string_lossy(),
+            h.0 as usize,
         ))
     }
 }
 
 #[cfg(not(windows))]
 fn shell_execute(_target: &std::ffi::OsStr) -> Result<(), String> {
-    Err("только Windows".into())
+    Err(common::windows_only(ui_lang()))
 }
 
 /// Показать файл в Проводнике с выделением (`SHOpenFolderAndSelectItems`). Блокирующая
@@ -112,10 +116,13 @@ pub fn reveal(path: &Path) -> Result<(), String> {
         let com = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
         let res = if pidl.is_null() {
-            Err(format!("Не удалось найти {}", path.display()))
+            Err(common::reveal_not_found(
+                ui_lang(),
+                &path.display().to_string(),
+            ))
         } else {
             let r = SHOpenFolderAndSelectItems(pidl, None, 0)
-                .map_err(|e| format!("Не удалось открыть Проводник: {e}"));
+                .map_err(|e| common::explorer_failed(ui_lang(), &e.to_string()));
             ILFree(Some(pidl));
             r
         };
@@ -128,7 +135,7 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 
 #[cfg(not(windows))]
 pub fn reveal(_path: &Path) -> Result<(), String> {
-    Err("только Windows".into())
+    Err(common::windows_only(ui_lang()))
 }
 
 #[cfg(test)]
@@ -181,7 +188,7 @@ mod tests {
                 &out.join("..").join("..").join("..").join("secret.txt"),
                 &roots
             ),
-            Err(NOT_ALLOWED.into())
+            Err(common::open_not_allowed(crate::i18n::Lang::Ru))
         );
         // Соседняя папка с похожим именем.
         let jobs2 = tmp.path().join("jobs2");
@@ -217,7 +224,7 @@ mod tests {
         assert!(link.join("x.txt").is_file());
         assert_eq!(
             allowed(&link.join("x.txt"), std::slice::from_ref(&jobs)),
-            Err(NOT_ALLOWED.into())
+            Err(common::open_not_allowed(crate::i18n::Lang::Ru))
         );
     }
 }

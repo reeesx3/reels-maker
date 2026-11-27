@@ -47,6 +47,7 @@ use sidecar::Sidecars;
 /// провайдеров, уровней размышления и версий промпта на эталонных видео).
 #[doc(hidden)]
 pub mod highlights_api {
+    pub use crate::i18n::Lang;
     pub use crate::net::user_agent;
     pub use crate::pipeline::highlights::boundaries::{sentence_end_at, sentence_start_at};
     pub use crate::pipeline::highlights::choose_clips;
@@ -259,7 +260,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Задачи, которые шли при падении приложения, → interrupted.
     let recovered = jobs.recover_on_startup();
     if recovered > 0 {
-        eprintln!("[jobs] прервано при прошлом запуске: {recovered}");
+        eprintln!("[jobs] interrupted during the previous run: {recovered}");
     }
 
     app.manage(sidecars);
@@ -359,7 +360,7 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             .await
             .is_err()
         {
-            eprintln!("[jobs] задача не остановилась за {SHUTDOWN_TIMEOUT:?}, выходим");
+            eprintln!("[jobs] the job didn't stop in {SHUTDOWN_TIMEOUT:?}, exiting");
         }
         app.exit(0);
     });

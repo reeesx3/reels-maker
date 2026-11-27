@@ -140,14 +140,14 @@ impl FfmpegRun<'_> {
                 .unwrap_or_default();
             if let Some(e) = aborted {
                 self.log
-                    .write_scope(self.stage, &format!("{tag}процесс остановлен этапом"));
+                    .write_scope(self.stage, &format!("{tag}process stopped by the stage"));
                 return Err(FfmpegError::Aborted(e));
             }
             let after = stalled.unwrap_or_default();
             self.log.write_scope(
                 self.stage,
                 &format!(
-                    "{tag}процесс завис: {:.0} с без прогресса, убит\nstderr (хвост):\n{}",
+                    "{tag}process stalled: {:.0} s without progress, killed\nstderr (tail):\n{}",
                     after.as_secs_f64(),
                     tail_lines(&stderr, 20)
                 ),
@@ -172,7 +172,7 @@ impl FfmpegRun<'_> {
             }
             Err(SidecarError::Cancelled { .. }) => {
                 self.log
-                    .write_scope(self.stage, &format!("{tag}процесс убит: отмена"));
+                    .write_scope(self.stage, &format!("{tag}process killed: cancelled"));
                 Err(FfmpegError::Cancelled)
             }
             Err(e) => Err(FfmpegError::Sidecar(e)),

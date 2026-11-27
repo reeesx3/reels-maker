@@ -44,6 +44,7 @@ pub fn crops_for_render(
     clip_ids: &[String],
     clip_starts: &[f64],
     frame: &crate::pipeline::render::graph::FramePlan,
+    l: crate::i18n::Lang,
 ) -> RenderCrops {
     use crate::pipeline::render::graph::CropPlan;
     use model::{ClipCrop, INDEX_FILE, IndexFile, TrackFile, TrackMode};
@@ -92,14 +93,14 @@ pub fn crops_for_render(
             }
             Some(Ok(t)) => {
                 out.notes.push(format!(
-                    "{id}: трек для кадра {}×{} (кроп {}), а рендер {}×{} (кроп {}) — по центру",
+                    "{id}: track for a {}×{} frame (crop {}), but render is {}×{} (crop {}) — centered",
                     t.src_w, t.src_h, t.crop_w, frame.src_w, frame.src_h, frame.crop_w
                 ));
                 CropPlan::Center
             }
             Some(Err(e)) => {
                 out.notes
-                    .push(format!("{id}: трек не читается ({e}) — по центру"));
+                    .push(format!("{id}: track unreadable ({e}) — centered"));
                 CropPlan::Center
             }
             None => {
@@ -117,21 +118,23 @@ pub fn crops_for_render(
         summary.push(format!(
             "{id} {}",
             match &plan {
-                CropPlan::Center => "центр".to_owned(),
-                CropPlan::Track(k) => format!("трек ({} точек)", k.len()),
-                CropPlan::Blur => "размытый фон".to_owned(),
+                CropPlan::Center => "center".to_owned(),
+                CropPlan::Track(k) => format!("track ({} points)", k.len()),
+                CropPlan::Blur => "blurred background".to_owned(),
             }
         ));
         out.plans[i] = plan;
     }
     out.notes
-        .insert(0, format!("кадрирование: {}", summary.join(", ")));
+        .insert(0, format!("framing: {}", summary.join(", ")));
     if fallback > 0
         && let Some(reason) = index.and_then(|x| x.fallback_reason)
     {
-        out.warnings.push(format!(
-            "Кадрирование по центру: не удалось найти лица — {reason} ({fallback} из {} роликов)",
-            clip_ids.len()
+        out.warnings.push(crate::i18n::facetrack::centered_warning(
+            l,
+            &reason,
+            fallback,
+            clip_ids.len(),
         ));
     }
     out
@@ -187,7 +190,7 @@ pub async fn extract_clip(
     let _ = std::fs::remove_dir_all(frames_dir);
     std::fs::create_dir_all(frames_dir).map_err(|e| {
         FfmpegError::Sidecar(crate::sidecar::SidecarError::Io {
-            program: format!("создание {}", frames_dir.display()),
+            program: format!("creating {}", frames_dir.display()),
             source: e,
         })
     })?;

@@ -65,7 +65,7 @@ fn nearest_standard(fps: f64) -> Rate {
             let db = (b.as_f64() / fps).ln().abs();
             da.total_cmp(&db)
         })
-        .expect("список не пуст")
+        .expect("the list isn't empty")
 }
 
 /// Ближайшая стандартная, если она в пределах допуска (24 и 24000/1001 различаются на

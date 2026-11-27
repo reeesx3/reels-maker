@@ -76,7 +76,7 @@ pub struct TrackView {
 
 fn check_id(clip_id: &str) -> Result<(), String> {
     if clip_id.is_empty() || !clip_id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!("неверный id клипа: {clip_id}"));
+        return Err(format!("invalid clip id: {clip_id}"));
     }
     Ok(())
 }
@@ -100,7 +100,7 @@ fn clip_ctx(dir: &Path, clip_id: &str) -> Result<ClipCtx, String> {
         .clips
         .iter()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| format!("нет клипа {clip_id}"))?;
+        .ok_or_else(|| format!("no clip {clip_id}"))?;
     let source: SourceInfo = read_json(&dir.join(SOURCE_FILE))?;
     let geom = geometry(&source);
     Ok(ClipCtx {
@@ -135,7 +135,7 @@ fn view(dir: &Path, clip_id: &str, p: &TrackParams, write: bool) -> Result<Track
     if write {
         let t = track
             .as_ref()
-            .ok_or("нет рамок лиц (faces.json) — пересчитывать нечего")?;
+            .ok_or("no face boxes (faces.json) — nothing to recompute")?;
         let json = serde_json::to_vec_pretty(t).map_err(|e| e.to_string())?;
         write_output(&tdir.join(format!("{clip_id}.json")), &json).map_err(|e| e.to_string())?;
     }

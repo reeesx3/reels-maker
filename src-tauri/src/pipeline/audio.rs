@@ -12,6 +12,7 @@
 //! Результат проверяется: заголовок WAV (PCM, 1 канал, 16 кГц, 16 бит) и длина данных
 //! ≈ длительность × 32 000 байт. Если wav заметно короче видео — звук извлечён не весь.
 
+use crate::i18n::{Lang, media as m};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::Path;
@@ -34,8 +35,6 @@ pub const BYTES_PER_SEC: u64 = SAMPLE_RATE as u64 * 2;
 fn allowed_shortfall(duration_sec: f64) -> f64 {
     (duration_sec * 0.05).max(2.0)
 }
-
-pub const AUDIO_INCOMPLETE: &str = "Не удалось извлечь звук целиком";
 
 /// Аргументы ffmpeg. `-f wav` обязателен: по расширению `.part` ffmpeg формат не угадает.
 pub fn audio_args(src: &Path, out_part: &Path, stream_index: u32) -> Vec<OsString> {
@@ -107,7 +106,7 @@ impl WavInfo {
 /// бывает при записи в поток), берём остаток файла.
 pub fn parse_wav_header(head: &[u8], file_len: u64) -> Result<WavInfo, String> {
     if head.len() < 12 || &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
-        return Err("нет заголовка RIFF/WAVE".into());
+        return Err("no RIFF/WAVE header".into());
     }
     let u16_at = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]);
     let u32_at = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
@@ -119,7 +118,7 @@ pub fn parse_wav_header(head: &[u8], file_len: u64) -> Result<WavInfo, String> {
         let body = pos + 8;
         if id == b"fmt " {
             if body + 16 > head.len() {
-                return Err("обрезанный блок fmt".into());
+                return Err("truncated fmt chunk".into());
             }
             fmt = Some((
                 u16_at(body),
@@ -129,7 +128,7 @@ pub fn parse_wav_header(head: &[u8], file_len: u64) -> Result<WavInfo, String> {
             ));
         } else if id == b"data" {
             let (format_tag, channels, sample_rate, bits_per_sample) =
-                fmt.ok_or("блок data раньше fmt")?;
+                fmt.ok_or("data chunk before fmt")?;
             let rest = file_len.saturating_sub(body as u64);
             let data_bytes = match size as u64 {
                 0 | 0xFFFF_FFFF => rest,
@@ -146,7 +145,7 @@ pub fn parse_wav_header(head: &[u8], file_len: u64) -> Result<WavInfo, String> {
         // Блоки выровнены по 2 байта.
         pos = body + size + (size & 1);
     }
-    Err("нет блока data".into())
+    Err("no data chunk".into())
 }
 
 /// Прочитать заголовок WAV с диска.
@@ -159,37 +158,29 @@ pub fn read_wav_info(path: &Path) -> Result<WavInfo, String> {
 }
 
 /// Проверить готовый wav против длительности видео.
-pub fn check_wav(info: &WavInfo, video_sec: f64) -> Result<(), StageError> {
+pub fn check_wav(info: &WavInfo, video_sec: f64, l: Lang) -> Result<(), StageError> {
     if !info.is_whisper_format() {
         return Err(StageError::with_detail(
-            AUDIO_INCOMPLETE,
-            format!("неожиданный формат wav: {info:?}"),
+            m::audio_incomplete(l),
+            format!("unexpected wav format: {info:?}"),
         ));
     }
     let got = info.duration_sec();
     if got + allowed_shortfall(video_sec) < video_sec {
         return Err(StageError::with_detail(
-            AUDIO_INCOMPLETE,
-            format!("wav {got:.2} с при длительности видео {video_sec:.2} с"),
+            m::audio_incomplete(l),
+            format!("wav {got:.2} s for a {video_sec:.2} s video"),
         ));
     }
     Ok(())
 }
 
 /// Прочитать `source.json` задачи.
-pub fn read_source(dir: &Path) -> Result<SourceInfo, StageError> {
-    let text = std::fs::read_to_string(dir.join(SOURCE_FILE)).map_err(|e| {
-        StageError::with_detail(
-            "Нет сведений о видео — перезапустите обработку",
-            e.to_string(),
-        )
-    })?;
-    serde_json::from_str(&text).map_err(|e| {
-        StageError::with_detail(
-            "Нет сведений о видео — перезапустите обработку",
-            e.to_string(),
-        )
-    })
+pub fn read_source(dir: &Path, l: Lang) -> Result<SourceInfo, StageError> {
+    let text = std::fs::read_to_string(dir.join(SOURCE_FILE))
+        .map_err(|e| StageError::with_detail(m::no_video_info(l), e.to_string()))?;
+    serde_json::from_str(&text)
+        .map_err(|e| StageError::with_detail(m::no_video_info(l), e.to_string()))
 }
 
 /// Размер `audio.wav`: 16 кГц × 16 бит моно + заголовок, с запасом 10 % и 64 МБ на
@@ -200,20 +191,20 @@ pub fn wav_space_needed(duration_sec: f64) -> u64 {
 }
 
 /// Хватит ли места под звук: иначе ошибка `disk_full` с цифрами.
-fn check_space(dir: &Path, duration_sec: f64) -> Result<(), StageError> {
+fn check_space(dir: &Path, duration_sec: f64, l: Lang) -> Result<(), StageError> {
     let need = wav_space_needed(duration_sec);
     match crate::models::disk::free_bytes(dir) {
         Some(free) if free < need => Err(StageError::with_detail(
-            format!(
-                "Не хватает места на диске {} — нужно {}, свободно {}",
-                dir.components()
+            m::disk_full(
+                l,
+                &dir.components()
                     .next()
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .unwrap_or_default(),
-                crate::models::human_mb(need),
-                crate::models::human_mb(free)
+                &crate::models::human_mb(l, need),
+                &crate::models::human_mb(l, free),
             ),
-            format!("нужно {need} байт, свободно {free}"),
+            format!("need {need} bytes, {free} free"),
         )
         .with_code(crate::jobs::model::FailureCode::DiskFull)),
         _ => Ok(()),
@@ -233,17 +224,18 @@ impl StageRunner for AudioStage {
 
     fn run<'a>(&'a self, ctx: &'a StageCtx) -> StageFuture<'a> {
         Box::pin(async move {
-            let source = read_source(&ctx.dir)?;
+            let l = ctx.lang();
+            let source = read_source(&ctx.dir, l)?;
             let audio = source
                 .audio
                 .as_ref()
-                .ok_or_else(|| StageError::failed("В видео нет звука — нечего распознавать"))?;
-            check_space(&ctx.dir, source.duration_sec)?;
+                .ok_or_else(|| StageError::failed(m::no_audio(l)))?;
+            check_space(&ctx.dir, source.duration_sec, l)?;
             let delay = audio.start_time.unwrap_or(0.0) - source.start_time.unwrap_or(0.0);
             if delay.abs() > 0.001 {
                 ctx.log.write(
                     Some(Stage::Audio),
-                    &format!("звук сдвинут относительно видео на {delay:+.3} с"),
+                    &format!("audio is shifted from video by {delay:+.3} s"),
                 );
             }
 
@@ -253,19 +245,19 @@ impl StageRunner for AudioStage {
             ctx.run_ffmpeg(&args, source.duration_sec, |_| Ok(()))
                 .await?;
 
-            let info =
-                read_wav_info(&part).map_err(|e| StageError::with_detail(AUDIO_INCOMPLETE, e))?;
+            let info = read_wav_info(&part)
+                .map_err(|e| StageError::with_detail(m::audio_incomplete(l), e))?;
             ctx.log.write(
                 Some(Stage::Audio),
                 &format!(
-                    "audio.wav: {:.2} с, {:.1} МБ",
+                    "audio.wav: {:.2} s, {:.1} MB",
                     info.duration_sec(),
                     info.data_bytes as f64 / 1e6
                 ),
             );
-            check_wav(&info, source.duration_sec)?;
+            check_wav(&info, source.duration_sec, l)?;
             rename_with_retry(&part, &out)
-                .map_err(|e| StageError::with_detail("Не удалось сохранить звук", e.to_string()))
+                .map_err(|e| StageError::with_detail(m::save_audio_failed(l), e.to_string()))
         })
     }
 }
@@ -321,7 +313,7 @@ mod tests {
         assert!(parse_wav_header(b"not a wav file at all", 100).is_err());
         let stereo = parse_wav_header(&header(2, 44_100, 16, 100, false), 1000).unwrap();
         assert!(!stereo.is_whisper_format());
-        assert!(check_wav(&stereo, 0.0).is_err());
+        assert!(check_wav(&stereo, 0.0, Lang::Ru).is_err());
     }
 
     #[test]
@@ -333,13 +325,13 @@ mod tests {
             bits_per_sample: 16,
             data_bytes: (sec * BYTES_PER_SEC as f64) as u64,
         };
-        assert!(check_wav(&wav(600.0), 600.0).is_ok());
+        assert!(check_wav(&wav(600.0), 600.0, Lang::Ru).is_ok());
         // Дорожка короче на 20 с из 600 (меньше 5 %) — допустимо.
-        assert!(check_wav(&wav(580.0), 600.0).is_ok());
-        assert!(check_wav(&wav(500.0), 600.0).is_err());
+        assert!(check_wav(&wav(580.0), 600.0, Lang::Ru).is_ok());
+        assert!(check_wav(&wav(500.0), 600.0, Lang::Ru).is_err());
         // Короткое видео: допуск не меньше 2 с.
-        assert!(check_wav(&wav(9.0), 10.0).is_ok());
-        assert!(check_wav(&wav(7.0), 10.0).is_err());
+        assert!(check_wav(&wav(9.0), 10.0, Lang::Ru).is_ok());
+        assert!(check_wav(&wav(7.0), 10.0, Lang::Ru).is_err());
     }
 
     /// Первый отсчёт громче порога, с.

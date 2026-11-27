@@ -16,6 +16,7 @@ pub mod manifest;
 pub mod names;
 pub mod plan;
 
+use crate::i18n::export as m;
 use std::path::{Path, PathBuf};
 
 use crate::jobs::clock::now_ms;
@@ -29,11 +30,6 @@ use plan::{Existing, Want};
 /// Запас свободного места сверх размера роликов.
 const SPACE_MARGIN: u64 = 16 * 1024 * 1024;
 const LOG_TAG: &str = "export";
-
-pub const NOTHING_TO_COPY: &str = "Нет готовых роликов для копирования";
-pub const CANCELLED: &str = "Копирование отменено — ролики остались в папке программы";
-pub const NO_FOLDERS: &str =
-    "Папки «Видео» и «Документы» недоступны — ролики остались в папке программы";
 
 /// Настройки экспорта. В приложении читаются заново при каждом экспорте
 /// ([`ExportConfig::from_env`]), тесты задают напрямую.
@@ -89,6 +85,8 @@ pub struct ExportRequest {
     pub source_path: String,
     /// `None` — все готовые ролики; иначе только эти клипы (этап 9).
     pub selection: Option<Vec<String>>,
+    /// Язык текстов задачи (ошибки в `export.json`, прогресс).
+    pub lang: crate::i18n::Lang,
 }
 
 /// Готовый ролик для копирования.
@@ -103,7 +101,7 @@ fn ready_clips(job_dir: &Path, selection: Option<&[String]>) -> Result<Vec<Ready
     let clips: ClipsFile = std::fs::read_to_string(job_dir.join(CLIPS_FILE))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| format!("нет или повреждён {CLIPS_FILE}"))?;
+        .ok_or_else(|| format!("{CLIPS_FILE} is missing or damaged"))?;
     let report: RenderReport = crate::pipeline::render::read_report(job_dir)?;
     let mut out = Vec::new();
     for (i, clip) in clips.clips.iter().enumerate() {
@@ -183,12 +181,12 @@ pub fn export(
     match &info.error {
         None => log.write_tag(
             LOG_TAG,
-            &format!("скопировано {} в {}", info.files.len(), info.dir),
+            &format!("copied {} to {}", info.files.len(), info.dir),
         ),
-        Some(e) => log.write_tag(LOG_TAG, &format!("ошибка: {}", e.message)),
+        Some(e) => log.write_tag(LOG_TAG, &format!("error: {}", e.message)),
     }
     if let Err(e) = manifest::write(&req.job_dir, &info) {
-        log.write_tag(LOG_TAG, &format!("не записан export.json: {e}"));
+        log.write_tag(LOG_TAG, &format!("export.json not written: {e}"));
     }
     info
 }
@@ -225,14 +223,14 @@ fn run(
         Ok(r) => r,
         Err(e) => {
             log.write_tag(LOG_TAG, &e);
-            return failed(out_dir, prev_files, NOTHING_TO_COPY);
+            return failed(out_dir, prev_files, m::nothing_to_copy(req.lang));
         }
     };
     // Выбранные клипы скрыты (или без ролика): копировать нечего, но их прошлые копии
     // удаляются — в папке экспорта, где они лежат.
     let only_remove = ready.is_empty() && req.selection.is_some();
     if ready.is_empty() && !only_remove {
-        return failed(out_dir, prev_files, NOTHING_TO_COPY);
+        return failed(out_dir, prev_files, m::nothing_to_copy(req.lang));
     }
     if only_remove && prev.is_none() {
         return ExportInfo {
@@ -245,11 +243,7 @@ fn run(
     }
     if cfg.fail {
         let dir = prev.map_or(out_dir, |p| p.dir.clone());
-        return failed(
-            dir,
-            prev_files,
-            "Тестовый сбой копирования (REELS_EXPORT_FAIL)",
-        );
+        return failed(dir, prev_files, m::test_failure(req.lang));
     }
 
     let stem = Path::new(&req.source_path)
@@ -261,9 +255,9 @@ fn run(
     else {
         log.write_tag(
             LOG_TAG,
-            &format!("недоступны корни экспорта: {:?}", cfg.roots),
+            &format!("export roots unavailable: {:?}", cfg.roots),
         );
-        return failed(out_dir, Vec::new(), NO_FOLDERS);
+        return failed(out_dir, Vec::new(), m::no_folders(req.lang));
     };
     let dir_text = dir.display().to_string();
 
@@ -290,11 +284,11 @@ fn run(
         let mut info = failed(
             dir_text,
             del.keep,
-            format!(
-                "Не хватает места на диске {} — нужно {}, свободно {}. Ролики остались в папке программы",
-                drive_label(&dir),
-                crate::models::human_mb(need),
-                crate::models::human_mb(free + freed)
+            m::disk_full(
+                req.lang,
+                &drive_label(&dir),
+                &crate::models::human_mb(req.lang, need),
+                &crate::models::human_mb(req.lang, free + freed),
             ),
         );
         if let Some(e) = info.error.as_mut() {
@@ -305,10 +299,10 @@ fn run(
 
     for name in &del.delete {
         match std::fs::remove_file(dir.join(name)) {
-            Ok(()) => log.write_tag(LOG_TAG, &format!("удалён прошлый экспорт: {name}")),
+            Ok(()) => log.write_tag(LOG_TAG, &format!("deleted previous export: {name}")),
             Err(e) => log.write_tag(
                 LOG_TAG,
-                &format!("не удалён прошлый экспорт {name} (оставлен): {e}"),
+                &format!("previous export {name} not deleted (kept): {e}"),
             ),
         }
     }
@@ -318,11 +312,7 @@ fn run(
         Ok(t) => t,
         Err(e) => {
             log.write_tag(LOG_TAG, &e);
-            return failed(
-                dir_text,
-                del.keep,
-                "Слишком длинный путь к папке роликов — ролики остались в папке программы",
-            );
+            return failed(dir_text, del.keep, m::path_too_long(req.lang));
         }
     };
 
@@ -330,7 +320,7 @@ fn run(
     let mut done_bytes = 0u64;
     let n = ready.len();
     for (k, (r, (_, name))) in ready.iter().zip(&targets).enumerate() {
-        let text = format!("Копирование в папку — {} из {n}", k + 1);
+        let text = m::copying(req.lang, k + 1, n);
         progress(pct(done_bytes, total), Some(&text));
         let dst = dir.join(name);
         let res = copy::copy_file(&r.src, &dst, cancel, &mut |b| {
@@ -351,22 +341,20 @@ fn run(
                     rev: r.rev,
                 });
             }
-            Err(copy::CopyError::Cancelled) => return failed(dir_text, files, CANCELLED),
+            Err(copy::CopyError::Cancelled) => {
+                return failed(dir_text, files, m::cancelled(req.lang));
+            }
             Err(copy::CopyError::Io(e)) => {
                 log.write_tag(
                     LOG_TAG,
                     &format!("{} → {}: {e}", r.src.display(), dst.display()),
                 );
-                return failed(
-                    dir_text,
-                    files,
-                    format!("Не удалось скопировать ролики в папку: {e}"),
-                );
+                return failed(dir_text, files, m::copy_failed(req.lang, &e.to_string()));
             }
         }
     }
     if n > 0 {
-        progress(100.0, Some(&format!("Скопировано {n} из {n}")));
+        progress(100.0, Some(&m::copied(req.lang, n)));
     }
     ExportInfo {
         schema_version: SCHEMA_VERSION,

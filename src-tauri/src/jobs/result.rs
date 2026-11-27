@@ -14,9 +14,6 @@ use crate::export::manifest::{self, ExportInfo};
 use crate::pipeline::highlights::select::{CLIPS_FILE, ClipOrigin, ClipProvider, ClipsFile};
 use crate::pipeline::render::report::{ClipStatus, RenderReport};
 
-pub const FILE_MISSING: &str = "Файл ролика не найден — повторите создание роликов";
-pub const NOT_RENDERED: &str = "Ролик не создан";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ItemStatus {
@@ -107,6 +104,9 @@ fn copy_name_matches(path: &str, index: usize, title: &str) -> bool {
 
 /// Собрать результат задачи из файлов её папки.
 pub fn build(job: JobState, dir: &Path) -> JobResult {
+    // Тексты строятся сейчас, для экрана — на языке интерфейса.
+    let l = crate::i18n::ui_lang();
+    use crate::i18n::jobs as m;
     let clips: Option<ClipsFile> = std::fs::read_to_string(dir.join(CLIPS_FILE))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
@@ -126,13 +126,13 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
                     (ItemStatus::Done, None)
                 }
                 Some(r) if r.status == ClipStatus::Done => {
-                    (ItemStatus::Error, Some(FILE_MISSING.to_owned()))
+                    (ItemStatus::Error, Some(m::clip_file_missing(l)))
                 }
                 Some(r) => (
                     ItemStatus::Error,
-                    Some(r.error.clone().unwrap_or_else(|| NOT_RENDERED.into())),
+                    Some(r.error.clone().unwrap_or_else(|| m::clip_not_rendered(l))),
                 ),
-                None => (ItemStatus::Error, Some(NOT_RENDERED.to_owned())),
+                None => (ItemStatus::Error, Some(m::clip_not_rendered(l))),
             };
             let done = status == ItemStatus::Done;
             let copy = export
@@ -178,7 +178,7 @@ pub fn build(job: JobState, dir: &Path) -> JobResult {
             });
         }
     }
-    let source_problem = super::store::edit_source_problem(&job);
+    let source_problem = super::store::edit_source_problem(&job, crate::i18n::ui_lang());
     JobResult {
         job,
         clips,
@@ -257,7 +257,10 @@ mod tests {
         assert_eq!(b.file, None);
         // render.json говорит done, а файла нет.
         assert_eq!(c.status, ItemStatus::Error);
-        assert_eq!(c.error.as_deref(), Some(FILE_MISSING));
+        assert_eq!(
+            c.error.as_deref(),
+            Some(crate::i18n::jobs::clip_file_missing(crate::i18n::Lang::Ru).as_str())
+        );
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["items"][0]["durationSec"], 20.0);
         assert_eq!(v["clips"]["meta"]["fallbackReason"], "почему");

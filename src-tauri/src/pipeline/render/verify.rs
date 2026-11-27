@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use super::graph::Rate;
+use crate::i18n::{Lang, render as m};
 use crate::pipeline::probe::parse_rate;
 use crate::sidecar::{CancellationToken, Sidecar, SidecarError, Sidecars, SpawnOptions};
 
@@ -31,6 +32,8 @@ pub struct VerifySpec {
     /// Потолок среднего битрейта файла (видео + звук), бит/с.
     pub max_bitrate: u64,
     pub audio_rate: u32,
+    /// Язык причины отказа (`render.json`).
+    pub lang: Lang,
 }
 
 /// Сведения о годном ролике.
@@ -100,7 +103,7 @@ fn box_header<R: Read>(r: &mut R, remaining: u64) -> std::io::Result<Option<(Str
     if size < header || size > remaining {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("атом {kind}: размер {size} вне файла"),
+            format!("atom {kind}: size {size} outside the file"),
         ));
     }
     Ok(Some((kind, size, header)))
@@ -196,72 +199,57 @@ fn secs(s: &Option<String>) -> Option<f64> {
         .filter(|v| v.is_finite())
 }
 
-fn fmt_sec(v: f64) -> String {
-    format!("{v:.2}").replace('.', ",")
-}
-
 /// Проверить ролик по выводу ffprobe и атомам. Чистая функция.
 pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyReport, VerifyError> {
+    let l = spec.lang;
     let p: Probe = serde_json::from_str(json)
-        .map_err(|e| VerifyError::new("Не удалось прочитать готовый ролик", e.to_string()))?;
+        .map_err(|e| VerifyError::new(m::v_unreadable(l), e.to_string()))?;
     let v = p
         .streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("video"))
-        .ok_or_else(|| VerifyError::new("В ролике нет видео", "нет видеопотока"))?;
+        .ok_or_else(|| VerifyError::new(m::v_no_video(l), "no video stream"))?;
     let a = p
         .streams
         .iter()
         .find(|s| s.codec_type.as_deref() == Some("audio"))
-        .ok_or_else(|| VerifyError::new("Ролик получился без звука", "нет аудиопотока"))?;
+        .ok_or_else(|| VerifyError::new(m::v_no_audio(l), "no audio stream"))?;
 
     if !atoms.moov_before_mdat() {
         return Err(VerifyError::new(
-            "Файл записан не полностью или без быстрого старта (moov после mdat)",
-            format!("верхние атомы: {}", atoms.top.join(" ")),
+            m::v_no_faststart(l),
+            format!("top-level atoms: {}", atoms.top.join(" ")),
         ));
     }
     let codec = v.codec_name.as_deref().unwrap_or("?");
     if codec != "h264" {
-        return Err(VerifyError::new(
-            format!("Неверный кодек видео: {codec}"),
-            codec,
-        ));
+        return Err(VerifyError::new(m::v_codec(l, codec), codec));
     }
     let profile = v.profile.as_deref().unwrap_or("?");
     if profile != "High" {
-        return Err(VerifyError::new(
-            format!("Профиль H.264 не High: {profile}"),
-            profile,
-        ));
+        return Err(VerifyError::new(m::v_profile(l, profile), profile));
     }
     let level = v.level.unwrap_or(0);
     if level > 42 || level <= 0 {
         return Err(VerifyError::new(
-            format!("Уровень H.264 {:.1} вместо ≤ 4.2", level as f64 / 10.0),
+            m::v_level(l, level as f64 / 10.0),
             format!("level={level}"),
         ));
     }
     let (w, h) = (v.width.unwrap_or(0), v.height.unwrap_or(0));
     if (w, h) != (spec.width, spec.height) {
         return Err(VerifyError::new(
-            format!("Неверный размер кадра {w}×{h}"),
-            format!("ожидалось {}×{}", spec.width, spec.height),
+            m::v_size(l, w, h),
+            format!("expected {}×{}", spec.width, spec.height),
         ));
     }
     let pix = v.pix_fmt.as_deref().unwrap_or("?");
     if pix != "yuv420p" {
-        return Err(VerifyError::new(
-            format!("Неверный формат пикселей: {pix}"),
-            pix,
-        ));
+        return Err(VerifyError::new(m::v_pix(l, pix), pix));
     }
     let sar = v.sample_aspect_ratio.as_deref().unwrap_or("1:1");
     if sar != "1:1" {
-        return Err(VerifyError::new(
-            format!("Пиксели не квадратные (SAR {sar})"),
-            sar,
-        ));
+        return Err(VerifyError::new(m::v_sar(l, sar), sar));
     }
     let r = v.r_frame_rate.as_deref().and_then(parse_rate);
     let avg = v.avg_frame_rate.as_deref().and_then(parse_rate);
@@ -269,10 +257,10 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
     let close = |x: Option<f64>| x.is_some_and(|x| (x / want - 1.0).abs() < 0.002);
     if !close(r) || !close(avg) || want > 60.0 + 1e-6 {
         return Err(VerifyError::new(
-            format!(
-                "Частота кадров {} вместо {}",
+            m::v_fps(
+                l,
                 v.avg_frame_rate.as_deref().unwrap_or("?"),
-                spec.rate
+                &spec.rate.to_string(),
             ),
             format!(
                 "r_frame_rate={:?} avg_frame_rate={:?}",
@@ -287,7 +275,7 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
     ];
     if tags != [Some("bt709"); 3] || v.color_range.as_deref() != Some("tv") {
         return Err(VerifyError::new(
-            "Нет меток цвета BT.709",
+            m::v_color(l),
             format!("{tags:?} range={:?}", v.color_range),
         ));
     }
@@ -296,7 +284,7 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
         .any(|d| d.side_data_type.as_deref() == Some("Display Matrix"))
     {
         return Err(VerifyError::new(
-            "В ролике осталась матрица поворота",
+            m::v_rotation(l),
             "side data Display Matrix",
         ));
     }
@@ -306,9 +294,9 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
         && a.channels == Some(2);
     if !a_ok {
         return Err(VerifyError::new(
-            "Звук не AAC-LC 48 кГц стерео",
+            m::v_audio_format(l),
             format!(
-                "{:?} {:?} {:?} Гц, каналов {:?}",
+                "{:?} {:?} {:?} Hz, channels {:?}",
                 a.codec_name, a.profile, a.sample_rate, a.channels
             ),
         ));
@@ -320,13 +308,9 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
         .unwrap_or(0.0);
     if (vdur - spec.len).abs() > frame + 1e-3 {
         return Err(VerifyError::new(
+            m::v_duration(l, vdur, spec.len),
             format!(
-                "Длительность {} с вместо {} с",
-                fmt_sec(vdur),
-                fmt_sec(spec.len)
-            ),
-            format!(
-                "видео {vdur:.3} с, клип {:.3} с, кадр {frame:.4} с",
+                "video {vdur:.3} s, clip {:.3} s, frame {frame:.4} s",
                 spec.len
             ),
         ));
@@ -336,22 +320,13 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
     let aac_frame = 1024.0 / f64::from(spec.audio_rate.max(1));
     if (adur - spec.len).abs() > frame + aac_frame + 1e-3 {
         return Err(VerifyError::new(
-            format!(
-                "Длина звука {} с вместо {} с",
-                fmt_sec(adur),
-                fmt_sec(spec.len)
-            ),
-            format!("звук {adur:.3} с, клип {:.3} с", spec.len),
+            m::v_audio_duration(l, adur, spec.len),
+            format!("audio {adur:.3} s, clip {:.3} s", spec.len),
         ));
     }
     if vdur < spec.min_sec - frame || vdur > spec.max_sec + frame {
         return Err(VerifyError::new(
-            format!(
-                "Длительность {} с вне {}–{} с",
-                fmt_sec(vdur),
-                spec.min_sec,
-                spec.max_sec
-            ),
+            m::v_duration_range(l, vdur, spec.min_sec, spec.max_sec),
             format!("{vdur:.3}"),
         ));
     }
@@ -372,11 +347,7 @@ pub fn check(json: &str, atoms: &AtomInfo, spec: &VerifySpec) -> Result<VerifyRe
         });
     if bitrate > spec.max_bitrate {
         return Err(VerifyError::new(
-            format!(
-                "Битрейт {:.1} Мбит/с выше потолка {:.1}",
-                bitrate as f64 / 1e6,
-                spec.max_bitrate as f64 / 1e6
-            ),
+            m::v_bitrate(l, bitrate as f64 / 1e6, spec.max_bitrate as f64 / 1e6),
             format!("{bitrate} > {}", spec.max_bitrate),
         ));
     }
@@ -398,7 +369,7 @@ pub async fn verify_file(
     spec: &VerifySpec,
     cancel: Option<CancellationToken>,
 ) -> Result<VerifyReport, VerifyError> {
-    let unreadable = |d: String| VerifyError::new("Не удалось прочитать готовый ролик", d);
+    let unreadable = |d: String| VerifyError::new(m::v_unreadable(spec.lang), d);
     let atoms = read_atoms(path).map_err(|e| unreadable(e.to_string()))?;
     let args: Vec<std::ffi::OsString> = vec![
         "-v".into(),
@@ -443,6 +414,7 @@ mod tests {
             max_sec: 30.0,
             max_bitrate: 12_128_000,
             audio_rate: 48_000,
+            lang: Lang::Ru,
         }
     }
 

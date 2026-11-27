@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use reels_maker_lib::highlights_api::{
     ApiKeys, CancellationToken, Candidate, ClipProvider, ClipSpan, Event, Force, Gathered,
-    HighlightParams, Input, LlmSettings, PROMPT_VERSION, Session, Transcript, build_lines,
+    HighlightParams, Input, Lang, LlmSettings, PROMPT_VERSION, Session, Transcript, build_lines,
     check_invariants, choose_clips, chunk_by_time, first_words, gather, parse_response,
     sentence_end_at, sentence_start_at, user_agent,
 };
@@ -224,6 +224,7 @@ fn main() {
         count: args.count,
         language: &tr.language,
         params: &params,
+        lang: Lang::Ru,
     };
     let log = Arc::new(Mutex::new(Vec::<String>::new()));
     let log_c = log.clone();
@@ -258,6 +259,7 @@ fn main() {
         span,
         args.count,
         &params,
+        Lang::Ru,
     );
     let total_sec = t0.elapsed().as_secs_f64();
     let errors = check_invariants(&out.clips, &tr.words, duration, span);

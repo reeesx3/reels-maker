@@ -45,6 +45,7 @@ use tokio::sync::watch;
 
 use crate::export::manifest::ExportInfo;
 use crate::export::{ExportConfig, ExportRequest};
+use crate::i18n::{jobs as m, ui_lang};
 use crate::pipeline::highlights::select::{CLIPS_FILE, ClipsFile};
 use crate::power::{KeepAwake, NoKeepAwake};
 use crate::sidecar::{CancellationToken, Sidecars};
@@ -183,7 +184,7 @@ impl JobManager {
     }
 
     pub fn create_job(&self, path: &str, options: JobOptions) -> Result<JobState, String> {
-        options.validate()?;
+        options.validate(ui_lang())?;
         self.inner.store.create(path, options)
     }
 
@@ -213,7 +214,7 @@ impl JobManager {
         selection: Option<Vec<String>>,
     ) -> Result<ExportInfo, String> {
         if self.pipeline_of(job_id) {
-            return Err("Задача ещё обрабатывается — дождитесь окончания".into());
+            return Err(m::still_processing(ui_lang()));
         }
         let _one = self.inner.export_lock.lock().await;
         let state = self.inner.store.load(job_id)?;
@@ -223,10 +224,10 @@ impl JobManager {
             .export
             .as_ref()
             .map(|f| f())
-            .ok_or("Копирование недоступно")?;
+            .ok_or_else(|| m::copy_unavailable(ui_lang()))?;
         let dir = self.inner.store.job_dir(job_id)?;
         let log = Arc::new(JobLog::open(&dir));
-        log.write_tag("export", "копирование по кнопке");
+        log.write_tag("export", "copy requested by the user");
         let progress = Arc::new(Progress::new(
             job_id.to_owned(),
             ProgressStage::Export,
@@ -235,6 +236,7 @@ impl JobManager {
         let req = ExportRequest {
             job_dir: dir,
             jobs_root: self.inner.store.root().to_owned(),
+            lang: state.options.ui_language,
             source_path: state.source_path,
             selection,
         };
@@ -257,21 +259,20 @@ impl JobManager {
             .as_ref()
             .is_some_and(|r| r.job_id == job_id && r.kind == RunKind::Pipeline)
         {
-            return Err("Задача ещё обрабатывается — править ролики можно после окончания".into());
+            return Err(m::edit_while_processing(ui_lang()));
         }
         let mut state = self.inner.store.load(job_id)?;
         let dir = self.inner.store.job_dir(job_id)?;
         let path = dir.join(CLIPS_FILE);
-        let text = std::fs::read_to_string(&path)
-            .map_err(|_| "Нет списка клипов — сначала нужно выбрать моменты".to_owned())?;
-        let mut clips: ClipsFile = serde_json::from_str(&text)
-            .map_err(|_| "Список клипов повреждён — перезапустите выбор моментов".to_owned())?;
+        let text = std::fs::read_to_string(&path).map_err(|_| m::no_clips_list(ui_lang()))?;
+        let mut clips: ClipsFile =
+            serde_json::from_str(&text).map_err(|_| m::clips_list_corrupt(ui_lang()))?;
         let (clips0, options0) = (clips.clone(), state.options.clone());
         let out = f(&dir, &mut state, &mut clips)?;
         if clips != clips0 {
             let json = serde_json::to_vec_pretty(&clips).map_err(|e| e.to_string())?;
             fsio::write_output(&path, &json)
-                .map_err(|e| format!("Не удалось сохранить правку: {e}"))?;
+                .map_err(|e| m::edit_save_failed(ui_lang(), &e.to_string()))?;
         }
         drop(slot);
         if state.options != options0 {
@@ -282,7 +283,7 @@ impl JobManager {
 
     pub fn delete_job(&self, job_id: &str) -> Result<(), String> {
         if self.running_id().as_deref() == Some(job_id) {
-            return Err("Нельзя удалить задачу во время обработки — сначала отмените её".into());
+            return Err(m::delete_while_running(ui_lang()));
         }
         self.inner.store.delete(job_id)
     }
@@ -323,12 +324,9 @@ impl JobManager {
         let mut slot = lock(&self.inner.running);
         if let Some(r) = slot.as_ref() {
             return Err(match r.kind {
-                RunKind::Rerender => format!(
-                    "Обновляются ролики «{}» — дождитесь окончания или отмените",
-                    r.file_name
-                ),
-                RunKind::Pipeline if r.job_id == job_id => "Эта задача уже обрабатывается".into(),
-                RunKind::Pipeline => format!("Уже идёт обработка «{}»", r.file_name),
+                RunKind::Rerender => m::rerender_running(ui_lang(), &r.file_name),
+                RunKind::Pipeline if r.job_id == job_id => m::this_job_running(ui_lang()),
+                RunKind::Pipeline => m::other_job_running(ui_lang(), &r.file_name),
             });
         }
 
@@ -336,16 +334,13 @@ impl JobManager {
         let dir = self.inner.store.job_dir(job_id)?;
         let log = Arc::new(JobLog::open(&dir));
 
-        if let Some((message, code)) = source_problem(&state) {
+        if let Some((message, code)) = source_problem(&state, state.options.ui_language) {
             let stage = from
                 .or_else(|| state.first_unfinished())
                 .unwrap_or(Stage::Probe);
             log.write(
                 Some(stage),
-                &format!(
-                    "исходник не прошёл проверку ({code:?}): {}",
-                    state.source_path
-                ),
+                &format!("source check failed ({code:?}): {}", state.source_path),
             );
             state.stage_failed(stage, message.clone(), Some(code));
             self.save(&mut state);
@@ -363,9 +358,9 @@ impl JobManager {
         log.write(
             None,
             &format!(
-                "запуск с этапа {first}{}; исходник: {}",
+                "run from stage {first}{}; source: {}",
                 if from.is_some() {
-                    " (выбран вручную)"
+                    " (chosen manually)"
                 } else {
                     ""
                 },
@@ -446,8 +441,8 @@ impl JobManager {
                     if let Ok(dir) = self.inner.store.job_dir(&state.job_id) {
                         JobLog::open(&dir).write(
                             None,
-                            "приложение было закрыто во время копирования в папку — ролики готовы, \
-                             копирование можно повторить",
+                            "the app was closed while copying to the folder — clips are ready, \
+                             copying can be repeated",
                         );
                     }
                     self.save(&mut state);
@@ -461,7 +456,7 @@ impl JobManager {
             self.clear_outputs(&dir, stage);
             JobLog::open(&dir).write(
                 Some(stage),
-                "приложение было закрыто во время обработки — задача прервана",
+                "the app was closed during processing — the job was interrupted",
             );
             self.save(&mut state);
             count += 1;
@@ -495,7 +490,7 @@ impl JobManager {
             self.clear_outputs(&dir, stage);
             state.stage_started(stage);
             self.save(&mut state);
-            log.write(Some(stage), "старт");
+            log.write(Some(stage), "start");
 
             let ctx = StageCtx {
                 stage,
@@ -530,7 +525,7 @@ impl JobManager {
                     }
                     state.stage_done(stage);
                     self.save(&mut state);
-                    log.write(Some(stage), &format!("готово за {secs:.1} с"));
+                    log.write(Some(stage), &format!("done in {secs:.1} s"));
                     ran_render |= stage == Stage::Render;
                 }
                 Err(StageError::Cancelled) => {
@@ -543,7 +538,7 @@ impl JobManager {
                     code,
                 }) => {
                     self.clear_outputs(&dir, stage);
-                    let mut text = format!("ошибка через {secs:.1} с: {message}");
+                    let mut text = format!("failed after {secs:.1} s: {message}");
                     if let Some(d) = detail {
                         text.push('\n');
                         text.push_str(&d);
@@ -551,9 +546,9 @@ impl JobManager {
                     log.write(Some(stage), &text);
                     // Этап упал из-за исходника (удалён, флешка отключена, изменён) —
                     // пользователю важна эта причина, а не общий текст этапа.
-                    let (message, code) = match source_problem(&state) {
+                    let (message, code) = match source_problem(&state, state.options.ui_language) {
                         Some((m, c)) => {
-                            log.write(Some(stage), &format!("причина — исходник: {m}"));
+                            log.write(Some(stage), &format!("cause — the source: {m}"));
                             (m, Some(c))
                         }
                         None => (message, code),
@@ -576,7 +571,7 @@ impl JobManager {
                     .stage_ms
                     .insert("export".into(), t.elapsed().as_millis() as u64);
             }
-            log.write(None, "задача завершена");
+            log.write(None, "job finished");
         } else {
             let why = *lock(&reason);
             state.stop(why);
@@ -584,8 +579,8 @@ impl JobManager {
             log.write(
                 Some(state.stage),
                 match why {
-                    StopReason::Cancelled => "отменено пользователем",
-                    StopReason::Interrupted => "прервано: окно закрыто",
+                    StopReason::Cancelled => "cancelled by the user",
+                    StopReason::Interrupted => "interrupted: window closed",
                 },
             );
         }
@@ -622,12 +617,13 @@ impl JobManager {
             ProgressStage::Export,
             self.inner.events.clone(),
         ));
-        progress.report(0.0, Some("Копирование в папку"));
+        progress.report(0.0, Some(&m::copying_to_folder(state.options.ui_language)));
         let req = ExportRequest {
             job_dir: dir.to_owned(),
             jobs_root: self.inner.store.root().to_owned(),
             source_path: state.source_path.clone(),
             selection: None,
+            lang: state.options.ui_language,
         };
         let info = run_export(cfg, req, token.child_token(), log.clone(), progress.clone()).await;
         progress.finish();
@@ -642,7 +638,7 @@ impl JobManager {
             let path = dir.join(&name);
             for p in [fsio::with_suffix(&path, PART_SUFFIX), path] {
                 if let Err(e) = remove_any(&p) {
-                    eprintln!("[jobs] не удалось удалить {}: {e}", p.display());
+                    eprintln!("[jobs] couldn't delete {}: {e}", p.display());
                 }
             }
         }
@@ -654,7 +650,7 @@ impl JobManager {
         {
             let _guard = lock(&self.inner.write_lock);
             if let Err(e) = self.inner.store.save(state) {
-                eprintln!("[jobs] не записан state.json задачи {}: {e}", state.job_id);
+                eprintln!("[jobs] state.json of job {} not written: {e}", state.job_id);
             }
         }
         self.inner.events.state(state);
@@ -674,23 +670,17 @@ impl JobManager {
             .hooks
             .rerender
             .clone()
-            .ok_or("Перерендер клипов недоступен")?;
+            .ok_or_else(|| m::rerender_unavailable(ui_lang()))?;
         if ids.is_empty() {
             return Ok(());
         }
         let mut slot = lock(&self.inner.running);
         match slot.as_ref() {
             Some(r) if r.kind == RunKind::Pipeline => {
-                return Err(format!(
-                    "Идёт обработка «{}» — применить правку можно, когда она закончится",
-                    r.file_name
-                ));
+                return Err(m::apply_while_pipeline(ui_lang(), &r.file_name));
             }
             Some(r) if r.job_id != job_id => {
-                return Err(format!(
-                    "Обновляются ролики «{}» — дождитесь окончания",
-                    r.file_name
-                ));
+                return Err(m::rerender_running_wait(ui_lang(), &r.file_name));
             }
             Some(_) => {
                 let queued = lock(&self.inner.queue).enqueue(job_id, &ids);
@@ -852,14 +842,14 @@ impl JobManager {
                 clip_id,
                 ClipPhase::Error,
                 0.0,
-                Some("Задача не найдена".into()),
+                Some(m::job_not_found(ui_lang())),
                 None,
             );
             return;
         };
         let log = Arc::new(JobLog::open(&dir));
-        log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: применение правки"));
-        if let Some(message) = store::edit_source_problem(&job) {
+        log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: applying the edit"));
+        if let Some(message) = store::edit_source_problem(&job, job.options.ui_language) {
             log.write_tag(rerender::LOG_TAG, &format!("{clip_id}: {message}"));
             self.clip_event(job_id, clip_id, ClipPhase::Error, 0.0, Some(message), None);
             return;
@@ -879,6 +869,7 @@ impl JobManager {
                 }
             })
         };
+        let lang = job.options.ui_language;
         let ctx = rerender::RerenderCtx {
             job,
             dir: dir.clone(),
@@ -897,8 +888,8 @@ impl JobManager {
                 {
                     Ok(info) => info
                         .error
-                        .map(|e| format!("Ролик готов, но не скопирован в папку: {}", e.message)),
-                    Err(e) => Some(format!("Ролик готов, но не скопирован в папку: {e}")),
+                        .map(|e| m::clip_ready_not_copied(lang, &e.message)),
+                    Err(e) => Some(m::clip_ready_not_copied(lang, &e)),
                 };
                 let warning = match (ok.warning, note) {
                     (Some(a), Some(b)) => Some(format!("{a}. {b}")),
@@ -915,11 +906,11 @@ impl JobManager {
         log.write_tag(
             rerender::LOG_TAG,
             &format!(
-                "{clip_id}: {} за {:.1} с{}{}",
+                "{clip_id}: {} in {:.1} s{}{}",
                 match phase {
-                    ClipPhase::Done => "готово",
-                    ClipPhase::Cancelled => "отменено",
-                    _ => "ошибка",
+                    ClipPhase::Done => "done",
+                    ClipPhase::Cancelled => "cancelled",
+                    _ => "error",
                 },
                 started.elapsed().as_secs_f64(),
                 error
@@ -972,6 +963,7 @@ async fn run_export(
     progress: Arc<Progress>,
 ) -> ExportInfo {
     let dir = req.job_dir.clone();
+    let lang = req.lang;
     let log2 = log.clone();
     let res = tokio::task::spawn_blocking(move || {
         crate::export::export(&cfg, &req, &cancel, &log2, &|pct, msg| {
@@ -980,12 +972,12 @@ async fn run_export(
     })
     .await;
     res.unwrap_or_else(|e| {
-        log.write_tag("export", &format!("сбой копирования: {e}"));
+        log.write_tag("export", &format!("copy crashed: {e}"));
         crate::export::failure(
             dir.join(crate::pipeline::render::report::OUT_DIR)
                 .display()
                 .to_string(),
-            "Не удалось скопировать ролики в папку. Подробности — в job.log",
+            m::copy_failed_see_log(lang),
         )
     })
 }
@@ -1003,22 +995,22 @@ fn write_summary(
     use crate::pipeline::render::report::ClipStatus;
 
     let result = match state.status {
-        JobStatus::Done => "готово".to_owned(),
+        JobStatus::Done => "done".to_owned(),
         JobStatus::Error => match &state.error {
-            Some(e) => format!("ошибка на этапе {}: {}", e.stage, e.message),
-            None => "ошибка".to_owned(),
+            Some(e) => format!("error at stage {}: {}", e.stage, e.message),
+            None => "error".to_owned(),
         },
-        JobStatus::Cancelled => format!("отменено на этапе {}", state.stage),
-        JobStatus::Interrupted => format!("прервано на этапе {}", state.stage),
+        JobStatus::Cancelled => format!("cancelled at stage {}", state.stage),
+        JobStatus::Interrupted => format!("interrupted at stage {}", state.stage),
         JobStatus::Running | JobStatus::Idle => format!("{:?}", state.status),
     };
-    let mut lines = vec![format!("итог: {result}")];
+    let mut lines = vec![format!("summary: {result}")];
     let stages: Vec<String> = times
         .iter()
-        .map(|(name, secs)| format!("{name} {secs:.1} с"))
+        .map(|(name, secs)| format!("{name} {secs:.1} s"))
         .collect();
     lines.push(format!(
-        "время: {}; всего {:.1} с",
+        "time: {}; total {:.1} s",
         if stages.is_empty() {
             "—".to_owned()
         } else {
@@ -1033,7 +1025,7 @@ fn write_summary(
             .filter(|c| c.status == ClipStatus::Done)
             .count();
         lines.push(format!(
-            "роликов: {done} из {}, энкодер {}",
+            "clips: {done} of {}, encoder {}",
             report.clips.len(),
             report.encoder.name()
         ));
@@ -1050,7 +1042,7 @@ fn write_summary(
             }
         }
         lines.push(format!(
-            "моменты: {}{}",
+            "moments: {}{}",
             providers.join(", "),
             clips
                 .meta
@@ -1062,9 +1054,9 @@ fn write_summary(
     }
     if let Some(e) = export {
         lines.push(match &e.error {
-            None => format!("папка: {}; скопировано {}", e.dir, e.files.len()),
+            None => format!("folder: {}; copied {}", e.dir, e.files.len()),
             Some(err) => format!(
-                "папка: {}; скопировано {}; ошибка копирования: {}",
+                "folder: {}; copied {}; copy error: {}",
                 e.dir,
                 e.files.len(),
                 err.message

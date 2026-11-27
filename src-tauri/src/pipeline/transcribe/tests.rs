@@ -101,7 +101,7 @@ fn stdout_segment_times() {
 fn exit_codes() {
     assert_eq!(exit_code_text(Some(-1_073_740_791)), "0xC0000409");
     assert_eq!(exit_code_text(Some(1)), "1");
-    assert_eq!(exit_code_text(None), "нет");
+    assert_eq!(exit_code_text(None), "none");
 }
 
 #[test]

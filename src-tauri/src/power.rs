@@ -7,9 +7,6 @@
 //! выходе процесса Windows снимает его сама. Проверка: `powercfg /requests`
 //! (администратор) — раздел SYSTEM, «Reels Maker обрабатывает видео».
 
-/// Причина в `powercfg /requests`.
-pub const REASON: &str = "Reels Maker обрабатывает видео";
-
 /// Источник охранников (фейк в тестах).
 pub trait KeepAwake: Send + Sync {
     /// Охранник: пока жив, система не уходит в сон.
@@ -32,10 +29,11 @@ impl KeepAwake for SystemKeepAwake {
     fn acquire(&self) -> Box<dyn Send> {
         #[cfg(windows)]
         {
-            match win::PowerRequest::new(REASON) {
+            let reason = crate::i18n::common::power_reason(crate::i18n::ui_lang());
+            match win::PowerRequest::new(&reason) {
                 Ok(r) => Box::new(r),
                 Err(e) => {
-                    eprintln!("[power] запрос не создан: {e}");
+                    eprintln!("[power] request not created: {e}");
                     Box::new(())
                 }
             }

@@ -66,9 +66,9 @@ pub struct Usage {
 impl Usage {
     pub fn describe(&self) -> String {
         let f = |v: Option<u64>| v.map_or("?".into(), |v| v.to_string());
-        let mut s = format!("вход {}, выход {}", f(self.input), f(self.output));
+        let mut s = format!("input {}, output {}", f(self.input), f(self.output));
         if let Some(t) = self.thinking {
-            s.push_str(&format!(" (размышления {t})"));
+            s.push_str(&format!(" (thinking {t})"));
         }
         s
     }
@@ -122,17 +122,17 @@ pub enum ProviderError {
 impl ProviderError {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::RateLimited { .. } => "лимит запросов",
-            Self::Quota => "дневная квота исчерпана",
-            Self::Server => "ошибка сервера",
-            Self::Timeout => "таймаут",
-            Self::Network => "нет соединения",
-            Self::Region => "недоступен в регионе",
-            Self::InvalidKey => "неверный ключ",
-            Self::TooLarge => "запрос слишком большой",
-            Self::BadResponse => "плохой ответ",
-            Self::Rejected => "запрос отклонён",
-            Self::Cancelled => "отмена",
+            Self::RateLimited { .. } => "rate limit",
+            Self::Quota => "daily quota used up",
+            Self::Server => "server error",
+            Self::Timeout => "timeout",
+            Self::Network => "no connection",
+            Self::Region => "unavailable in the region",
+            Self::InvalidKey => "invalid key",
+            Self::TooLarge => "request too large",
+            Self::BadResponse => "bad response",
+            Self::Rejected => "request rejected",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -207,7 +207,7 @@ pub async fn send(
             return Err(ProviderFailure {
                 kind: ProviderError::Cancelled,
                 status: None,
-                detail: "отмена".into(),
+                detail: "cancelled".into(),
                 elapsed: started.elapsed(),
             });
         }
@@ -244,7 +244,7 @@ pub fn clip_body(body: &str, keys: &[&SecretKey]) -> String {
         return b;
     }
     let mut s: String = b.chars().take(BODY_KEEP).collect();
-    s.push_str("…[обрезано]");
+    s.push_str("…[truncated]");
     s
 }
 
@@ -342,9 +342,9 @@ impl FailMode {
                 "429",
             ),
             Self::Server => fail(ProviderError::Server, Some(500), "500"),
-            Self::Region => fail(ProviderError::Region, Some(403), "регион"),
-            Self::BadKey => fail(ProviderError::InvalidKey, Some(401), "неверный ключ"),
-            Self::Timeout => fail(ProviderError::Timeout, None, "таймаут"),
+            Self::Region => fail(ProviderError::Region, Some(403), "region"),
+            Self::BadKey => fail(ProviderError::InvalidKey, Some(401), "invalid key"),
+            Self::Timeout => fail(ProviderError::Timeout, None, "timeout"),
             Self::BadJson => Ok(RawResponse {
                 status: 200,
                 text: "Sure! Here are the clips: [start 10, end 40]".into(),
@@ -434,7 +434,7 @@ mod tests {
         let k = SecretKey::new("gsk_0123456789abcdefghijklmnop");
         let body = format!("{}{}", "x".repeat(5000), k.expose());
         let c = clip_body(&body, &[&k]);
-        assert!(c.ends_with("[обрезано]"));
+        assert!(c.ends_with("[truncated]"));
         let c = clip_body(&format!("key {}", k.expose()), &[&k]);
         assert!(!c.contains(k.expose()));
     }

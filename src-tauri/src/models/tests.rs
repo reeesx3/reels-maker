@@ -63,13 +63,22 @@ fn error_texts() {
         need_bytes: 631_445_314,
         free_bytes: 100_000_000,
     };
+    use crate::i18n::Lang;
     assert_eq!(
-        e.to_string(),
+        e.message(Lang::Ru),
         "Не хватает места на диске C:: для модели нужно 602 МБ, свободно 95 МБ"
     );
     assert_eq!(
-        ModelError::WrongFile("small".into()).to_string(),
+        e.to_string(),
+        "Not enough space on drive C:: the model needs 602 MB, 95 MB free"
+    );
+    assert_eq!(
+        ModelError::WrongFile("small".into()).message(Lang::Ru),
         "Это не файл модели small"
+    );
+    assert_eq!(
+        ModelError::WrongFile("small".into()).message(Lang::En),
+        "This isn't the small model file"
     );
 }
 
@@ -376,7 +385,10 @@ async fn no_network_is_download_error() {
     };
     let err = m.ensure(s, &opts, &|_| {}).await.unwrap_err();
     assert!(matches!(err, ModelError::Download(_)), "{err:?}");
-    assert!(err.to_string().contains("проверьте подключение"));
+    assert!(
+        err.message(crate::i18n::Lang::Ru)
+            .contains("проверьте подключение")
+    );
 }
 
 #[tokio::test]

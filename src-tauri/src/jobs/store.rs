@@ -13,10 +13,7 @@ use super::model::{FailureCode, JobOptions, JobState, SourceFingerprint};
 pub const STATE_FILE: &str = "state.json";
 const STATE_TMP_SUFFIX: &str = ".tmp";
 
-/// Сообщение пользователю, если исходник пропал или изменился.
-pub const SOURCE_CHANGED: &str =
-    "Исходный файл изменился после создания задачи — обработайте его заново";
-pub const JOB_NOT_FOUND: &str = "Задача не найдена";
+use crate::i18n::{Lang, jobs as m, ui_lang};
 
 #[derive(Debug, Clone)]
 pub struct JobStore {
@@ -39,16 +36,16 @@ impl JobStore {
         if is_valid_job_id(job_id) {
             Ok(self.root.join(job_id))
         } else {
-            Err(JOB_NOT_FOUND.into())
+            Err(m::job_not_found(ui_lang()))
         }
     }
 
     /// Проверить исходник, создать папку и `state.json` со статусом `idle`.
     pub fn create(&self, source_path: &str, options: JobOptions) -> Result<JobState, String> {
         let source = fingerprint(Path::new(source_path))
-            .ok_or_else(|| format!("Файл не найден: {source_path}"))?;
+            .ok_or_else(|| m::file_not_found(ui_lang(), source_path))?;
         std::fs::create_dir_all(&self.root)
-            .map_err(|e| format!("Не удалось создать папку задач: {e}"))?;
+            .map_err(|e| m::jobs_dir_failed(ui_lang(), &e.to_string()))?;
 
         let now = now_ms();
         for _ in 0..16 {
@@ -58,20 +55,20 @@ impl JobStore {
                 Ok(()) => {
                     let state = JobState::new(job_id, source_path.to_owned(), source, options, now);
                     self.save(&state)
-                        .map_err(|e| format!("Не удалось записать состояние задачи: {e}"))?;
+                        .map_err(|e| m::job_state_write_failed(ui_lang(), &e.to_string()))?;
                     return Ok(state);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(format!("Не удалось создать папку задачи: {e}")),
+                Err(e) => return Err(m::job_dir_failed(ui_lang(), &e.to_string())),
             }
         }
-        Err("Не удалось подобрать имя папки задачи".into())
+        Err(m::job_dir_name_failed(ui_lang()))
     }
 
     pub fn load(&self, job_id: &str) -> Result<JobState, String> {
         let path = self.job_dir(job_id)?.join(STATE_FILE);
-        let text = std::fs::read_to_string(&path).map_err(|_| JOB_NOT_FOUND.to_owned())?;
-        parse_state(&text).map_err(|e| format!("Файл состояния задачи повреждён: {e}"))
+        let text = std::fs::read_to_string(&path).map_err(|_| m::job_not_found(ui_lang()))?;
+        parse_state(&text).map_err(|e| m::job_state_corrupt(ui_lang(), &e))
     }
 
     /// Записать `state.json` атомарно (`state.json.tmp` → rename с повторами).
@@ -95,7 +92,7 @@ impl JobStore {
                 let text = match std::fs::read_to_string(&path) {
                     Ok(t) => t,
                     Err(err) => {
-                        eprintln!("[jobs] пропущена {}: {err}", path.display());
+                        eprintln!("[jobs] skipped {}: {err}", path.display());
                         return None;
                     }
                 };
@@ -103,13 +100,13 @@ impl JobStore {
                     Ok(state) if e.file_name().to_string_lossy() == state.job_id => Some(state),
                     Ok(_) => {
                         eprintln!(
-                            "[jobs] пропущена {}: jobId не совпадает с папкой",
+                            "[jobs] skipped {}: jobId doesn't match the folder",
                             path.display()
                         );
                         None
                     }
                     Err(err) => {
-                        eprintln!("[jobs] пропущена {}: {err}", path.display());
+                        eprintln!("[jobs] skipped {}: {err}", path.display());
                         None
                     }
                 }
@@ -126,16 +123,16 @@ impl JobStore {
     pub fn delete(&self, job_id: &str) -> Result<(), String> {
         let dir = self.job_dir(job_id)?;
         if !dir.join(STATE_FILE).is_file() {
-            return Err(JOB_NOT_FOUND.into());
+            return Err(m::job_not_found(ui_lang()));
         }
-        std::fs::remove_dir_all(&dir).map_err(|e| format!("Не удалось удалить задачу: {e}"))
+        std::fs::remove_dir_all(&dir).map_err(|e| m::job_delete_failed(ui_lang(), &e.to_string()))
     }
 }
 
 fn parse_state(text: &str) -> Result<JobState, String> {
     let state: JobState = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if state.schema_version != super::model::SCHEMA_VERSION {
-        return Err(format!("неизвестная версия схемы {}", state.schema_version));
+        return Err(format!("unknown schema version {}", state.schema_version));
     }
     Ok(state)
 }
@@ -149,42 +146,28 @@ pub fn fingerprint(path: &Path) -> Option<SourceFingerprint> {
     })
 }
 
-/// Исходник на месте и не изменился.
-/// Исходник не найден: удалён, флешка или сетевой диск отключены.
-pub fn source_missing(path: &str) -> String {
-    format!(
-        "Исходный файл не найден: {path}. Если он на флешке или сетевом диске — подключите его и нажмите «Повторить»"
-    )
-}
-
 /// Что не так с исходником — для правки роликов (этап 9): текст без «Повторить».
-pub fn edit_source_problem(state: &JobState) -> Option<String> {
-    source_problem(state).map(|(_, code)| match code {
-        FailureCode::SourceChanged => format!(
-            "Исходный файл {} изменился — править ролики этой задачи нельзя. Обработайте видео заново.",
-            state.source_path
-        ),
-        _ => format!(
-            "Для правки нужен исходный файл: {} — он перемещён или удалён. Верните его на место (или подключите диск).",
-            state.source_path
-        ),
+pub fn edit_source_problem(state: &JobState, l: Lang) -> Option<String> {
+    source_problem(state, l).map(|(_, code)| match code {
+        FailureCode::SourceChanged => m::edit_source_changed(l, &state.source_path),
+        _ => m::edit_source_missing(l, &state.source_path),
     })
 }
 
-/// Что не так с исходником: `None` — на месте и не изменился.
-pub fn source_problem(state: &JobState) -> Option<(String, FailureCode)> {
+/// Что не так с исходником: `None` — на месте и не изменился. Текст — на языке `l`.
+pub fn source_problem(state: &JobState, l: Lang) -> Option<(String, FailureCode)> {
     match fingerprint(Path::new(&state.source_path)) {
         Some(fp) if fp == state.source => None,
-        Some(_) => Some((SOURCE_CHANGED.into(), FailureCode::SourceChanged)),
+        Some(_) => Some((m::source_changed(l), FailureCode::SourceChanged)),
         None => Some((
-            source_missing(&state.source_path),
+            m::source_missing(l, &state.source_path),
             FailureCode::SourceMissing,
         )),
     }
 }
 
-pub fn check_source(state: &JobState) -> Result<(), String> {
-    source_problem(state).map_or(Ok(()), |(m, _)| Err(m))
+pub fn check_source(state: &JobState, l: Lang) -> Result<(), String> {
+    source_problem(state, l).map_or(Ok(()), |(m, _)| Err(m))
 }
 
 /// `20261121-153012-a1b2`: время UTC + 4 hex-символа.
@@ -279,9 +262,10 @@ mod tests {
         );
 
         store.delete(&a.job_id).unwrap();
-        assert_eq!(store.load(&a.job_id).unwrap_err(), JOB_NOT_FOUND);
-        assert_eq!(store.delete(&a.job_id).unwrap_err(), JOB_NOT_FOUND);
-        assert_eq!(store.delete("..").unwrap_err(), JOB_NOT_FOUND);
+        let nf = m::job_not_found(Lang::Ru);
+        assert_eq!(store.load(&a.job_id).unwrap_err(), nf);
+        assert_eq!(store.delete(&a.job_id).unwrap_err(), nf);
+        assert_eq!(store.delete("..").unwrap_err(), nf);
     }
 
     #[test]
@@ -341,24 +325,33 @@ mod tests {
         let store = JobStore::new(tmp.path().join("jobs"));
         let src = source(&tmp);
         let job = store.create(&src, JobOptions::default()).unwrap();
-        assert_eq!(check_source(&job), Ok(()));
+        assert_eq!(check_source(&job, Lang::Ru), Ok(()));
 
         // Изменился размер.
         std::fs::write(&src, b"changed content, longer").unwrap();
-        assert_eq!(check_source(&job).unwrap_err(), SOURCE_CHANGED);
+        assert_eq!(
+            check_source(&job, Lang::Ru).unwrap_err(),
+            m::source_changed(Lang::Ru)
+        );
 
         // Тот же размер, другой mtime.
         let mut same_size = job.clone();
         same_size.source = fingerprint(Path::new(&src)).unwrap();
-        assert_eq!(check_source(&same_size), Ok(()));
+        assert_eq!(check_source(&same_size, Lang::Ru), Ok(()));
         same_size.source.mtime_ms += 1;
-        assert_eq!(check_source(&same_size).unwrap_err(), SOURCE_CHANGED);
+        assert_eq!(
+            check_source(&same_size, Lang::Ru).unwrap_err(),
+            m::source_changed(Lang::Ru)
+        );
 
         // Файла нет.
         std::fs::remove_file(&src).unwrap();
         assert_eq!(
-            source_problem(&job),
-            Some((source_missing(&job.source_path), FailureCode::SourceMissing))
+            source_problem(&job, Lang::Ru),
+            Some((
+                m::source_missing(Lang::Ru, &job.source_path),
+                FailureCode::SourceMissing
+            ))
         );
     }
 }

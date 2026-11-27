@@ -38,7 +38,7 @@ impl SubtitleStyleId {
             None => (
                 Self::DEFAULT,
                 Some(format!(
-                    "стиль субтитров {s:?} неизвестен — используется «{}»",
+                    "subtitle style {s:?} is unknown — using {}",
                     preset(Self::DEFAULT).name
                 )),
             ),
@@ -152,7 +152,7 @@ pub fn preset(id: SubtitleStyleId) -> SubtitleStyle {
     match id {
         SubtitleStyleId::Classic => SubtitleStyle {
             id,
-            name: "Классика",
+            name: "Classic",
             font_file: "Montserrat-ExtraBold.ttf",
             font_name: "Montserrat ExtraBold",
             bold: false,
@@ -172,7 +172,7 @@ pub fn preset(id: SubtitleStyleId) -> SubtitleStyle {
         },
         SubtitleStyleId::Box => SubtitleStyle {
             id,
-            name: "Плашка",
+            name: "Box",
             font_file: "Montserrat-Bold.ttf",
             font_name: "Montserrat",
             bold: true,
@@ -198,7 +198,7 @@ pub fn preset(id: SubtitleStyleId) -> SubtitleStyle {
         },
         SubtitleStyleId::Minimal => SubtitleStyle {
             id,
-            name: "Минимал",
+            name: "Minimal",
             font_file: "Inter-SemiBold.ttf",
             font_name: "Inter SemiBold",
             bold: false,
@@ -221,11 +221,14 @@ pub fn preset(id: SubtitleStyleId) -> SubtitleStyle {
     }
 }
 
-/// Все пресеты для UI.
-pub fn list() -> Vec<SubtitleStyleInfo> {
+/// Все пресеты для UI; названия — на языке `l`.
+pub fn list(l: crate::i18n::Lang) -> Vec<SubtitleStyleInfo> {
     SubtitleStyleId::ALL
         .into_iter()
-        .map(|id| preset(id).info())
+        .map(|id| SubtitleStyleInfo {
+            name: crate::i18n::subtitles::style_name(l, id),
+            ..preset(id).info()
+        })
         .collect()
 }
 
@@ -242,7 +245,7 @@ mod tests {
         );
         let (id, warn) = SubtitleStyleId::resolve("default");
         assert_eq!(id, SubtitleStyleId::Classic);
-        assert!(warn.unwrap().contains("«Классика»"));
+        assert!(warn.unwrap().contains("Classic"));
         let (id, warn) = SubtitleStyleId::resolve("neon");
         assert_eq!(id, SubtitleStyleId::Classic);
         assert!(warn.unwrap().contains("\"neon\""));
@@ -250,7 +253,7 @@ mod tests {
 
     #[test]
     fn list_has_three_presets_one_default() {
-        let l = list();
+        let l = list(crate::i18n::Lang::Ru);
         let ids: Vec<&str> = l.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["classic", "box", "minimal"]);
         assert_eq!(l.iter().filter(|s| s.is_default).count(), 1);

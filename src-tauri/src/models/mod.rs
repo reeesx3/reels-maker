@@ -29,6 +29,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::i18n::Lang;
 use crate::jobs::fsio::{rename_with_retry, with_suffix, write_atomic};
 pub use download::{DownloadEvent, DownloadOptions};
 
@@ -138,40 +139,43 @@ pub enum ModelError {
     Cancelled,
 }
 
-impl std::fmt::Display for ModelError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl ModelError {
+    /// Текст для пользователя на языке `l`.
+    pub fn message(&self, l: Lang) -> String {
+        use crate::i18n::models as m;
         match self {
-            Self::UnknownModel(id) => write!(f, "Неизвестная модель {id}"),
-            Self::Download(_) => write!(
-                f,
-                "Не удалось скачать модель распознавания речи — проверьте подключение к интернету"
-            ),
-            Self::Corrupt(_) => write!(
-                f,
-                "Скачанная модель повреждена — попробуйте ещё раз или укажите файл модели"
-            ),
+            Self::UnknownModel(id) => m::unknown_model(l, id),
+            Self::Download(_) => m::download_failed(l),
+            Self::Corrupt(_) => m::corrupt(l),
             Self::DiskFull {
                 drive,
                 need_bytes,
                 free_bytes,
-            } => write!(
-                f,
-                "Не хватает места на диске {drive}: для модели нужно {}, свободно {}",
-                human_mb(*need_bytes),
-                human_mb(*free_bytes)
+            } => m::disk_full(
+                l,
+                drive,
+                &human_mb(l, *need_bytes),
+                &human_mb(l, *free_bytes),
             ),
-            Self::WrongFile(id) => write!(f, "Это не файл модели {id}"),
-            Self::Io(e) => write!(f, "Ошибка работы с файлом модели: {e}"),
-            Self::Cancelled => write!(f, "Отменено"),
+            Self::WrongFile(id) => m::wrong_file(l, id),
+            Self::Io(e) => m::io(l, e),
+            Self::Cancelled => m::cancelled(l),
         }
+    }
+}
+
+/// Английский текст (журнал, технические подробности).
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::En))
     }
 }
 
 impl std::error::Error for ModelError {}
 
 /// Мегабайты для сообщений — двоичные, как в проводнике Windows: `487601967` → `"465 МБ"`.
-pub fn human_mb(bytes: u64) -> String {
-    format!("{} МБ", mib(bytes))
+pub fn human_mb(l: Lang, bytes: u64) -> String {
+    crate::i18n::models::mb(l, mib(bytes))
 }
 
 /// Байты → целые МиБ.
@@ -505,12 +509,12 @@ impl ModelManager {
         }
         if !corrupt.is_empty() && failures.is_empty() {
             Err(ModelError::Corrupt(format!(
-                "SHA256 не совпал: {}",
+                "SHA256 mismatch: {}",
                 corrupt.join(", ")
             )))
         } else if !corrupt.is_empty() {
             Err(ModelError::Corrupt(format!(
-                "SHA256 не совпал: {}; ошибки: {}",
+                "SHA256 mismatch: {}; errors: {}",
                 corrupt.join(", "),
                 failures.join("; ")
             )))

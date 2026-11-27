@@ -9,10 +9,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::media as m;
 use crate::jobs::fsio::write_output;
 use crate::jobs::model::{JobOptions, Stage};
 use crate::jobs::stages::{StageCtx, StageError, StageFuture, StageRunner};
-use crate::jobs::store::{SOURCE_CHANGED, check_source};
+use crate::jobs::store::check_source;
 use crate::sidecar::{CancellationToken, Sidecar, SidecarError, Sidecars, SpawnOptions};
 
 /// Файл с [`SourceInfo`] в папке задачи.
@@ -176,11 +177,11 @@ pub enum ProbeError {
 impl std::fmt::Display for ProbeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::FileNotFound(p) => write!(f, "файл не найден: {p}"),
-            Self::NotAVideo(detail) => write!(f, "это не видеофайл или он повреждён ({detail})"),
-            Self::NoVideoStream => write!(f, "в файле нет видеопотока (только звук?)"),
+            Self::FileNotFound(p) => write!(f, "file not found: {p}"),
+            Self::NotAVideo(detail) => write!(f, "not a video file or damaged ({detail})"),
+            Self::NoVideoStream => write!(f, "no video stream in the file (audio only?)"),
             Self::Sidecar(e) => e.fmt(f),
-            Self::BadOutput(e) => write!(f, "не удалось разобрать ответ ffprobe: {e}"),
+            Self::BadOutput(e) => write!(f, "couldn't parse the ffprobe output: {e}"),
         }
     }
 }
@@ -314,7 +315,7 @@ pub fn parse_ffprobe_json(json: &str, file_size: u64) -> Result<SourceInfo, Prob
     let height = video.height.unwrap_or(0);
     if width == 0 || height == 0 {
         return Err(ProbeError::NotAVideo(
-            "не удалось определить размер кадра".into(),
+            "couldn't determine the frame size".into(),
         ));
     }
 
@@ -331,7 +332,7 @@ pub fn parse_ffprobe_json(json: &str, file_size: u64) -> Result<SourceInfo, Prob
         .or(video.duration.as_deref())
         .and_then(|d| d.trim().parse::<f64>().ok())
         .filter(|d| d.is_finite() && *d > 0.0)
-        .ok_or_else(|| ProbeError::NotAVideo("не удалось определить длительность".into()))?;
+        .ok_or_else(|| ProbeError::NotAVideo("couldn't determine the duration".into()))?;
 
     let rotation = stream_rotation(video);
     let (display_width, display_height) = if rotation % 180 == 90 {
@@ -394,7 +395,7 @@ fn ffprobe_error_detail(stderr: &str, path: &Path) -> String {
         .lines()
         .map(str::trim)
         .rfind(|l| !l.is_empty())
-        .unwrap_or("ffprobe завершился с ошибкой");
+        .unwrap_or("ffprobe failed");
     line.strip_prefix(path_str.as_ref())
         .map(|rest| rest.trim_start_matches(':').trim())
         .unwrap_or(line)
@@ -466,11 +467,12 @@ impl StageRunner for ProbeStage {
 
     fn run<'a>(&'a self, ctx: &'a StageCtx) -> StageFuture<'a> {
         Box::pin(async move {
-            check_source(&ctx.job).map_err(StageError::failed)?;
+            check_source(&ctx.job, ctx.lang()).map_err(StageError::failed)?;
             let path = Path::new(&ctx.job.source_path);
             ctx.log
                 .command(Stage::Probe, Sidecar::Ffprobe.exe_name(), &probe_args(path));
-            ctx.progress.report(10.0, Some("Чтение метаданных"));
+            ctx.progress
+                .report(10.0, Some(&m::reading_metadata(ctx.lang())));
 
             let info = probe_with_cancel(&ctx.sidecars, path, Some(ctx.cancel.clone()))
                 .await
@@ -479,10 +481,10 @@ impl StageRunner for ProbeStage {
             check_usable(&info, &ctx.job.options)?;
 
             let json = serde_json::to_vec_pretty(&info).map_err(|e| {
-                StageError::with_detail("Не удалось сохранить сведения о видео", e.to_string())
+                StageError::with_detail(m::save_video_info_failed(ctx.lang()), e.to_string())
             })?;
             write_output(&ctx.dir.join(SOURCE_FILE), &json).map_err(|e| {
-                StageError::with_detail("Не удалось сохранить сведения о видео", e.to_string())
+                StageError::with_detail(m::save_video_info_failed(ctx.lang()), e.to_string())
             })
         })
     }
@@ -491,13 +493,15 @@ impl StageRunner for ProbeStage {
 /// Ошибка ffprobe → понятный текст; подробности — в `job.log`.
 fn probe_stage_error(ctx: &StageCtx, e: ProbeError) -> StageError {
     match e {
-        ProbeError::FileNotFound(_) => StageError::failed(SOURCE_CHANGED),
-        ProbeError::NotAVideo(detail) => {
-            StageError::with_detail("Файл не похож на видео или повреждён", detail)
+        ProbeError::FileNotFound(_) => {
+            StageError::failed(crate::i18n::jobs::source_changed(ctx.lang()))
         }
-        ProbeError::NoVideoStream => StageError::failed("В файле нет видеодорожки — это не видео"),
+        ProbeError::NotAVideo(detail) => {
+            StageError::with_detail(m::not_a_video(ctx.lang()), detail)
+        }
+        ProbeError::NoVideoStream => StageError::failed(m::no_video_track(ctx.lang())),
         ProbeError::BadOutput(detail) => {
-            StageError::with_detail("Не удалось прочитать сведения о видео", detail)
+            StageError::with_detail(m::read_video_info_failed(ctx.lang()), detail)
         }
         ProbeError::Sidecar(e) => ctx.sidecar_error(e),
     }
@@ -506,17 +510,12 @@ fn probe_stage_error(ctx: &StageCtx, e: ProbeError) -> StageError {
 /// Можно ли делать ролики из этого видео.
 pub fn check_usable(info: &SourceInfo, options: &JobOptions) -> Result<(), StageError> {
     if !info.has_audio {
-        return Err(StageError::failed(
-            "В видео нет звука — нечего распознавать",
-        ));
+        return Err(StageError::failed(m::no_audio(options.ui_language)));
     }
     if info.duration_sec < options.min_sec {
         return Err(StageError::with_detail(
-            format!(
-                "Видео короче {} с — из него не сделать ролик",
-                options.min_sec
-            ),
-            format!("длительность {:.2} с", info.duration_sec),
+            m::too_short(options.ui_language, options.min_sec),
+            format!("duration {:.2} s", info.duration_sec),
         ));
     }
     Ok(())
@@ -525,10 +524,10 @@ pub fn check_usable(info: &SourceInfo, options: &JobOptions) -> Result<(), Stage
 /// Сводка для `job.log`.
 fn describe(info: &SourceInfo) -> String {
     let audio = info.audio.as_ref().map_or_else(
-        || "нет".to_owned(),
+        || "none".to_owned(),
         |a| {
             format!(
-                "{} {} Гц, каналов: {}, начало {:.3} с",
+                "{} {} Hz, channels: {}, start {:.3} s",
                 a.codec,
                 a.sample_rate,
                 a.channels,
@@ -537,7 +536,7 @@ fn describe(info: &SourceInfo) -> String {
         },
     );
     let color = info.color.as_ref().map_or_else(
-        || "нет сведений".to_owned(),
+        || "unknown".to_owned(),
         |c| {
             let t = |v: &Option<String>| v.clone().unwrap_or_else(|| "?".into());
             let hdr = match c.hdr {
@@ -554,8 +553,8 @@ fn describe(info: &SourceInfo) -> String {
         },
     );
     format!(
-        "{:.2} с, {}×{} (поворот {}°, SAR {}), {:.3} fps (r {}, avg {}), {}, цвет {color}, \
-         начало {:.3} с, звук: {audio}",
+        "{:.2} s, {}×{} (rotation {}°, SAR {}), {:.3} fps (r {}, avg {}), {}, color {color}, \
+         start {:.3} s, audio: {audio}",
         info.duration_sec,
         info.width,
         info.height,
@@ -825,7 +824,7 @@ mod tests {
     fn describe_is_readable() {
         let s = describe(&parse_ffprobe_json(NORMAL, 0).unwrap());
         assert!(s.contains("1920×1080"), "{s}");
-        assert!(s.contains("aac 48000 Гц"), "{s}");
+        assert!(s.contains("aac 48000 Hz"), "{s}");
     }
 
     #[tokio::test]

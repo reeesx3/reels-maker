@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::hw::{HwInfo, HwProvider};
+use crate::i18n::{models as mm, transcribe as m};
 use crate::jobs::fsio::{remove_any, rename_with_retry, write_output};
 use crate::jobs::log::{format_args, tail_lines};
 use crate::jobs::model::{FailureCode, Stage};
@@ -65,10 +66,6 @@ pub const VAD_MODEL_FILE: &str = "ggml-silero-v6.2.0.bin";
 
 /// Сторож: столько без единой строки в stdout/stderr — процесс завис.
 pub const WATCHDOG: Duration = Duration::from_secs(180);
-
-pub const NO_SPEECH: &str = "Речь не распознана — в видео нет слов или язык не поддерживается";
-pub const GPU_FALLBACK: &str = "Видеокарта недоступна — распознаём на процессоре, это дольше";
-const FAILED: &str = "Не удалось распознать речь. Подробности — в job.log";
 
 /// `backend` в `transcript.json`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,7 +237,7 @@ fn exit_code_text(code: Option<i32>) -> String {
     match code {
         Some(c) if !(0..=0xFFFF).contains(&c) => format!("0x{:08X}", c as u32),
         Some(c) => c.to_string(),
-        None => "нет".into(),
+        None => "none".into(),
     }
 }
 
@@ -256,7 +253,7 @@ impl TranscribeStage {
             ctx.log.write(
                 Some(Stage::Transcribe),
                 &format!(
-                    "модель {} на месте: {}",
+                    "model {} is in place: {}",
                     spec.id,
                     models.path(spec).display()
                 ),
@@ -265,27 +262,26 @@ impl TranscribeStage {
         }
         let started = Instant::now();
         let verifying = AtomicBool::new(false);
-        let total_mb = human_mb(spec.size);
+        let l = ctx.lang();
+        let total_mb = human_mb(l, spec.size);
         let on_event = |e: EnsureEvent| match e {
             EnsureEvent::Waiting => ctx
                 .progress
-                .report(0.0, Some("Ожидание другой загрузки модели")),
+                .report(0.0, Some(&mm::waiting_other_download(l))),
             EnsureEvent::Download(DownloadEvent::Started { host, from }) => ctx.log.write(
                 Some(Stage::Transcribe),
-                &format!("загрузка модели {} с {host}, с байта {from}", spec.id),
+                &format!(
+                    "downloading model {} from {host}, from byte {from}",
+                    spec.id
+                ),
             ),
             EnsureEvent::Download(DownloadEvent::Retry { attempt, error }) => ctx.log.write(
                 Some(Stage::Transcribe),
-                &format!("загрузка: попытка {attempt} после ошибки: {error}"),
+                &format!("download: attempt {attempt} after error: {error}"),
             ),
             EnsureEvent::Download(DownloadEvent::Progress { done, total }) => {
                 let pct = done as f64 * 100.0 / total.max(1) as f64;
-                let msg = format!(
-                    "Скачивание модели {} — {} из {}",
-                    spec.id,
-                    mib(done),
-                    total_mb
-                );
+                let msg = mm::downloading(l, spec.id, &mib(done).to_string(), &total_mb);
                 ctx.progress.report(pct.min(99.9), Some(&msg));
             }
             EnsureEvent::Verifying { done, total } => {
@@ -294,13 +290,11 @@ impl TranscribeStage {
                 }
                 let pct = done as f64 * 100.0 / total.max(1) as f64;
                 ctx.progress
-                    .report(pct.min(99.9), Some(&format!("Проверка модели {}", spec.id)));
+                    .report(pct.min(99.9), Some(&mm::verifying(l, spec.id)));
             }
         };
-        ctx.progress.report(
-            0.0,
-            Some(&format!("Скачивание модели {} — 0 из {total_mb}", spec.id)),
-        );
+        ctx.progress
+            .report(0.0, Some(&mm::downloading(l, spec.id, "0", &total_mb)));
         let opts = DownloadOptions::new(ctx.cancel.clone());
         let path = models
             .ensure(spec, &opts, &on_event)
@@ -309,7 +303,7 @@ impl TranscribeStage {
         ctx.log.write(
             Some(Stage::Transcribe),
             &format!(
-                "модель {} готова за {:.1} с: {}",
+                "model {} ready in {:.1} s: {}",
                 spec.id,
                 started.elapsed().as_secs_f64(),
                 path.display()
@@ -425,20 +419,20 @@ impl TranscribeStage {
                                 && !names_match(want, name)
                             {
                                 problem = Some(format!(
-                                    "ggml выбрал другое устройство: «{name}» вместо «{want}»"
+                                    "ggml picked another device: \"{name}\" instead of \"{want}\""
                                 ));
                             }
                         }
                         StderrEvent::InvalidDevice if gpu => {
-                            problem = Some("неверный индекс устройства Vulkan".into());
+                            problem = Some("invalid Vulkan device index".into());
                         }
                         StderrEvent::ModelBuffer(b) if gpu && !b.starts_with("Vulkan") => {
                             problem = Some(format!(
-                                "видеокарта не подхватилась: модель загружена в {b}"
+                                "the GPU wasn't used: the model was loaded into {b}"
                             ));
                         }
                         StderrEvent::DeviceError(e) if gpu => {
-                            problem = Some(format!("сбой устройства: {e}"));
+                            problem = Some(format!("device failure: {e}"));
                         }
                         _ => {}
                     }
@@ -469,10 +463,10 @@ impl TranscribeStage {
                 return Err(RunErr::Cancelled);
             }
             let secs = self.deps.watchdog.as_secs();
-            let reason = problem.unwrap_or_else(|| format!("нет вывода {secs} с — завис"));
+            let reason = problem.unwrap_or_else(|| format!("no output for {secs} s — hung"));
             ctx.log.write(
                 Some(Stage::Transcribe),
-                &format!("whisper-cli остановлен: {reason}"),
+                &format!("whisper-cli stopped: {reason}"),
             );
             return Err(if gpu {
                 RunErr::Gpu {
@@ -481,10 +475,7 @@ impl TranscribeStage {
                     crashed: false,
                 }
             } else {
-                RunErr::Failed(StageError::with_detail(
-                    "Распознавание речи зависло — попробуйте ещё раз",
-                    reason,
-                ))
+                RunErr::Failed(StageError::with_detail(m::hung(ctx.lang()), reason))
             });
         }
 
@@ -492,7 +483,7 @@ impl TranscribeStage {
             Ok(o) => o,
             Err(SidecarError::Cancelled { .. }) => {
                 ctx.log
-                    .write(Some(Stage::Transcribe), "процесс убит: отмена");
+                    .write(Some(Stage::Transcribe), "process killed: cancelled");
                 return Err(RunErr::Cancelled);
             }
             Err(e) => return Err(RunErr::Failed(ctx.sidecar_error(e))),
@@ -509,7 +500,7 @@ impl TranscribeStage {
         );
         if !output.success() {
             let reason = format!(
-                "whisper-cli завершился с кодом {}",
+                "whisper-cli exited with code {}",
                 exit_code_text(output.status.code())
             );
             return Err(if gpu {
@@ -520,14 +511,14 @@ impl TranscribeStage {
                 }
             } else {
                 RunErr::Failed(StageError::with_detail(
-                    FAILED,
+                    m::failed(ctx.lang()),
                     format!("{reason}\n{}", tail_lines(&stderr_text, 20)),
                 ))
             });
         }
         if gpu && summary.model_on_cpu() != Some(false) {
             return Err(RunErr::Gpu {
-                reason: "видеокарта не подхватилась (нет загрузки модели в Vulkan)".into(),
+                reason: "the GPU wasn't used (no model load into Vulkan)".into(),
                 summary: Box::new(summary),
                 crashed: false,
             });
@@ -535,18 +526,18 @@ impl TranscribeStage {
         if summary.dtw_disabled {
             ctx.log.write(
                 Some(Stage::Transcribe),
-                "внимание: DTW отключён (flash attention) — таймкоды слов грубее",
+                "warning: DTW disabled (flash attention) — word timestamps are coarser",
             );
         }
         if !tmp.is_file() {
             return Err(RunErr::Failed(StageError::with_detail(
-                FAILED,
-                format!("whisper-cli не записал {WHISPER_TMP_FILE}"),
+                m::failed(ctx.lang()),
+                format!("whisper-cli didn't write {WHISPER_TMP_FILE}"),
             )));
         }
         rename_with_retry(&tmp, &ctx.dir.join(WHISPER_FILE)).map_err(|e| {
             RunErr::Failed(StageError::with_detail(
-                "Не удалось сохранить результат распознавания",
+                m::save_failed(ctx.lang()),
                 e.to_string(),
             ))
         })?;
@@ -568,10 +559,10 @@ impl TranscribeStage {
             Some(Stage::Transcribe),
             &match res {
                 Ok(()) => format!(
-                    "записано в {}: {mode:?} ({reason})",
+                    "written to {}: {mode:?} ({reason})",
                     backend::GPU_STATE_FILE
                 ),
-                Err(e) => format!("не удалось записать {}: {e}", backend::GPU_STATE_FILE),
+                Err(e) => format!("couldn't write {}: {e}", backend::GPU_STATE_FILE),
             },
         );
     }
@@ -589,7 +580,7 @@ impl TranscribeStage {
         vad: Option<&Path>,
         duration: f64,
     ) -> Result<(RunOk, BackendKind, String), StageError> {
-        let cpu_device = format!("процессор ({})", hw.cpu.name);
+        let cpu_device = format!("CPU ({})", hw.cpu.name);
         let run_cpu = |message: String| {
             let cpu_device = cpu_device.clone();
             async move {
@@ -609,14 +600,16 @@ impl TranscribeStage {
                     Ok(r) => Ok((r, BackendKind::Cpu, cpu_device)),
                     Err(RunErr::Cancelled) => Err(StageError::Cancelled),
                     Err(RunErr::Failed(e)) => Err(e),
-                    Err(RunErr::Gpu { reason, .. }) => Err(StageError::with_detail(FAILED, reason)),
+                    Err(RunErr::Gpu { reason, .. }) => {
+                        Err(StageError::with_detail(m::failed(ctx.lang()), reason))
+                    }
                 }
             }
         };
 
         let (device, no_coopmat) = match plan {
             Backend::Cpu { .. } => {
-                return run_cpu("Распознавание речи — процессор".into()).await;
+                return run_cpu(m::on_cpu(ctx.lang())).await;
             }
             Backend::Gpu {
                 device, no_coopmat, ..
@@ -625,13 +618,13 @@ impl TranscribeStage {
         let index = if self.deps.break_gpu {
             ctx.log.write(
                 Some(Stage::Transcribe),
-                &format!("{BREAK_GPU_ENV}=1: индекс устройства {BROKEN_DEVICE_INDEX}"),
+                &format!("{BREAK_GPU_ENV}=1: device index {BROKEN_DEVICE_INDEX}"),
             );
             BROKEN_DEVICE_INDEX
         } else {
             device.index
         };
-        let gpu_message = format!("Распознавание речи — {}", device.name);
+        let gpu_message = m::on_device(ctx.lang(), &device.name);
         let attempt = |no_coopmat: bool| {
             let dev = Device::Gpu {
                 index,
@@ -663,7 +656,7 @@ impl TranscribeStage {
                     ctx.log.write(
                         Some(Stage::Transcribe),
                         &format!(
-                            "GPU упала ({reason}) с матричными ядрами {} — повтор без них",
+                            "GPU crashed ({reason}) with matrix cores {} — retrying without them",
                             summary.matrix_cores().unwrap_or("?")
                         ),
                     );
@@ -676,20 +669,22 @@ impl TranscribeStage {
                         Err(RunErr::Cancelled) => return Err(StageError::Cancelled),
                         Err(RunErr::Failed(e)) => return Err(e),
                         Err(RunErr::Gpu { reason: r2, .. }) => {
-                            format!("{reason}; без матричных ядер: {r2}")
+                            format!("{reason}; without matrix cores: {r2}")
                         }
                     }
                 }
             }
         };
         if reason.is_empty() {
-            reason = "неизвестная причина".into();
+            reason = "unknown reason".into();
         }
-        ctx.log
-            .write(Some(Stage::Transcribe), &format!("откат на CPU: {reason}"));
+        ctx.log.write(
+            Some(Stage::Transcribe),
+            &format!("fallback to CPU: {reason}"),
+        );
         self.save_gpu_record(ctx, gpu_key, GpuMode::Cpu, &reason);
         ctx.progress.new_phase();
-        run_cpu(GPU_FALLBACK.into()).await
+        run_cpu(m::gpu_fallback(ctx.lang())).await
     }
 }
 
@@ -717,18 +712,16 @@ impl StageRunner for TranscribeStage {
 impl TranscribeStage {
     async fn run_inner(&self, ctx: &StageCtx) -> Result<(), StageError> {
         let log = |text: &str| ctx.log.write(Some(Stage::Transcribe), text);
-        let source = read_source(&ctx.dir)?;
+        let source = read_source(&ctx.dir, ctx.lang())?;
         let duration = source.duration_sec;
         if !ctx.dir.join(AUDIO_FILE).is_file() {
-            return Err(StageError::failed(
-                "Нет извлечённого звука — перезапустите обработку с начала",
-            ));
+            return Err(StageError::failed(m::no_audio_file(ctx.lang())));
         }
 
         let (hw, hw_key) = self.deps.hw.hw().await;
         let spec = choose_model(&hw.recommended_model);
         log(&format!(
-            "модель {} (рекомендована {}: {})",
+            "model {} (recommended {}: {})",
             spec.id, hw.recommended_model, hw.model_reason
         ));
         let model = self.ensure_model(ctx, spec).await?;
@@ -742,17 +735,17 @@ impl TranscribeStage {
                 matched,
                 no_coopmat,
             } => log(&format!(
-                "бэкенд: Vulkan, устройство {} «{}» (сопоставлено по {}){}",
+                "backend: Vulkan, device {} \"{}\" (matched by {}){}",
                 device.index,
                 device.name,
                 matched.label(),
                 if *no_coopmat {
-                    ", без матричных ядер"
+                    ", without matrix cores"
                 } else {
                     ""
                 }
             )),
-            Backend::Cpu { reason } => log(&format!("бэкенд: CPU — {reason}")),
+            Backend::Cpu { reason } => log(&format!("backend: CPU — {reason}")),
         }
 
         let vad_path = ctx.sidecars.dir(Sidecar::WhisperCli).join(VAD_MODEL_FILE);
@@ -762,7 +755,7 @@ impl TranscribeStage {
             Some(vad_path.as_path())
         } else {
             log(&format!(
-                "нет модели VAD ({}) — без VAD; запустите scripts/build-whisper.ps1",
+                "no VAD model ({}) — without VAD; run scripts/build-whisper.ps1",
                 vad_path.display()
             ));
             None
@@ -774,15 +767,10 @@ impl TranscribeStage {
             .await?;
         let elapsed = started.elapsed().as_secs_f64();
 
-        let raw_text = std::fs::read_to_string(ctx.dir.join(WHISPER_FILE)).map_err(|e| {
-            StageError::with_detail(
-                "Не удалось прочитать результат распознавания",
-                e.to_string(),
-            )
-        })?;
-        let raw = parse_whisper_json(&raw_text).map_err(|e| {
-            StageError::with_detail("Не удалось разобрать результат распознавания", e)
-        })?;
+        let raw_text = std::fs::read_to_string(ctx.dir.join(WHISPER_FILE))
+            .map_err(|e| StageError::with_detail(m::read_failed(ctx.lang()), e.to_string()))?;
+        let raw = parse_whisper_json(&raw_text)
+            .map_err(|e| StageError::with_detail(m::parse_failed(ctx.lang()), e))?;
         let vad_segments = if vad.is_some() {
             &run.summary.vad[..]
         } else {
@@ -807,7 +795,7 @@ impl TranscribeStage {
             .summary
             .language
             .as_ref()
-            .map(|(_, p)| format!(" (вероятность {p:.3})"))
+            .map(|(_, p)| format!(" (probability {p:.3})"))
             .unwrap_or_default();
         let rtf = if duration > 0.0 {
             elapsed / duration
@@ -815,9 +803,9 @@ impl TranscribeStage {
             0.0
         };
         log(&format!(
-            "итог: модель {}, бэкенд {:?}, устройство «{device_name}», язык {language}{lang_p}, \
-             аудио {duration:.1} с, распознавание {elapsed:.1} с (whisper-cli {:.1} с), RTF {rtf:.3}, \
-             слов {}, удалено фильтром {}",
+            "result: model {}, backend {:?}, device \"{device_name}\", language {language}{lang_p}, \
+             audio {duration:.1} s, recognition {elapsed:.1} s (whisper-cli {:.1} s), RTF {rtf:.3}, \
+             words {}, removed by the filter {}",
             spec.id,
             backend_kind,
             run.elapsed.as_secs_f64(),
@@ -826,7 +814,7 @@ impl TranscribeStage {
         ));
 
         if parsed.words.is_empty() {
-            return Err(StageError::failed(NO_SPEECH));
+            return Err(StageError::failed(m::no_speech(ctx.lang())));
         }
         let transcript = Transcript {
             language,
@@ -836,10 +824,10 @@ impl TranscribeStage {
             words: parsed.words,
         };
         let json = serde_json::to_vec_pretty(&transcript).map_err(|e| {
-            StageError::with_detail("Не удалось сохранить транскрипцию", e.to_string())
+            StageError::with_detail(m::transcript_save_failed(ctx.lang()), e.to_string())
         })?;
         write_output(&ctx.dir.join(TRANSCRIPT_FILE), &json).map_err(|e| {
-            StageError::with_detail("Не удалось сохранить транскрипцию", e.to_string())
+            StageError::with_detail(m::transcript_save_failed(ctx.lang()), e.to_string())
         })
     }
 }

@@ -13,7 +13,7 @@ use super::encoder::Encoder;
 use super::loudness::LoudnessMode;
 use super::params::RenderParams;
 use super::report::{ClipStatus, OUT_DIR, RenderReport};
-use super::{NO_CLIPS_DONE, RenderDebug, RenderDeps, RenderStage, read_report};
+use super::{RenderDebug, RenderDeps, RenderStage, read_report};
 use crate::hw::{HwInfo, HwProvider};
 use crate::jobs::events::MemEvents;
 use crate::jobs::model::{JobOptions, Stage};
@@ -256,7 +256,10 @@ async fn errors_for_missing_inputs() {
     let mut d = deps(x264());
     d.fonts_dir = tmp.path().join("нет шрифтов");
     let (r, _) = render(&dir, &src, d).await;
-    assert_eq!(msg(r), crate::pipeline::subtitles::fonts::FONTS_MISSING);
+    assert_eq!(
+        msg(r),
+        crate::i18n::render::fonts_missing(crate::i18n::Lang::Ru)
+    );
 
     let no_audio = source_json.replace(
         r#""audio":{"codec":"aac","sampleRate":48000,"channels":2,"streamIndex":0,"startTime":0.0}"#,
@@ -668,7 +671,10 @@ async fn fallback_and_partial_success() {
     d.debug.fail_clip = Some("c01".into());
     let (res, _) = render(&dir, &src, d).await;
     match res {
-        Err(StageError::Failed { message, .. }) => assert_eq!(message, NO_CLIPS_DONE),
+        Err(StageError::Failed { message, .. }) => assert_eq!(
+            message,
+            crate::i18n::render::no_clips_done(crate::i18n::Lang::Ru)
+        ),
         other => panic!("{other:?}"),
     }
 }

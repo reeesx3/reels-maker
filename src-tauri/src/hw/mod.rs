@@ -132,12 +132,15 @@ async fn detect_quick(sidecars: &Sidecars, forced_cpu: bool) -> HwInfo {
     let (os_version, cpu, ram_total_mb, ram_available_mb) = sys.await.unwrap_or_default();
     let (gpus, vulkan_available) = gpus.await.unwrap_or_default();
 
-    let (recommended_model, model_reason) = model::recommend(&model::ModelInput {
-        gpus: &gpus,
-        vulkan_available,
-        ram_total_mb,
-        physical_cores: cpu.physical_cores,
-    });
+    let (recommended_model, model_reason) = model::recommend(
+        &model::ModelInput {
+            gpus: &gpus,
+            vulkan_available,
+            ram_total_mb,
+            physical_cores: cpu.physical_cores,
+        },
+        crate::i18n::Lang::En,
+    );
 
     HwInfo {
         os: std::env::consts::OS.to_owned(),
@@ -253,7 +256,7 @@ pub async fn detect(
         && let Some(path) = cache_path
         && let Err(e) = write_cache(path, &key, &info)
     {
-        eprintln!("[hw] не удалось записать {}: {e}", path.display());
+        eprintln!("[hw] couldn't write {}: {e}", path.display());
     }
     info
 }

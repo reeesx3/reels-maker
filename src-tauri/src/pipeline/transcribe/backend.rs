@@ -59,7 +59,7 @@ impl MatchBy {
         match self {
             Self::Luid => "LUID",
             Self::PciId => "PCI ID",
-            Self::Name => "имени",
+            Self::Name => "name",
             Self::Forced => "REELS_WHISPER_GPU",
         }
     }
@@ -134,21 +134,21 @@ pub fn target_gpu(hw: &HwInfo) -> Result<&GpuInfo, String> {
     let rule = MODEL_RULES
         .iter()
         .find(|r| r.model == hw.recommended_model)
-        .ok_or_else(|| format!("нет правила для модели {}", hw.recommended_model))?;
+        .ok_or_else(|| format!("no rule for model {}", hw.recommended_model))?;
     if rule.min_discrete_vram_mb.is_none() {
         return Err(format!(
-            "правило выбрало модель для процессора ({}): {}",
+            "the rule picked a CPU model ({}): {}",
             hw.recommended_model, hw.model_reason
         ));
     }
     if !hw.vulkan_available {
-        return Err("нет Vulkan-драйвера".into());
+        return Err("no Vulkan driver".into());
     }
     hw.gpus
         .iter()
         .filter(|g| !g.integrated)
         .max_by_key(|g| g.dedicated_vram_mb)
-        .ok_or_else(|| "нет дискретной видеокарты".into())
+        .ok_or_else(|| "no discrete GPU".into())
 }
 
 /// Выбрать бэкенд. Чистая функция: железо, запись о прошлом сбое, debug-флаг.
@@ -161,7 +161,7 @@ pub fn choose(hw: &HwInfo, record: Option<&GpuRecord>, force_gpu: bool) -> Backe
         && r.mode == GpuMode::Cpu
     {
         return cpu(format!(
-            "видеокарта падала раньше ({}): {}",
+            "the GPU crashed before ({}): {}",
             GPU_STATE_FILE, r.reason
         ));
     }
@@ -184,7 +184,7 @@ pub fn choose(hw: &HwInfo, record: Option<&GpuRecord>, force_gpu: bool) -> Backe
             no_coopmat,
         },
         None => cpu(format!(
-            "{} не найдена среди устройств Vulkan ({})",
+            "{} not found among Vulkan devices ({})",
             target.name,
             hw.vulkan_devices
                 .iter()
@@ -326,7 +326,8 @@ mod tests {
             ram_total_mb: 16_000,
             physical_cores: 8,
         };
-        let (recommended_model, model_reason) = crate::hw::model::recommend(&input);
+        let (recommended_model, model_reason) =
+            crate::hw::model::recommend(&input, crate::i18n::Lang::Ru);
         HwInfo {
             os: "windows".into(),
             os_version: String::new(),
@@ -564,7 +565,7 @@ mod tests {
             ..h
         };
         match choose(&h3, None, false) {
-            Backend::Cpu { reason } => assert!(reason.contains("не найдена"), "{reason}"),
+            Backend::Cpu { reason } => assert!(reason.contains("not found"), "{reason}"),
             b => panic!("{b:?}"),
         }
     }

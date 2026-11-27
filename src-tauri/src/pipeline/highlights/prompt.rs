@@ -3,15 +3,13 @@
 
 use super::chunk::{Chunk, Line, clock};
 use super::params::ClipSpan;
+use crate::i18n::Lang;
 use crate::pipeline::transcribe::words::Word;
 
 /// Меняется при любой правке `prompt.txt` или формата сообщения.
-pub const PROMPT_VERSION: &str = "4.2";
+pub const PROMPT_VERSION: &str = "4.3";
 
 const TEMPLATE: &str = include_str!("prompt.txt");
-
-/// Язык поля `reason` (язык интерфейса; на этапе 10 станет параметром).
-pub const REASON_LANGUAGE: &str = "Russian";
 
 pub const OPEN: &str = "<<<TRANSCRIPT";
 pub const CLOSE: &str = "TRANSCRIPT>>>";
@@ -48,13 +46,13 @@ pub fn language_name(code: &str) -> String {
 }
 
 /// Системная инструкция (одинакова для всех частей).
-pub fn system_text(want: usize, span: ClipSpan, language: &str) -> String {
+pub fn system_text(want: usize, span: ClipSpan, language: &str, reason: Lang) -> String {
     TEMPLATE
         .replace("{{COUNT}}", &want.to_string())
         .replace("{{MIN_SEC}}", &fmt_sec(span.min_sec))
         .replace("{{MAX_SEC}}", &fmt_sec(span.max_sec))
         .replace("{{LANGUAGE}}", &language_name(language))
-        .replace("{{REASON_LANGUAGE}}", REASON_LANGUAGE)
+        .replace("{{REASON_LANGUAGE}}", reason.english_name())
 }
 
 fn fmt_sec(x: f64) -> String {
@@ -136,6 +134,8 @@ pub struct PromptCtx<'a> {
     pub language: &'a str,
     pub total_dur: f64,
     pub chunks_total: usize,
+    /// Язык поля `reason` (язык задачи).
+    pub reason_lang: Lang,
 }
 
 /// Промпт для части. `fix` — текст ошибки валидации прошлого ответа (повтор «исправь»).
@@ -158,7 +158,7 @@ pub fn build_prompt(ctx: &PromptCtx<'_>, chunk: &Chunk, fix: Option<&str>) -> Pr
         ));
     }
     Prompt {
-        system: system_text(chunk.want, ctx.span, ctx.language),
+        system: system_text(chunk.want, ctx.span, ctx.language, ctx.reason_lang),
         user,
     }
 }
@@ -192,6 +192,7 @@ mod tests {
             language: "ru",
             total_dur: 10.0,
             chunks_total: 1,
+            reason_lang: Lang::Ru,
         };
         let pr = build_prompt(&ctx, &chunks[0], Some("bad"));
         assert!(!pr.system.contains("{{"));

@@ -66,7 +66,9 @@ impl FilterReport {
     pub fn log_lines(&self) -> Vec<String> {
         self.removed
             .iter()
-            .map(|(why, text, s, e)| format!("удалено ({why}) {s:.2}–{e:.2} с: «{}»", text.trim()))
+            .map(|(why, text, s, e)| {
+                format!("removed ({why}) {s:.2}–{e:.2} s: \"{}\"", text.trim())
+            })
             .collect()
     }
 }
@@ -96,10 +98,10 @@ pub fn blacklisted(text: &str) -> Option<&'static str> {
         return None;
     }
     if EXACT.iter().any(|p| squash(p) == flat) {
-        return Some("известная фраза");
+        return Some("known phrase");
     }
     if PREFIX.iter().any(|p| n.starts_with(p)) {
-        return Some("известная фраза");
+        return Some("known phrase");
     }
     None
 }
@@ -136,7 +138,7 @@ pub fn filter_segments(segments: &[RawSegment]) -> (Vec<RawSegment>, FilterRepor
         } else if annotation_only(&seg.text) {
             report
                 .removed
-                .push(("пометка, не речь".into(), seg.text.clone(), s, e));
+                .push(("annotation, not speech".into(), seg.text.clone(), s, e));
         } else {
             kept.push(seg.clone());
         }
@@ -157,7 +159,7 @@ pub fn filter_segments(segments: &[RawSegment]) -> (Vec<RawSegment>, FilterRepor
                 let (s, e) = secs(seg);
                 report
                     .removed
-                    .push(("повтор".into(), seg.text.clone(), s, e));
+                    .push(("repeat".into(), seg.text.clone(), s, e));
             }
         } else {
             out.extend(kept[i + 1..j].iter().cloned());
@@ -228,7 +230,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("повтор") && l.contains("4.00–5.00"))
+                .any(|l| l.contains("repeat") && l.contains("4.00–5.00"))
         );
         assert!(lines.iter().any(|l| l.contains("DimaTorzok")));
         assert!(lines.iter().any(|l| l.contains("Музыка")));

@@ -4,6 +4,7 @@
 //! `out/render.json`. Копию в папке пользователя обновляет очередь ([`crate::jobs`]).
 //! Остальные клипы, их файлы и записи не трогаются.
 
+use crate::i18n::{Lang, edit as m};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -117,16 +118,16 @@ enum Detect {
     Warn(String),
 }
 
-fn read_clip(dir: &Path, clip_id: &str) -> Result<Clip, RerenderFail> {
+fn read_clip(dir: &Path, clip_id: &str, l: Lang) -> Result<Clip, RerenderFail> {
     let clips: ClipsFile = std::fs::read_to_string(dir.join(CLIPS_FILE))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .ok_or_else(|| RerenderFail::Failed("Список клипов не читается".into()))?;
+        .ok_or_else(|| RerenderFail::Failed(m::clips_unreadable(l)))?;
     clips
         .clips
         .into_iter()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| RerenderFail::Failed(format!("Клипа {clip_id} нет в задаче")))
+        .ok_or_else(|| RerenderFail::Failed(crate::i18n::common::clip_not_in_job(l, clip_id)))
 }
 
 fn read_faces(dir: &Path, clip_id: &str) -> Option<FacesFile> {
@@ -171,11 +172,12 @@ impl Rerenderer {
         let t0 = Instant::now();
         let log = |t: &str| ctx.log.write_scope(SCOPE, &format!("{}: {t}", ctx.clip_id));
         let dir = &ctx.dir;
-        let clip = read_clip(dir, &ctx.clip_id)?;
+        let l = ctx.job.options.ui_language;
+        let clip = read_clip(dir, &ctx.clip_id, l)?;
         let data = JobData::load(dir).map_err(RerenderFail::Failed)?;
         let job = &ctx.job;
         log(&format!(
-            "rev {}, {:.2}–{:.2} с ({:.1} с), слова {}–{}{}{}{}",
+            "rev {}, {:.2}–{:.2} s ({:.1} s), words {}–{}{}{}{}",
             clip.rev,
             clip.start,
             clip.end,
@@ -184,20 +186,20 @@ impl Rerenderer {
             clip.end_word,
             clip.words
                 .as_ref()
-                .map(|_| ", текст правлен")
+                .map(|_| ", text edited")
                 .unwrap_or_default(),
             clip.subtitle_style
                 .as_deref()
-                .map(|s| format!(", стиль {s}"))
+                .map(|s| format!(", style {s}"))
                 .unwrap_or_default(),
             if clip.crop_overrides.is_empty() && clip.crop_x.is_none() {
                 String::new()
             } else {
                 format!(
-                    ", ручной кроп ({} сцен{})",
+                    ", manual crop ({} scenes{})",
                     clip.crop_overrides.len(),
                     if clip.crop_x.is_some() {
-                        ", весь клип"
+                        ", whole clip"
                     } else {
                         ""
                     }
@@ -222,25 +224,22 @@ impl Rerenderer {
             if needs_detection(mode, range, clip.start, clip.end) {
                 match self.detect(ctx, &clip, &data, geom).await {
                     Ok(()) => log(&format!(
-                        "лица найдены заново за {:.1} с",
+                        "faces detected again in {:.1} s",
                         t_faces.elapsed().as_secs_f64()
                     )),
                     Err(Detect::Cancelled) => return Err(RerenderFail::Cancelled),
                     Err(Detect::Warn(w)) => {
-                        log(&format!("лица не найдены: {w}"));
+                        log(&format!("faces not found: {w}"));
                         if let Some(f) = &faces {
                             let _ = track_from_faces(dir, &clip, f, geom, &self.deps.facetrack);
                         }
-                        warning = Some(format!(
-                            "Лицо на новом куске не искалось: {w} — там кадр по центру"
-                        ));
+                        warning = Some(m::face_not_searched(l, &w));
                     }
                 }
             } else if let Some(f) = &faces {
-                track_from_faces(dir, &clip, f, geom, &self.deps.facetrack).map_err(|e| {
-                    RerenderFail::Failed(format!("Не удалось пересчитать кадр: {e}"))
-                })?;
-                log("трек пересчитан по найденным лицам");
+                track_from_faces(dir, &clip, f, geom, &self.deps.facetrack)
+                    .map_err(|e| RerenderFail::Failed(m::reframe_failed(l, &e.to_string())))?;
+                log("track recomputed from the detected faces");
             }
         }
         if ctx.cancel.is_cancelled() {
@@ -256,7 +255,7 @@ impl Rerenderer {
                 None
             }
             Some(st) => {
-                let fonts = crate::pipeline::subtitles::load_fonts(&self.deps.render.fonts_dir)
+                let fonts = crate::pipeline::subtitles::load_fonts(&self.deps.render.fonts_dir, l)
                     .map_err(|e| RerenderFail::Failed(super::editor::stage_msg(e)))?;
                 let words = data.clip_words(&clip);
                 let doc = generate(
@@ -268,9 +267,7 @@ impl Rerenderer {
                 );
                 std::fs::create_dir_all(dir.join(SUBS_DIR))
                     .and_then(|()| write_output(&ass, doc.text.as_bytes()))
-                    .map_err(|e| {
-                        RerenderFail::Failed(format!("Не удалось записать субтитры: {e}"))
-                    })?;
+                    .map_err(|e| RerenderFail::Failed(m::subs_write_failed(l, &e.to_string())))?;
                 Some(ass)
             }
         };
@@ -278,7 +275,7 @@ impl Rerenderer {
         // 3. Рендер.
         if let Some(d) = self.deps.debug.delay {
             log(&format!(
-                "REELS_RERENDER_DELAY: пауза {:.1} с",
+                "REELS_RERENDER_DELAY: pause {:.1} s",
                 d.as_secs_f64()
             ));
             tokio::select! {
@@ -287,9 +284,7 @@ impl Rerenderer {
             }
         }
         if self.deps.debug.fail_clip.as_deref() == Some(clip.id.as_str()) {
-            return Err(RerenderFail::Failed(
-                "Тестовый сбой перерендера (REELS_RERENDER_FAIL)".into(),
-            ));
+            return Err(RerenderFail::Failed(m::rerender_test_failure(l)));
         }
         (ctx.progress)(ClipPhase::Render, 0.0);
         let senv = single::prepare(
@@ -308,6 +303,7 @@ impl Rerenderer {
             std::slice::from_ref(&clip.id),
             &[clip.start],
             &senv.frame,
+            l,
         )
         .plans
         .into_iter()
@@ -334,11 +330,12 @@ impl Rerenderer {
                 dir,
                 single::done_report(&clip.id, &done, senv.hdr, spec.crop.kind(), clip.rev),
                 senv.chosen,
+                l,
             )
             .map_err(RerenderFail::Failed)?;
         }
         log(&format!(
-            "готово: лица/трек {:.1} с, рендер {:.1} с ({}), всего {:.1} с",
+            "done: faces/track {:.1} s, render {:.1} s ({}), total {:.1} s",
             t_render.duration_since(t_faces).as_secs_f64(),
             t_render.elapsed().as_secs_f64(),
             done.encoder,
@@ -359,11 +356,10 @@ impl Rerenderer {
         geom: Geometry,
     ) -> Result<(), Detect> {
         let _one = self.detect.lock().await;
+        let l = ctx.job.options.ui_language;
         let dbg = &self.deps.facetrack_debug;
         if dbg.forced == Some(Forced::Off) {
-            return Err(Detect::Warn(
-                "распознавание лиц отключено (REELS_FACETRACK=off)".into(),
-            ));
+            return Err(Detect::Warn(m::faces_disabled(l)));
         }
         let len = clip.end - clip.start;
         (ctx.progress)(ClipPhase::Frames, 0.0);
@@ -392,14 +388,14 @@ impl Rerenderer {
             Ok(ex) => ex,
             Err(crate::jobs::ffmpeg_run::FfmpegError::Cancelled) => return Err(Detect::Cancelled),
             Err(e) => {
-                return Err(Detect::Warn(format!(
-                    "кадры не извлеклись ({})",
-                    crate::jobs::log::tail_lines(&e.stderr(), 1)
+                return Err(Detect::Warn(m::frames_failed(
+                    l,
+                    &crate::jobs::log::tail_lines(&e.stderr(), 1),
                 )));
             }
         };
         if ex.frames.is_empty() {
-            return Err(Detect::Warn("нет кадров".into()));
+            return Err(Detect::Warn(m::no_frames(l)));
         }
         (ctx.progress)(ClipPhase::Faces, 0.0);
         let job_id = ctx.job.job_id.clone();
@@ -430,12 +426,9 @@ impl Rerenderer {
             wait = dbg.stall_timeout;
             match ev {
                 Err(_) => {
-                    break Err(Detect::Warn(format!(
-                        "распознавание лиц не ответило за {:.0} с",
-                        wait.as_secs_f64()
-                    )));
+                    break Err(Detect::Warn(m::faces_timeout(l, wait.as_secs_f64())));
                 }
-                Ok(None) => break Err(Detect::Warn("распознавание лиц прервано".into())),
+                Ok(None) => break Err(Detect::Warn(m::faces_interrupted(l))),
                 Ok(Some(SourceEvent::Progress { done, .. })) => {
                     (ctx.progress)(ClipPhase::Faces, f64::from(done) / total);
                 }

@@ -175,12 +175,12 @@ pub fn enumerate() -> Result<Vec<VulkanDevice>, String> {
             .map_err(|e| format!("vulkan-1.dll: {e}"))?;
         let result = (|| {
             let gipa = GetProcAddress(module, s!("vkGetInstanceProcAddr"))
-                .ok_or("нет vkGetInstanceProcAddr")?;
+                .ok_or("no vkGetInstanceProcAddr")?;
             let gipa: PfnGetInstanceProcAddr = std::mem::transmute(gipa);
             let load = |inst: VkInstance, name: &CStr| gipa(inst, name.as_ptr());
 
             let create: PfnCreateInstance = std::mem::transmute(
-                load(null_mut(), c"vkCreateInstance").ok_or("нет vkCreateInstance")?,
+                load(null_mut(), c"vkCreateInstance").ok_or("no vkCreateInstance")?,
             );
             let app = ApplicationInfo {
                 s_type: STYPE_APPLICATION_INFO,
@@ -210,14 +210,14 @@ pub fn enumerate() -> Result<Vec<VulkanDevice>, String> {
             let devices = (|| {
                 let enum_devices: PfnEnumeratePhysicalDevices = std::mem::transmute(
                     load(instance, c"vkEnumeratePhysicalDevices")
-                        .ok_or("нет vkEnumeratePhysicalDevices")?,
+                        .ok_or("no vkEnumeratePhysicalDevices")?,
                 );
                 let props2: Option<PfnGetProperties2> =
                     load(instance, c"vkGetPhysicalDeviceProperties2")
                         .map(|f| std::mem::transmute(f));
                 let props1: PfnGetProperties = std::mem::transmute(
                     load(instance, c"vkGetPhysicalDeviceProperties")
-                        .ok_or("нет vkGetPhysicalDeviceProperties")?,
+                        .ok_or("no vkGetPhysicalDeviceProperties")?,
                 );
 
                 let mut count = 0u32;

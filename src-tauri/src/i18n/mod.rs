@@ -13,7 +13,21 @@
 //!
 //! `job.log`, `eprintln!` и технические подробности ошибок — по-английски, без каталога.
 
+pub mod common;
+pub mod edit;
+pub mod export;
+pub mod facetrack;
+#[cfg(test)]
+mod guard;
+pub mod highlights;
+pub mod hw;
+pub mod jobs;
+pub mod media;
+pub mod models;
+pub mod render;
 pub mod settings;
+pub mod subtitles;
+pub mod transcribe;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

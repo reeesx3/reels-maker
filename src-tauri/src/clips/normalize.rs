@@ -6,6 +6,7 @@
 //! не меняет ролик — только имя копии). [`reset`] — «Вернуть как предложил AI».
 //! [`new_user_clip`] — свой клип.
 
+use crate::i18n::{edit as m, ui_lang};
 use serde::Deserialize;
 
 use super::bounds::{self, Limits};
@@ -84,7 +85,7 @@ pub fn parse_style(s: &str) -> Result<Option<SubtitleStyleId>, String> {
         "none" => Ok(None),
         other => SubtitleStyleId::parse(other)
             .map(Some)
-            .ok_or_else(|| format!("Неизвестный стиль субтитров «{other}»")),
+            .ok_or_else(|| crate::i18n::settings::unknown_style(ui_lang(), other)),
     }
 }
 
@@ -124,7 +125,7 @@ pub fn apply(clip: &Clip, patch: &ClipPatch, ctx: &EditCtx<'_>) -> Result<Clip, 
         let s = patch.start_word.unwrap_or(c.start_word);
         let e = patch.end_word.unwrap_or(c.end_word);
         if s > e || e >= n {
-            return Err("Неверные границы клипа".into());
+            return Err(m::bad_bounds(ui_lang()));
         }
         let (start, end) = pad(ctx.words, s, e, ctx.duration, ctx.params);
         if let Some(why) = bounds::check(start, end, &limits_of(clip, ctx.duration)) {
@@ -248,21 +249,15 @@ pub fn new_user_clip(
 ) -> Result<Clip, String> {
     let n = ctx.words.len();
     if s > e || e >= n {
-        return Err("Выберите начало и конец клипа в тексте".into());
+        return Err(m::pick_start_end(ui_lang()));
     }
     let (start, end) = pad(ctx.words, s, e, ctx.duration, ctx.params);
     let len = end - start;
     if len < bounds::MIN_LEN - 1e-3 {
-        return Err(format!(
-            "Клип короче {} с — выберите кусок подлиннее",
-            bounds::MIN_LEN as u32
-        ));
+        return Err(m::pick_longer(ui_lang(), bounds::MIN_LEN as u32));
     }
     if len > bounds::MAX_LEN + 1e-3 {
-        return Err(format!(
-            "Клип длиннее {} с — выберите кусок покороче",
-            bounds::MAX_LEN as u32
-        ));
+        return Err(m::pick_shorter(ui_lang(), bounds::MAX_LEN as u32));
     }
     let title = title
         .map(clean_title)
@@ -311,18 +306,18 @@ pub fn check_invariants(clips: &[Clip]) -> Vec<String> {
     if let Some(u) = first_user
         && clips[u..].iter().any(|c| c.origin == ClipOrigin::Ai)
     {
-        errs.push("свои клипы не в конце".into());
+        errs.push("user clips aren't at the end".into());
     }
     for w in ai.windows(2) {
         if w[0].score < w[1].score {
-            errs.push(format!("{} и {}: не по score", w[0].id, w[1].id));
+            errs.push(format!("{} and {}: not sorted by score", w[0].id, w[1].id));
         }
     }
     for (i, a) in ai.iter().enumerate() {
         for b in &ai[i + 1..] {
             let (x, y) = (a.base(), b.base());
             if x.end.min(y.end) - x.start.max(y.start) > 1e-3 {
-                errs.push(format!("{} и {}: исходные клипы пересекаются", a.id, b.id));
+                errs.push(format!("{} and {}: original clips overlap", a.id, b.id));
             }
         }
     }
@@ -330,7 +325,7 @@ pub fn check_invariants(clips: &[Clip]) -> Vec<String> {
         let edited = c.origin == ClipOrigin::User || c.original.is_some();
         let len = c.end - c.start;
         if edited && !(bounds::MIN_LEN - 1e-3..=bounds::MAX_LEN + 1e-3).contains(&len) {
-            errs.push(format!("{}: длина {len:.1} с вне 15–60", c.id));
+            errs.push(format!("{}: length {len:.1} s outside 15–60", c.id));
         }
         if let Some(w) = &c.words
             && let Err(e) = text::validate(w, c.start, c.end)
