@@ -28,6 +28,18 @@ pub fn known_roots() -> Vec<PathBuf> {
     }
 }
 
+/// Запасной корень: `<Документы>\Reels Maker`.
+pub fn documents_root() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents).map(|p| p.join(APP_FOLDER))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[cfg(windows)]
 fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;

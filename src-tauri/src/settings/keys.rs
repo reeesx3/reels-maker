@@ -23,6 +23,11 @@ use serde::{Deserialize, Serialize};
 /// Служба в хранилище учётных данных.
 pub const KEYRING_SERVICE: &str = "ReelsMaker";
 
+/// Служба хранилища с учётом `REELS_KEYRING_SERVICE`.
+pub fn service_name() -> String {
+    super::env::keyring_service_override().unwrap_or_else(|| KEYRING_SERVICE.to_owned())
+}
+
 /// Источник AI для выбора моментов.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -227,8 +232,9 @@ pub struct WindowsKeyStore {
 
 #[cfg(windows)]
 impl WindowsKeyStore {
+    /// Служба `ReelsMaker` или `REELS_KEYRING_SERVICE` (проверка «чистой установки»).
     pub fn new() -> Result<Self, KeyStoreError> {
-        Self::with_service(KEYRING_SERVICE)
+        Self::with_service(&service_name())
     }
 
     /// Другая служба (тест пишет в `ReelsMakerTest`, не трогая настоящие ключи).

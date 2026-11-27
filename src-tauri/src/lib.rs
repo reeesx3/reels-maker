@@ -3,6 +3,7 @@ mod clips;
 mod commands;
 mod export;
 mod hw;
+mod i18n;
 mod jobs;
 mod models;
 mod net;
@@ -39,7 +40,7 @@ use pipeline::subtitles::SubtitleDeps;
 use pipeline::subtitles::params::SubtitleParams;
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
 use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
-use settings::ApiKeys;
+use settings::{ApiKeys, SettingsStore};
 use sidecar::Sidecars;
 
 /// Только для `examples/highlights_eval.rs`: выбор моментов без Tauri (оценка
@@ -115,6 +116,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_version = app.package_info().version.to_string();
 
     let local_data = app.path().app_local_data_dir()?;
+    let data_dirs = settings::DataDirs {
+        app_data: app_data.clone().unwrap_or_else(|| local_data.clone()),
+        local_data: local_data.clone(),
+        overridden: settings::env::data_dir_override().is_some(),
+    };
+    let mut override_lines = Vec::new();
+    if data_dirs.overridden {
+        override_lines.push(format!(
+            "{}={} (app data: {}; local data: {})",
+            settings::env::DATA_DIR_ENV,
+            std::env::var(settings::env::DATA_DIR_ENV).unwrap_or_default(),
+            data_dirs.app_data.display(),
+            data_dirs.local_data.display()
+        ));
+    }
+    if let Some(service) = settings::env::keyring_service_override() {
+        override_lines.push(format!("{}={service}", settings::env::KEYRING_SERVICE_ENV));
+    }
+    for l in &override_lines {
+        eprintln!("[settings] override: {l}");
+    }
     let jobs_root = local_data.join("jobs");
     let hw = Arc::new(HwService::new(
         sidecars.clone(),
@@ -129,6 +151,18 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
     let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
     let api_keys = ApiKeys::system();
+    // settings.json: первый запуск решает, показывать ли мастер (нет ни ключей, ни моделей).
+    let (settings_store, opened) = SettingsStore::open(&data_dirs.app_data, || {
+        let has_keys = api_keys
+            .status()
+            .map(|st| st.iter().any(|k| k.set))
+            .unwrap_or(false);
+        let has_models = models.list("").iter().any(|m| m.installed);
+        settings::app::initial_settings(has_keys, has_models, settings::env::windows_ui_lang())
+    });
+    eprintln!("[settings] {}: {opened:?}", settings::app::SETTINGS_FILE);
+    i18n::set_ui_lang(settings_store.get().ui_language);
+    let settings_store = Arc::new(settings_store);
     let llm = LlmSettings::new(
         api_keys.clone(),
         net::user_agent(&app_version),
@@ -198,10 +232,14 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ),
         JobHooks {
             keep_awake: Arc::new(power::SystemKeepAwake),
-            export: Some(Arc::new(export::ExportConfig::from_env)),
+            export: Some({
+                let store = settings_store.clone();
+                Arc::new(move || export::ExportConfig::resolve(store.get().output_dir.as_deref()))
+            }),
             run_info: Some(Arc::new(run_info::AppRunInfo {
                 hw: hw.clone(),
                 version: app_version.clone(),
+                overrides: override_lines,
             })),
             rerender: Some(rerenderer),
             after_done: Some({
@@ -231,6 +269,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(jobs);
     app.manage(events);
     app.manage(api_keys);
+    app.manage(settings_store);
+    app.manage(data_dirs);
     app.manage(llm);
     app.manage(FontsDir(fonts_dir));
     app.manage(facetrack_hub);
@@ -326,6 +366,12 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
 }
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // Проверка «чистой установки»: все папки программы (и профиль WebView2) — в другом месте.
+    if let Some(dir) = settings::env::data_dir_override() {
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(dir));
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(setup)
@@ -352,6 +398,6 @@ pub fn run() {
     let builder = builder.invoke_handler(handlers![]);
 
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

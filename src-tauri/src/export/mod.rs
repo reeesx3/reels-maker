@@ -46,28 +46,38 @@ pub struct ExportConfig {
 }
 
 impl ExportConfig {
-    /// «Видео» и «Документы»; в debug — `REELS_EXPORT_DIR` вместо них и `REELS_EXPORT_FAIL`.
-    pub fn from_env() -> Self {
-        #[cfg(debug_assertions)]
-        {
-            let fail = std::env::var("REELS_EXPORT_FAIL").is_ok_and(|v| v.trim() == "1");
-            if let Some(dir) = std::env::var_os("REELS_EXPORT_DIR").filter(|v| !v.is_empty()) {
-                return Self {
-                    roots: vec![PathBuf::from(dir)],
-                    fail,
-                };
-            }
-            Self {
-                roots: folders::known_roots(),
+    /// Корни экспорта: debug `REELS_EXPORT_DIR` → папка из настроек (`output_dir`, подпапка
+    /// исходника — прямо в ней) → `<Видео>\Reels Maker`; запасной — `<Документы>\Reels Maker`
+    /// (ролики остаются в `out/`, если недоступны все). Читается при каждом экспорте.
+    pub fn resolve(output_dir: Option<&str>) -> Self {
+        let fail = cfg!(debug_assertions)
+            && std::env::var("REELS_EXPORT_FAIL").is_ok_and(|v| v.trim() == "1");
+        if let Some(dir) = debug_export_dir() {
+            return Self {
+                roots: vec![dir],
                 fail,
+            };
+        }
+        let roots = match output_dir.map(str::trim).filter(|d| !d.is_empty()) {
+            Some(dir) => {
+                let mut r = vec![PathBuf::from(dir)];
+                r.extend(folders::documents_root());
+                r
             }
-        }
-        #[cfg(not(debug_assertions))]
-        Self {
-            roots: folders::known_roots(),
-            fail: false,
-        }
+            None => folders::known_roots(),
+        };
+        Self { roots, fail }
     }
+}
+
+/// Только debug: `REELS_EXPORT_DIR` — корень экспорта вместо всего остального.
+pub fn debug_export_dir() -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    std::env::var_os("REELS_EXPORT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Что экспортировать.

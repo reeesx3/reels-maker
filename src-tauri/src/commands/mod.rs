@@ -29,10 +29,6 @@ pub use edit::*;
 
 type CmdResult<T> = Result<T, String>;
 
-fn not_implemented<T>(stage: &str) -> CmdResult<T> {
-    Err(format!("not implemented (stage {stage})"))
-}
-
 /// Сведения о железе. По умолчанию — кэш или результат идущего фонового определения;
 /// `refresh: true` — проверить заново (секунды: пробное кодирование энкодерами).
 #[tauri::command]
@@ -700,15 +696,25 @@ pub async fn get_api_keys(keys: State<'_, ApiKeys>) -> CmdResult<Vec<ApiKeyStatu
 pub async fn set_api_key(
     keys: State<'_, ApiKeys>,
     llm: State<'_, LlmSettings>,
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
     provider: LlmProvider,
     key: Option<String>,
 ) -> CmdResult<()> {
     let keys = keys.inner().clone();
+    let keys_after_is_none = key.is_none();
     tokio::task::spawn_blocking(move || keys.set(provider, key.as_deref()))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     llm.session.unblock(provider);
+    // Без ключа Groq Турбо работать не может — выключаем, согласие сохраняется.
+    if provider == LlmProvider::Groq && keys_after_is_none {
+        let _ = store.update(crate::i18n::ui_lang(), |cur| {
+            let mut s = cur.clone();
+            s.transcription.mode = crate::settings::TranscriptionMode::Local;
+            Ok(s)
+        });
+    }
     Ok(())
 }
 
@@ -724,13 +730,91 @@ pub async fn test_api_key(
 
 // Этап 10: настройки.
 
-#[tauri::command]
-pub fn get_settings() -> CmdResult<Value> {
-    not_implemented("10")
+/// Настройки + итоговые значения + подмены переменными окружения.
+fn settings_view(
+    store: &crate::settings::SettingsStore,
+    keys: &ApiKeys,
+    dirs: &crate::settings::DataDirs,
+) -> crate::settings::SettingsView {
+    use crate::settings::{Overrides, Resolved, SettingsView};
+    let settings = store.get();
+    let overrides = Overrides {
+        model: std::env::var(crate::models::MODEL_ENV)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| crate::models::spec(v).is_some()),
+        output_dir: crate::export::debug_export_dir().map(|p| p.display().to_string()),
+        data_dir: dirs
+            .overridden
+            .then(|| dirs.local_data.display().to_string()),
+        keyring_service: crate::settings::env::keyring_service_override(),
+    };
+    let default_root = crate::export::folders::known_roots()
+        .into_iter()
+        .next()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let output_dir = overrides
+        .output_dir
+        .clone()
+        .or_else(|| settings.output_dir.clone())
+        .unwrap_or(default_root);
+    SettingsView {
+        resolved: Resolved {
+            output_dir,
+            output_dir_is_default: settings.output_dir.is_none(),
+            groq_key: keys.key(LlmProvider::Groq).is_some(),
+        },
+        settings,
+        overrides,
+    }
 }
 
+/// Настройки (`SettingsView`): `settings.json` + итоговая папка роликов, ключ Groq, подмены.
 #[tauri::command]
-pub fn set_settings(settings: Value) -> CmdResult<()> {
-    let _ = settings;
-    not_implemented("10")
+pub async fn get_settings(
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
+    keys: State<'_, ApiKeys>,
+    dirs: State<'_, crate::settings::DataDirs>,
+) -> CmdResult<crate::settings::SettingsView> {
+    let (store, keys, dirs) = (
+        store.inner().clone(),
+        keys.inner().clone(),
+        dirs.inner().clone(),
+    );
+    tokio::task::spawn_blocking(move || settings_view(&store, &keys, &dirs))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Изменить настройки патчем (часть полей). Проверка и нормализация — в Rust, отказ — на
+/// текущем языке интерфейса. Смена языка интерфейса действует сразу.
+#[tauri::command]
+pub async fn set_settings(
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
+    keys: State<'_, ApiKeys>,
+    dirs: State<'_, crate::settings::DataDirs>,
+    patch: Value,
+) -> CmdResult<crate::settings::SettingsView> {
+    use crate::settings::app::{PatchCtx, apply_patch, now_ms};
+    let (store, keys, dirs) = (
+        store.inner().clone(),
+        keys.inner().clone(),
+        dirs.inner().clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let lang = crate::i18n::ui_lang();
+        let forbidden = dirs.forbidden();
+        let ctx = PatchCtx {
+            lang,
+            groq_key: keys.key(LlmProvider::Groq).is_some(),
+            forbidden: &forbidden,
+            now_ms: now_ms(),
+        };
+        let next = store.update(lang, |cur| apply_patch(cur, &patch, &ctx))?;
+        crate::i18n::set_ui_lang(next.ui_language);
+        Ok(settings_view(&store, &keys, &dirs))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

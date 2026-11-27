@@ -13,6 +13,9 @@ use crate::jobs::model::JobState;
 pub struct AppRunInfo {
     pub hw: Arc<HwService>,
     pub version: String,
+    /// Строки о подменах для проверки «чистой установки» (`REELS_DATA_DIR`,
+    /// `REELS_KEYRING_SERVICE`) — пишутся в начало каждого `job.log`.
+    pub overrides: Vec<String>,
 }
 
 impl RunInfo for AppRunInfo {
@@ -28,6 +31,7 @@ impl RunInfo for AppRunInfo {
                 "release"
             };
             let mut lines = vec![format!("Reels Maker {} ({build})", self.version)];
+            lines.extend(self.overrides.iter().cloned());
             lines.push(format!(
                 "ОС: {} {} {}",
                 if hw.os == "windows" {
