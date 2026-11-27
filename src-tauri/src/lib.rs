@@ -64,6 +64,16 @@ pub mod highlights_api {
     pub use crate::sidecar::CancellationToken;
 }
 
+/// Только для `examples/groq_asr_proto.rs`: прототип распознавания «Турбо» (Groq) без
+/// Tauri — формат ответа, таймкоды, пунктуация.
+#[doc(hidden)]
+pub mod groq_asr_api {
+    pub use crate::net::{describe_reqwest, http_client, user_agent};
+    pub use crate::pipeline::transcribe::Transcript;
+    pub use crate::pipeline::transcribe::words::Word;
+    pub use crate::settings::{ApiKeys, LlmProvider, redact};
+}
+
 /// Только для `examples/render_args.rs`: аргументы ffmpeg рендера без Tauri (проверка
 /// энкодеров на машинах без среды разработки, `scripts/render-check.ps1`).
 #[doc(hidden)]
