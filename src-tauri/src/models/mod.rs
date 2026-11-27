@@ -21,6 +21,7 @@
 
 pub mod disk;
 pub mod download;
+pub mod shared;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -110,14 +111,24 @@ impl ModelSpec {
 }
 
 /// `ModelInfo` для UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfo {
     pub id: String,
     pub file: String,
     pub size_bytes: u64,
     pub installed: bool,
+    /// Рекомендована по железу (этап 10; до него — «её возьмёт распознавание»).
     pub recommended: bool,
+    /// Её возьмёт следующая задача (отладка → настройка → по железу).
+    pub effective: bool,
+    /// Выбрана в настройках явно.
+    pub selected: bool,
+    /// Нужна идущей задаче: удалить и отменить загрузку нельзя.
+    pub in_use: bool,
+    /// Идёт загрузка: последнее событие.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download: Option<shared::ModelEvent>,
 }
 
 /// Ошибки менеджера моделей. Тексты — по-русски, для пользователя.
@@ -137,6 +148,8 @@ pub enum ModelError {
     WrongFile(String),
     Io(String),
     Cancelled,
+    /// Нельзя сейчас (модель нужна задаче или скачивается); текст готов.
+    Busy(String),
 }
 
 impl ModelError {
@@ -160,6 +173,7 @@ impl ModelError {
             Self::WrongFile(id) => m::wrong_file(l, id),
             Self::Io(e) => m::io(l, e),
             Self::Cancelled => m::cancelled(l),
+            Self::Busy(text) => text.clone(),
         }
     }
 }
@@ -246,25 +260,29 @@ pub fn base_urls_from_env() -> Vec<String> {
     DEFAULT_BASE_URLS.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// Модель для задачи: `REELS_WHISPER_MODEL` (если такая есть в таблице) или
-/// рекомендованная по железу.
-pub fn choose_model(recommended: &str) -> &'static ModelSpec {
+/// Модель для задачи: `REELS_WHISPER_MODEL` (отладка) → выбор в настройках (`"auto"` —
+/// пропустить) → рекомендованная по железу.
+pub fn choose_model(recommended: &str, preference: &str) -> &'static ModelSpec {
     std::env::var(MODEL_ENV)
         .ok()
         .and_then(|id| spec(id.trim()))
+        .or_else(|| spec(preference.trim()))
         .or_else(|| spec(recommended))
         .unwrap_or(&MODELS[MODELS.len() - 1])
 }
 
 /// Менеджер моделей. Один на приложение (состояние Tauri), этапам передаётся через
 /// конструктор пайплайна.
-#[derive(Debug)]
 pub struct ModelManager {
     dir: PathBuf,
     base_urls: Vec<String>,
     user_agent: String,
     /// Одна загрузка или импорт за раз.
     lock: tokio::sync::Mutex<()>,
+    /// Выбор модели в настройках (`"auto"` или id).
+    preference: std::sync::RwLock<String>,
+    /// Общие загрузки и модели, нужные задачам (этап 10, [`shared`]).
+    registry: shared::Registry,
 }
 
 /// Что сообщает [`ModelManager::ensure`] по ходу дела.
@@ -287,7 +305,28 @@ impl ModelManager {
             base_urls,
             user_agent: crate::net::user_agent(app_version),
             lock: tokio::sync::Mutex::new(()),
+            preference: std::sync::RwLock::new("auto".into()),
+            registry: shared::Registry::default(),
         }
+    }
+
+    /// Выбор модели в настройках (`"auto"` или id).
+    pub fn set_preference(&self, id: &str) {
+        if let Ok(mut p) = self.preference.write() {
+            *p = id.to_owned();
+        }
+    }
+
+    pub fn preference(&self) -> String {
+        self.preference
+            .read()
+            .map(|p| p.clone())
+            .unwrap_or_else(|_| "auto".into())
+    }
+
+    /// Модель следующей задачи: отладка → настройка → рекомендованная.
+    pub fn choose(&self, recommended: &str) -> &'static ModelSpec {
+        choose_model(recommended, &self.preference())
     }
 
     #[cfg(test)]
@@ -341,16 +380,7 @@ impl ModelManager {
     }
 
     pub fn list(&self, recommended: &str) -> Vec<ModelInfo> {
-        MODELS
-            .iter()
-            .map(|m| ModelInfo {
-                id: m.id.to_owned(),
-                file: m.file.to_owned(),
-                size_bytes: m.size,
-                installed: self.installed(m),
-                recommended: m.id == recommended,
-            })
-            .collect()
+        MODELS.iter().map(|m| self.info(m, recommended)).collect()
     }
 
     pub fn info(&self, spec: &ModelSpec, recommended: &str) -> ModelInfo {
@@ -360,12 +390,28 @@ impl ModelManager {
             size_bytes: spec.size,
             installed: self.installed(spec),
             recommended: spec.id == recommended,
+            effective: self.choose(recommended).id == spec.id,
+            selected: self.preference() == spec.id,
+            in_use: self.in_use(spec.id),
+            download: self.download_state(spec.id),
         }
     }
 
-    /// Удалить модель, отметку и недокачанный файл (dev-панель).
-    #[cfg(any(debug_assertions, test))]
+    /// Удалить модель, отметку и недокачанный файл. Нельзя, пока модель нужна идущей
+    /// задаче или скачивается (отказ — [`ModelError::Busy`]).
     pub async fn delete(&self, spec: &ModelSpec) -> Result<(), ModelError> {
+        if self.in_use(spec.id) {
+            return Err(ModelError::Busy(crate::i18n::models::in_use(
+                crate::i18n::ui_lang(),
+                spec.id,
+            )));
+        }
+        if self.downloading(spec.id) {
+            return Err(ModelError::Busy(crate::i18n::models::downloading_now(
+                crate::i18n::ui_lang(),
+                spec.id,
+            )));
+        }
         let _guard = self.lock.lock().await;
         for p in [self.path(spec), self.mark_path(spec), self.part_path(spec)] {
             match std::fs::remove_file(&p) {

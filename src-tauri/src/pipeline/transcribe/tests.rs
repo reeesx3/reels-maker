@@ -111,23 +111,32 @@ fn model_errors_get_codes() {
         StageError::Cancelled => None,
     };
     assert_eq!(
-        code(model_error(ModelError::Download("x".into()))),
+        code(model_error(
+            ModelError::Download("x".into()),
+            crate::i18n::Lang::Ru
+        )),
         Some(FailureCode::ModelDownload)
     );
     assert_eq!(
-        code(model_error(ModelError::Corrupt("x".into()))),
+        code(model_error(
+            ModelError::Corrupt("x".into()),
+            crate::i18n::Lang::Ru
+        )),
         Some(FailureCode::ModelCorrupt)
     );
     assert_eq!(
-        code(model_error(ModelError::DiskFull {
-            drive: "C:".into(),
-            need_bytes: 1,
-            free_bytes: 0
-        })),
+        code(model_error(
+            ModelError::DiskFull {
+                drive: "C:".into(),
+                need_bytes: 1,
+                free_bytes: 0
+            },
+            crate::i18n::Lang::Ru
+        )),
         Some(FailureCode::DiskFull)
     );
     assert!(matches!(
-        model_error(ModelError::Cancelled),
+        model_error(ModelError::Cancelled, crate::i18n::Lang::Ru),
         StageError::Cancelled
     ));
 }

@@ -12,6 +12,7 @@ use crate::jobs::model::JobState;
 
 pub struct AppRunInfo {
     pub hw: Arc<HwService>,
+    pub models: Arc<crate::models::ModelManager>,
     pub version: String,
     /// Строки о подменах для проверки «чистой установки» (`REELS_DATA_DIR`,
     /// `REELS_KEYRING_SERVICE`) — пишутся в начало каждого `job.log`.
@@ -86,7 +87,7 @@ impl RunInfo for AppRunInfo {
                     ""
                 }
             ));
-            let model = crate::models::choose_model(&hw.recommended_model);
+            let model = self.models.choose(&hw.recommended_model);
             lines.push(format!(
                 "whisper model: {}{}",
                 model.id,
@@ -94,7 +95,7 @@ impl RunInfo for AppRunInfo {
                     String::new()
                 } else {
                     format!(
-                        " (recommended {}, REELS_WHISPER_MODEL)",
+                        " (recommended {}; settings or REELS_WHISPER_MODEL)",
                         hw.recommended_model
                     )
                 }

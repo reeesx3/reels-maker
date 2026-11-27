@@ -473,7 +473,7 @@ async fn truncated_model_is_redownloaded() {
     let (wav, _) = fixture("en").expect("нет эталона en");
     let tmp = TempDir::new("tts-trunc");
     let mut setup = Setup::new(&tmp).await;
-    let spec = crate::models::choose_model(&setup.hw.recommended_model);
+    let spec = crate::models::choose_model(&setup.hw.recommended_model, "auto");
     let real = std::fs::read(app_models_dir().join(spec.file))
         .expect("модель должна быть в папке приложения");
     assert_eq!(real.len() as u64, spec.size);

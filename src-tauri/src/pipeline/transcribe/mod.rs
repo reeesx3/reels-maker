@@ -44,8 +44,7 @@ use crate::jobs::log::{format_args, tail_lines};
 use crate::jobs::model::{FailureCode, Stage};
 use crate::jobs::stages::{StageCtx, StageError, StageFuture, StageRunner};
 use crate::models::{
-    DownloadEvent, DownloadOptions, EnsureEvent, ModelError, ModelManager, ModelSpec, choose_model,
-    human_mb, mib,
+    DownloadEvent, EnsureEvent, ModelError, ModelManager, ModelSpec, human_mb, mib,
 };
 use crate::pipeline::audio::{AUDIO_FILE, read_source};
 use crate::sidecar::{Sidecar, SidecarError, SpawnOptions};
@@ -226,8 +225,8 @@ enum RunErr {
     Failed(StageError),
 }
 
-fn model_error(e: ModelError) -> StageError {
-    let text = e.to_string();
+fn model_error(e: ModelError, l: crate::i18n::Lang) -> StageError {
+    let text = e.message(l);
     match e {
         ModelError::Cancelled => StageError::Cancelled,
         ModelError::Download(d) => {
@@ -303,11 +302,11 @@ impl TranscribeStage {
         };
         ctx.progress
             .report(0.0, Some(&mm::downloading(l, spec.id, "0", &total_mb)));
-        let opts = DownloadOptions::new(ctx.cancel.clone());
+        // Общая загрузка: если модель уже качается (из мастера или настроек), подхватываем её.
         let path = models
-            .ensure(spec, &opts, &on_event)
+            .ensure_shared(spec, &ctx.cancel, &on_event)
             .await
-            .map_err(model_error)?;
+            .map_err(|e| model_error(e, l))?;
         ctx.log.write(
             Some(Stage::Transcribe),
             &format!(
@@ -807,7 +806,9 @@ impl TranscribeStage {
         }
 
         let (hw, hw_key) = self.deps.hw.hw().await;
-        let spec = choose_model(&hw.recommended_model);
+        let spec = self.deps.models.choose(&hw.recommended_model);
+        // Модель нужна этой задаче: удалить её и отменить её загрузку из настроек нельзя.
+        let _in_use = self.deps.models.mark_in_use(spec);
         log(&format!(
             "model {} (recommended {}: {})",
             spec.id, hw.recommended_model, hw.model_reason

@@ -163,6 +163,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     eprintln!("[settings] {}: {opened:?}", settings::app::SETTINGS_FILE);
     i18n::set_ui_lang(settings_store.get().ui_language);
+    models.set_preference(&settings_store.get().transcription.model);
+    models.set_sink({
+        let app = app.handle().clone();
+        Arc::new(move |e: models::shared::ModelEvent| {
+            if let Err(err) = app.emit("model://progress", e) {
+                eprintln!("[models] model://progress not sent: {err}");
+            }
+        })
+    });
     let settings_store = Arc::new(settings_store);
     let llm = LlmSettings::new(
         api_keys.clone(),
@@ -240,6 +249,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             }),
             run_info: Some(Arc::new(run_info::AppRunInfo {
                 hw: hw.clone(),
+                models: models.clone(),
                 version: app_version.clone(),
                 overrides: override_lines,
             })),
@@ -311,6 +321,9 @@ macro_rules! handlers {
             commands::set_settings,
             commands::list_models,
             commands::import_model,
+            commands::download_model,
+            commands::cancel_model_download,
+            commands::delete_model,
             commands::get_api_keys,
             commands::set_api_key,
             commands::test_api_key,
@@ -383,8 +396,6 @@ pub fn run() {
     let builder = builder.invoke_handler(handlers![
         commands::probe_file,
         commands::job_dir,
-        commands::download_model,
-        commands::delete_model,
         commands::whisper_gpu_info,
         commands::reset_whisper_gpu,
         commands::export_transcript_srt,

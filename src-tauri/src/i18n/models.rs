@@ -85,3 +85,21 @@ pub fn verifying(l: Lang, id: &str) -> String {
         Lang::En => format!("Checking the {id} model"),
     }
 }
+
+pub fn in_use(l: Lang, id: &str) -> String {
+    match l {
+        Lang::Ru => format!(
+            "Модель {id} нужна идущей обработке — отмените её на экране обработки или дождитесь окончания"
+        ),
+        Lang::En => format!(
+            "The {id} model is needed by the running job — cancel it on the processing screen or wait until it finishes"
+        ),
+    }
+}
+
+pub fn downloading_now(l: Lang, id: &str) -> String {
+    match l {
+        Lang::Ru => format!("Модель {id} сейчас скачивается — сначала отмените загрузку"),
+        Lang::En => format!("The {id} model is downloading — cancel the download first"),
+    }
+}

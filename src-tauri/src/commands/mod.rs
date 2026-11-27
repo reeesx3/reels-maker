@@ -126,29 +126,26 @@ pub async fn job_dir(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<S
     jobs.job_dir(&job_id).map(|p| p.display().to_string())
 }
 
-// Этап 3: модели whisper.
+// Модели whisper (этап 3; загрузка, отмена и удаление — постоянные с этапа 10).
 
 fn model_spec(model_id: &str) -> CmdResult<&'static ModelSpec> {
     crate::models::spec(model_id)
-        .ok_or_else(|| ModelError::UnknownModel(model_id.into()).to_string())
+        .ok_or_else(|| ModelError::UnknownModel(model_id.into()).message(crate::i18n::ui_lang()))
 }
 
-/// Модель, которую возьмёт этап `transcribe`: рекомендованная по железу или
-/// `REELS_WHISPER_MODEL`.
-async fn chosen_model(hw: &HwService) -> String {
-    crate::models::choose_model(&hw.get(false).await.recommended_model)
-        .id
-        .to_owned()
+/// Рекомендованная по железу модель.
+async fn recommended_model(hw: &HwService) -> String {
+    hw.get(false).await.recommended_model
 }
 
-/// Модели из таблицы: установлена ли, размер; `recommended` — та, которую возьмёт
-/// распознавание (по железу или `REELS_WHISPER_MODEL`).
+/// Модели из таблицы: установлена ли, размер, рекомендована по железу, её возьмёт следующая
+/// задача, выбрана в настройках, нужна идущей задаче, идёт ли загрузка.
 #[tauri::command]
 pub async fn list_models(
     models: State<'_, Arc<ModelManager>>,
     hw: State<'_, Arc<HwService>>,
 ) -> CmdResult<Vec<ModelInfo>> {
-    let recommended = chosen_model(&hw).await;
+    let recommended = recommended_model(&hw).await;
     Ok(models.list(&recommended))
 }
 
@@ -165,70 +162,52 @@ pub async fn import_model(
     models
         .import(spec, std::path::Path::new(&path))
         .await
-        .map_err(|e| e.to_string())?;
-    let recommended = chosen_model(&hw).await;
+        .map_err(|e| e.message(crate::i18n::ui_lang()))?;
+    let recommended = recommended_model(&hw).await;
     Ok(models.info(spec, &recommended))
 }
 
-/// Событие `model://progress` (только debug: загрузка из dev-панели).
-#[cfg(debug_assertions)]
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelProgress {
-    model_id: String,
-    /// `"waiting"`, `"download"`, `"verify"`.
-    phase: &'static str,
-    done: u64,
-    total: u64,
-}
-
-/// Только debug: скачать модель (dev-панель). Прогресс — событие `model://progress`.
-#[cfg(debug_assertions)]
+/// Скачать модель (мастер, настройки). Общая загрузка: если модель уже качается (в том
+/// числе задачей), ждём ту же. Ход — событие `model://progress` (всех загрузок).
+/// Отмена — `cancel_model_download`.
 #[tauri::command]
 pub async fn download_model(
-    app: AppHandle,
     models: State<'_, Arc<ModelManager>>,
     hw: State<'_, Arc<HwService>>,
     model_id: String,
 ) -> CmdResult<ModelInfo> {
-    use crate::models::{DownloadEvent, DownloadOptions, EnsureEvent};
-    use tauri::Emitter;
-
     let spec = model_spec(&model_id)?;
-    let emit = |phase: &'static str, done: u64, total: u64| {
-        let _ = app.emit(
-            "model://progress",
-            ModelProgress {
-                model_id: model_id.clone(),
-                phase,
-                done,
-                total,
-            },
-        );
-    };
-    let on_event = |e: EnsureEvent| match e {
-        EnsureEvent::Waiting => emit("waiting", 0, spec.size),
-        EnsureEvent::Download(DownloadEvent::Progress { done, total }) => {
-            emit("download", done, total)
-        }
-        EnsureEvent::Verifying { done, total } => emit("verify", done, total),
-        EnsureEvent::Download(_) => {}
-    };
-    let opts = DownloadOptions::new(crate::sidecar::CancellationToken::new());
+    let models = models.inner().clone();
+    // Свой токен этого вызова никто не отменяет: загрузку останавливает явная отмена.
+    let never = crate::sidecar::CancellationToken::new();
     models
-        .ensure(spec, &opts, &on_event)
+        .ensure_shared(spec, &never, &|_| {})
         .await
-        .map_err(|e| e.to_string())?;
-    let recommended = chosen_model(&hw).await;
+        .map_err(|e| e.message(crate::i18n::ui_lang()))?;
+    let recommended = recommended_model(&hw).await;
     Ok(models.info(spec, &recommended))
 }
 
-/// Только debug: удалить модель (файл, отметку о хэше, недокачанный `.part`).
-#[cfg(debug_assertions)]
+/// Отменить загрузку модели; `.part` остаётся для докачки. Модель нужна идущей задаче —
+/// отказ.
+#[tauri::command]
+pub async fn cancel_model_download(
+    models: State<'_, Arc<ModelManager>>,
+    model_id: String,
+) -> CmdResult<()> {
+    let spec = model_spec(&model_id)?;
+    models.cancel_download(spec)
+}
+
+/// Удалить модель (файл, отметку о хэше, недокачанный `.part`). Нельзя, пока модель нужна
+/// идущей задаче или скачивается.
 #[tauri::command]
 pub async fn delete_model(models: State<'_, Arc<ModelManager>>, model_id: String) -> CmdResult<()> {
     let spec = model_spec(&model_id)?;
-    models.delete(spec).await.map_err(|e| e.to_string())
+    models
+        .delete(spec)
+        .await
+        .map_err(|e| e.message(crate::i18n::ui_lang()))
 }
 
 /// Состояние выбора GPU для dev-панели.
@@ -255,13 +234,14 @@ pub struct WhisperGpuInfo {
 #[tauri::command]
 pub async fn whisper_gpu_info(
     hw: State<'_, Arc<HwService>>,
+    models: State<'_, Arc<ModelManager>>,
     gpu_state: State<'_, GpuStateStore>,
 ) -> CmdResult<WhisperGpuInfo> {
     use crate::pipeline::transcribe::TranscribeDeps;
     use crate::pipeline::transcribe::backend::{self, Backend};
 
     let info = hw.get(false).await;
-    let spec = crate::models::choose_model(&info.recommended_model);
+    let spec = models.choose(&info.recommended_model);
     let key = backend::record_key(&hw.cache_key(&info), spec.id);
     let record = gpu_state.raw();
     let applies = record.as_ref().is_some_and(|r| r.key == key);
@@ -809,6 +789,7 @@ pub async fn set_settings(
     store: State<'_, Arc<crate::settings::SettingsStore>>,
     keys: State<'_, ApiKeys>,
     dirs: State<'_, crate::settings::DataDirs>,
+    models: State<'_, Arc<ModelManager>>,
     patch: Value,
 ) -> CmdResult<crate::settings::SettingsView> {
     use crate::settings::app::{PatchCtx, apply_patch, now_ms};
@@ -817,6 +798,7 @@ pub async fn set_settings(
         keys.inner().clone(),
         dirs.inner().clone(),
     );
+    let models = models.inner().clone();
     tokio::task::spawn_blocking(move || {
         let lang = crate::i18n::ui_lang();
         let forbidden = dirs.forbidden();
@@ -828,6 +810,7 @@ pub async fn set_settings(
         };
         let next = store.update(lang, |cur| apply_patch(cur, &patch, &ctx))?;
         crate::i18n::set_ui_lang(next.ui_language);
+        models.set_preference(&next.transcription.model);
         Ok(settings_view(&store, &keys, &dirs))
     })
     .await
