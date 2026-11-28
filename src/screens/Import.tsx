@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { AboutDialog } from "../components/AboutDialog";
-import { ApiKeysDialog } from "../components/ApiKeysDialog";
-import { StylePicker } from "../components/common";
 import { DropZone } from "../components/DropZone";
+import { HeaderTools } from "../components/HeaderTools";
 import { DoneJobCard, JobCard } from "../components/JobCard";
+import { OptionsBar } from "../components/OptionsBar";
 import { DevPanel } from "../dev/DevPanel";
 import { useHotkeys } from "../hooks/useHotkeys";
 import { estimateTotal } from "../lib/eta";
@@ -20,17 +19,16 @@ import {
   runPipeline,
   VIDEO_EXTENSIONS,
   type Busy,
-  type CropMode,
   type HwInfo,
   type JobState,
   type UnlistenFn,
 } from "../lib/ipc";
 import { fileName, formatEta } from "../lib/jobs";
-import { languageOptions } from "../lib/languages";
 import { t } from "../lib/strings";
 import { useAppStore } from "../store/app";
-import { CLIP_COUNT_MAX, CLIP_COUNT_MIN, jobOptions, useOptions } from "../store/options";
-import { Alert, Button, Combobox, Kbd, Segmented, Stepper } from "../ui";
+import { jobOptions, useOptions } from "../store/options";
+import { useSettings } from "../store/settings";
+import { Alert, Badge, Button } from "../ui";
 
 const VIDEO_PATH_RE = new RegExp(`\\.(${VIDEO_EXTENSIONS.join("|")})$`, "i");
 const EXTENSIONS_LABEL = VIDEO_EXTENSIONS.map((ext) => ext.toUpperCase()).join(", ");
@@ -39,70 +37,10 @@ const formatHw = ({ os, osVersion, arch, bestEncoder }: HwInfo): string =>
   [
     `${os === "windows" ? "Windows" : os} ${osVersion}`.trim(),
     arch,
-    bestEncoder && `энкодер ${bestEncoder}`,
+    bestEncoder && t.import.hwEncoder(bestEncoder),
   ]
     .filter(Boolean)
     .join(" · ");
-
-const CROP_OPTIONS: readonly { value: CropMode; label: string }[] = [
-  { value: "auto", label: t.crop.auto },
-  { value: "center", label: t.crop.center },
-  { value: "blur", label: t.crop.blur },
-];
-
-/** Опции до drop: язык, число роликов, стиль субтитров, кадр. Запоминаются. */
-function OptionsBar() {
-  const o = useOptions();
-  const languages = useMemo(() => languageOptions("ru"), []);
-  const label = "text-dim mb-1 block text-[11px] tracking-wide uppercase";
-  return (
-    <section
-      aria-label="Настройки обработки"
-      className="flex w-full max-w-4xl flex-wrap items-end justify-center gap-x-6 gap-y-3"
-    >
-      <div className="w-60">
-        <span className={label}>{t.import.optLanguage}</span>
-        <Combobox
-          value={o.language}
-          options={languages}
-          onChange={(language) => o.set({ language })}
-          label={t.import.optLanguage}
-          searchPlaceholder={t.import.langSearch}
-          emptyText={t.import.langNone}
-        />
-      </div>
-      <div>
-        <span className={label}>{t.import.optClips}</span>
-        <Stepper
-          value={o.clipCount}
-          min={CLIP_COUNT_MIN}
-          max={CLIP_COUNT_MAX}
-          onChange={(clipCount) => o.set({ clipCount })}
-          label={t.import.optClips}
-          decLabel={t.import.fewer}
-          incLabel={t.import.more}
-        />
-      </div>
-      <div>
-        <span className={label}>{t.import.optSubtitles}</span>
-        <StylePicker
-          value={o.subtitleStyle}
-          onChange={(subtitleStyle) => o.set({ subtitleStyle })}
-          label={t.import.optSubtitles}
-        />
-      </div>
-      <div>
-        <span className={label}>{t.import.optCrop}</span>
-        <Segmented
-          value={o.crop}
-          options={CROP_OPTIONS}
-          onChange={(crop) => o.set({ crop })}
-          label={t.import.optCrop}
-        />
-      </div>
-    </section>
-  );
-}
 
 export function Import() {
   const sourcePath = useAppStore((s) => s.sourcePath);
@@ -113,11 +51,10 @@ export function Import() {
   const setHwInfo = useAppStore((s) => s.setHwInfo);
   const openJob = useAppStore((s) => s.openJob);
   const openClips = useAppStore((s) => s.openClips);
-  const setHelp = useAppStore((s) => s.setHelp);
+  const openSettings = useAppStore((s) => s.openSettings);
+  const turbo = useSettings((s) => s.view?.settings.transcription.mode === "turbo");
 
   const [hwError, setHwError] = useState<string | null>(null);
-  const [aboutOpen, setAboutOpen] = useState(false);
-  const [keysOpen, setKeysOpen] = useState(false);
   const [jobs, setJobs] = useState<JobState[] | null>(null);
   const [busy, setBusy] = useState(false);
   /** Идущая работа, из-за которой не стартовала новая («Открыть» рядом с ошибкой). */
@@ -135,7 +72,7 @@ export function Import() {
       setJobs(list);
       return list;
     } catch (err) {
-      console.error("Не удалось прочитать задачи", err);
+      console.error("list_jobs failed", err);
       return [];
     }
   }, []);
@@ -146,10 +83,10 @@ export function Import() {
     let unlisten: UnlistenFn | undefined;
     listJobs()
       .then((list) => !disposed && setJobs(list))
-      .catch((err: unknown) => console.error("Не удалось прочитать задачи", err));
+      .catch((err: unknown) => console.error("list_jobs failed", err));
     onJobState(() => void refreshJobs())
       .then((fn) => (disposed ? fn() : (unlisten = fn)))
-      .catch((err: unknown) => console.error("Не удалось подписаться на задачи", err));
+      .catch((err: unknown) => console.error("job state listener failed", err));
     return () => {
       disposed = true;
       unlisten?.();
@@ -241,22 +178,8 @@ export function Import() {
           <h1 className="text-lg font-semibold tracking-tight">{t.app.name}</h1>
           <p className="text-muted text-sm">{t.app.tagline}</p>
         </div>
-        <div className="ml-auto flex items-center gap-1">
-          <Button kind="ghost" size="sm" onClick={() => setKeysOpen(true)}>
-            {t.app.keys}
-          </Button>
-          <Button kind="ghost" size="sm" onClick={() => setAboutOpen(true)}>
-            {t.app.about}
-          </Button>
-          <Button
-            kind="ghost"
-            size="sm"
-            aria-label={t.app.hotkeys}
-            title={t.app.hotkeys}
-            onClick={() => setHelp(true)}
-          >
-            <Kbd>?</Kbd>
-          </Button>
+        <div className="ml-auto">
+          <HeaderTools />
         </div>
       </header>
 
@@ -299,6 +222,16 @@ export function Import() {
         </DropZone>
 
         <OptionsBar />
+        {turbo && (
+          <button
+            type="button"
+            title={t.import.turboBadgeHint}
+            onClick={() => openSettings("speech")}
+            className="cursor-pointer"
+          >
+            <Badge tone="accent">{t.import.turboBadge}</Badge>
+          </button>
+        )}
 
         {error && (
           <div className="w-full max-w-3xl">
@@ -371,11 +304,8 @@ export function Import() {
       </main>
 
       <footer className="text-dim px-8 pb-3 text-xs">
-        {hwInfo ? formatHw(hwInfo) : hwError ? `Нет связи с ядром приложения: ${hwError}` : "…"}
+        {hwInfo ? formatHw(hwInfo) : hwError ? t.import.coreError(hwError) : "…"}
       </footer>
-
-      {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
-      {keysOpen && <ApiKeysDialog onClose={() => setKeysOpen(false)} />}
     </div>
   );
 }

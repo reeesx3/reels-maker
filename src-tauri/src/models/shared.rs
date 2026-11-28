@@ -203,10 +203,21 @@ impl ModelManager {
                     Err(ModelError::Cancelled) => ("cancelled", None),
                     Err(e) => ("error", Some(e.message(crate::i18n::ui_lang()))),
                 };
+                // Отмена и ошибка: сколько уже скачано (`.part` остаётся для докачки).
+                let last_done = sh
+                    .last
+                    .lock()
+                    .ok()
+                    .and_then(|l| l.as_ref().map(|e| e.done))
+                    .unwrap_or(0);
                 me.emit(ModelEvent {
                     model_id: spec.id.to_owned(),
                     phase,
-                    done: if phase == "done" { spec.size } else { 0 },
+                    done: if phase == "done" {
+                        spec.size
+                    } else {
+                        last_done
+                    },
                     total: spec.size,
                     error,
                 });

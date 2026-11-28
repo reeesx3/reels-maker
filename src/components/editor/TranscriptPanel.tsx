@@ -73,7 +73,7 @@ export function TranscriptPanel({
         if (import.meta.env.DEV) {
           requestAnimationFrame(() =>
             console.info(
-              `[transcript] ${tr.words.length} слов, панель за ${Math.round(performance.now() - t0)} мс`,
+              `[transcript] ${tr.words.length} words, panel in ${Math.round(performance.now() - t0)} ms`,
             ),
           );
         }
@@ -337,7 +337,7 @@ export function TranscriptPanel({
               {t.transcript.selection(
                 formatClock(range.start),
                 formatClock(range.end),
-                `${len.toFixed(1).replace(".", ",")} с`,
+                t.units.sec(len.toFixed(1).replace(".", t.units.decimal)),
               )}
               {problem && ` — ${problem}`}
             </p>

@@ -28,6 +28,9 @@ const PHASE_LABELS: Record<ModelProgress["phase"], string> = {
   waiting: "ждёт другую загрузку",
   download: "скачивание",
   verify: "проверка SHA256",
+  done: "готово",
+  cancelled: "отменено",
+  error: "ошибка",
 };
 
 const hex4 = (n: number) => `0x${n.toString(16).toUpperCase().padStart(4, "0")}`;

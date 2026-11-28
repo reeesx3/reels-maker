@@ -144,3 +144,18 @@ pub fn folder_too_long(l: Lang, max: usize) -> String {
         }
     }
 }
+
+pub fn folder_unavailable(l: Lang) -> String {
+    super::tr(
+        l,
+        "Папка роликов не определена — выберите её в настройках",
+        "The clips folder isn't set — choose it in Settings",
+    )
+}
+
+pub fn folder_create_failed(l: Lang, err: &str) -> String {
+    match l {
+        Lang::Ru => format!("Не удалось создать папку роликов: {err}"),
+        Lang::En => format!("Couldn't create the clips folder: {err}"),
+    }
+}

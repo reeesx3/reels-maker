@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 
 import { onFileDrop, type UnlistenFn } from "../lib/ipc";
+import { t } from "../lib/strings";
 
 interface DropZoneProps {
   /** Вызывается с настоящими путями брошенных файлов. */
@@ -33,7 +34,7 @@ export function DropZone({ onDrop, children }: DropZoneProps) {
         if (disposed) fn();
         else unlisten = fn;
       })
-      .catch((err: unknown) => console.error("Не удалось подписаться на drag-and-drop", err));
+      .catch((err: unknown) => console.error("drag-and-drop listener failed", err));
 
     return () => {
       disposed = true;
@@ -54,7 +55,7 @@ export function DropZone({ onDrop, children }: DropZoneProps) {
       {children}
       {hovering && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-3xl bg-zinc-950/80">
-          <p className="text-xl font-medium text-accent-300">Отпустите, чтобы выбрать файл</p>
+          <p className="text-xl font-medium text-accent-300">{t.import.release}</p>
         </div>
       )}
     </div>

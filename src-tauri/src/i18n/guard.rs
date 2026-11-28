@@ -353,7 +353,6 @@ fn no_cyrillic_in_rust_outside_catalog() {
 }
 
 #[test]
-#[ignore = "включается, когда интерфейс переведён (этап 10, шаг «фронтенд»)"]
 fn no_cyrillic_in_ts_outside_catalog() {
     let ts_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../src");
     let mut out = Vec::new();

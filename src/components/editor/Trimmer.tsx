@@ -235,7 +235,7 @@ export function Trimmer({
           {t.editor.trimInfo(
             formatClock(start),
             formatClock(end),
-            `${len.toFixed(1).replace(".", ",")} с`,
+            t.units.sec(len.toFixed(1).replace(".", t.units.decimal)),
           )}
         </span>
         {why && <span className="text-amber-300">{why}</span>}

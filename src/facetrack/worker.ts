@@ -69,7 +69,7 @@ scope.onmessage = (e) => {
   }
   const { id, bitmap } = req;
   try {
-    if (!detector) throw new Error("детектор не загружен");
+    if (!detector) throw new Error("detector not loaded");
     const { width: w, height: h } = bitmap;
     const faces = detector.detect(bitmap).detections.flatMap((d) => {
       const b = d.boundingBox;

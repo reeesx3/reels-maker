@@ -134,7 +134,7 @@ export function ProxyPlayer({
     let alive = true;
     ensureFont(style.fontFile, style.fontPath)
       .then(() => alive && setFontReady(true))
-      .catch((err: unknown) => console.error("Шрифт субтитров не загрузился", err));
+      .catch((err: unknown) => console.error("subtitle font failed to load", err));
     return () => {
       alive = false;
     };

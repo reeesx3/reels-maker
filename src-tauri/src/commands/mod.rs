@@ -782,6 +782,34 @@ pub async fn get_settings(
         .map_err(|e| e.to_string())
 }
 
+/// Открыть папку роликов следующей задачи (из настроек); нет — создать.
+#[tauri::command]
+pub async fn open_output_dir(
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
+    keys: State<'_, ApiKeys>,
+    dirs: State<'_, crate::settings::DataDirs>,
+) -> CmdResult<()> {
+    let (store, keys, dirs) = (
+        store.inner().clone(),
+        keys.inner().clone(),
+        dirs.inner().clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let dir = std::path::PathBuf::from(settings_view(&store, &keys, &dirs).resolved.output_dir);
+        if dir.as_os_str().is_empty() {
+            return Err(crate::i18n::settings::folder_unavailable(
+                crate::i18n::ui_lang(),
+            ));
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            crate::i18n::settings::folder_create_failed(crate::i18n::ui_lang(), &e.to_string())
+        })?;
+        crate::shell::open(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Изменить настройки патчем (часть полей). Проверка и нормализация — в Rust, отказ — на
 /// текущем языке интерфейса. Смена языка интерфейса действует сразу.
 #[tauri::command]

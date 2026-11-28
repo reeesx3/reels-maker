@@ -318,6 +318,7 @@ macro_rules! handlers {
             commands::open_url,
             commands::open_job_log,
             commands::get_settings,
+            commands::open_output_dir,
             commands::set_settings,
             commands::list_models,
             commands::import_model,

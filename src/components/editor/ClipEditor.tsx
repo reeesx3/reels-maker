@@ -153,7 +153,7 @@ export function ClipEditor({
         if (!alive) return;
         adopt(d);
         if (import.meta.env.DEV) {
-          console.info(`[editor] данные за ${Math.round(performance.now() - started)} мс`);
+          console.info(`[editor] data in ${Math.round(performance.now() - started)} ms`);
         }
         if (d.proxy) {
           setProxy(d.proxy);

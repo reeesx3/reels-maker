@@ -3,7 +3,10 @@ import { createJSONStorage, persist } from "zustand/middleware";
 
 import type { HwInfo } from "../lib/ipc";
 
-export type Screen = "import" | "progress" | "clips";
+export type Screen = "import" | "progress" | "clips" | "settings" | "onboarding";
+
+/** Раздел экрана настроек, к которому прокрутить при открытии. */
+export type SettingsSection = "keys" | "speech" | "folder" | "defaults" | "language" | "about";
 
 interface AppState {
   /** Текущий экран (без роутера). */
@@ -17,6 +20,10 @@ interface AppState {
   hwInfo: HwInfo | null;
   /** Окно горячих клавиш. */
   helpOpen: boolean;
+  /** Экран, на который вернуться из настроек и мастера. */
+  prevScreen: Exclude<Screen, "settings" | "onboarding">;
+  /** Раздел настроек, к которому прокрутить. */
+  settingsSection: SettingsSection | null;
 
   /** Открыть экран прогресса задачи. */
   openJob: (jobId: string) => void;
@@ -28,6 +35,12 @@ interface AppState {
   setError: (error: string | null) => void;
   setHwInfo: (hwInfo: HwInfo) => void;
   setHelp: (open: boolean) => void;
+  /** Открыть настройки (с любого экрана, кроме мастера). */
+  openSettings: (section?: SettingsSection) => void;
+  /** Открыть мастер первого запуска. */
+  openOnboarding: () => void;
+  /** Закрыть настройки или мастер — на прежний экран. */
+  goBack: () => void;
 }
 
 /**
@@ -44,6 +57,8 @@ export const useAppStore = create<AppState>()(
       error: null,
       hwInfo: null,
       helpOpen: false,
+      prevScreen: "import",
+      settingsSection: null,
 
       openJob: (jobId) => set({ screen: "progress", jobId, error: null }),
       openClips: (jobId) => set({ screen: "clips", jobId, error: null }),
@@ -52,11 +67,36 @@ export const useAppStore = create<AppState>()(
       setError: (error) => set({ error }),
       setHwInfo: (hwInfo) => set({ hwInfo }),
       setHelp: (helpOpen) => set({ helpOpen }),
+      openSettings: (section) =>
+        set((s) =>
+          s.screen === "onboarding"
+            ? {}
+            : {
+                screen: "settings",
+                settingsSection: section ?? null,
+                prevScreen: s.screen === "settings" ? s.prevScreen : s.screen,
+              },
+        ),
+      openOnboarding: () =>
+        set((s) => ({
+          screen: "onboarding",
+          prevScreen:
+            s.screen === "settings" || s.screen === "onboarding" ? s.prevScreen : s.screen,
+        })),
+      goBack: () =>
+        set((s) => ({
+          screen: s.prevScreen === "import" || s.jobId ? s.prevScreen : "import",
+          settingsSection: null,
+        })),
     }),
     {
       name: "reels-maker:app",
       storage: createJSONStorage(() => sessionStorage),
-      partialize: (s) => ({ screen: s.screen, jobId: s.jobId }),
+      // Настройки и мастер после перезагрузки не восстанавливаются: мастер решает запуск.
+      partialize: (s) => ({
+        screen: s.screen === "settings" || s.screen === "onboarding" ? s.prevScreen : s.screen,
+        jobId: s.jobId,
+      }),
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<AppState> & { screen?: string };
         const screen: Screen =
