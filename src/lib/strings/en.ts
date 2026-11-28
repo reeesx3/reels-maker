@@ -372,9 +372,9 @@ export const en: Strings = {
     works: "The key works",
     hints: {
       ok: "",
-      invalid_key: "Copy the key again from the key page.",
-      region: "The service isn't available in your country — moments will be picked without AI.",
-      quota: "Today's free limit is used up — the key is saved, try later.",
+      invalid_key: "Copy all of it again from the key page.",
+      region: "The app will pick moments without AI.",
+      quota: "The key is saved — try later.",
       network: "Check your internet connection — the key is saved, you can check it later.",
       other: "",
     },

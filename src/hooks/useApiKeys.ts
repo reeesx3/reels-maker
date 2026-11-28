@@ -6,7 +6,9 @@ import { t } from "../lib/strings";
 
 /** Текст результата проверки ключа: сообщение Rust + подсказка по коду. */
 export const checkText = (c: ApiKeyCheck): string =>
-  c.ok ? t.keys.works : [c.message, t.keys.hints[c.code]].filter(Boolean).join(" ");
+  c.ok
+    ? t.keys.works
+    : [c.message.replace(/[.!]?$/, "."), t.keys.hints[c.code]].filter(Boolean).join(" ");
 
 /** Ключи из Credential Manager; `reload` — перечитать. */
 export function useApiKeys() {

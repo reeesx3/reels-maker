@@ -272,8 +272,8 @@ pub fn key_ok(l: Lang) -> String {
 pub fn key_invalid(l: Lang) -> String {
     tr(
         l,
-        "Ключ не подходит — проверьте, что скопировали его целиком",
-        "The key doesn't work — make sure you copied all of it",
+        "Ключ не подходит",
+        "The key doesn't work",
     )
 }
 
@@ -287,14 +287,14 @@ pub fn key_region(l: Lang, name: &str) -> String {
 pub fn key_quota(l: Lang) -> String {
     tr(
         l,
-        "Лимит бесплатных запросов исчерпан — попробуйте позже",
-        "The free request limit is used up — try later",
+        "Лимит бесплатных запросов исчерпан",
+        "The free request limit is used up",
     )
 }
 
 pub fn key_network(l: Lang, name: &str) -> String {
     match l {
-        Lang::Ru => format!("Нет соединения с {name} — проверьте интернет"),
-        Lang::En => format!("No connection to {name} — check your internet"),
+        Lang::Ru => format!("Нет соединения с {name}"),
+        Lang::En => format!("No connection to {name}"),
     }
 }

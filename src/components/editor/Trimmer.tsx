@@ -24,11 +24,9 @@ export interface TrimmerProps {
   onSeek: (tv: number) => void;
 }
 
-const LIMIT_TEXT: Record<BoundLimit, string> = {
-  range: t.editor.limit.range,
-  length: "",
-  video: t.editor.limit.video,
-};
+/** Функция, а не таблица: тексты — на текущем языке интерфейса. */
+const limitText = (l: BoundLimit): string =>
+  l === "range" ? t.editor.limit.range : l === "video" ? t.editor.limit.video : "";
 
 /** Шкала обрезки: окно хода ручек (±10 с от исходных границ). */
 export function Trimmer({
@@ -118,8 +116,8 @@ export function Trimmer({
         ? t.editor.limit.lengthMax
         : "";
   const why = [
-    limitedStart && LIMIT_TEXT[limitedStart],
-    limitedEnd && LIMIT_TEXT[limitedEnd],
+    limitedStart && limitText(limitedStart),
+    limitedEnd && limitText(limitedEnd),
     lenWarn,
   ]
     .filter(Boolean)
