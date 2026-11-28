@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -41,7 +42,15 @@ use crate::pipeline::render::{RenderDebug, RenderDeps};
 use crate::pipeline::subtitles::SubtitleDeps;
 use crate::pipeline::subtitles::params::SubtitleParams;
 use crate::pipeline::transcribe::backend::GpuStateStore;
-use crate::pipeline::transcribe::{TRANSCRIPT_FILE, TranscribeDeps, Transcript, WATCHDOG};
+use crate::pipeline::transcribe::groq::TurboDeps;
+use crate::pipeline::transcribe::tests::integration::fixture;
+use crate::pipeline::transcribe::tests::turbo::{
+    Fake, fake_groq, groq_json_from_truth, turbo_deps,
+};
+use crate::pipeline::transcribe::{
+    BackendKind, TRANSCRIPT_FILE, TranscribeDeps, Transcript, WATCHDOG,
+};
+use crate::settings::TranscriptionMode;
 use crate::settings::{ApiKeys, MemKeyStore};
 use crate::sidecar::{RunOptions, Sidecar};
 use crate::test_util::{TempDir, sidecars};
@@ -114,7 +123,11 @@ async fn make_source(wav: &Path, out: &Path) {
     assert!(res.success(), "{}", res.stderr_text());
 }
 
-async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents>) {
+async fn manager(
+    tmp: &Path,
+    export_root: PathBuf,
+    turbo: Option<TurboDeps>,
+) -> (JobManager, Arc<MemEvents>) {
     let mut hw = crate::hw::detect(&sidecars(), None, "test", false).await;
     hw.recommended_model = test_model();
     let hw: Arc<dyn HwProvider> = Arc::new(FixedHw(hw));
@@ -163,7 +176,7 @@ async fn manager(tmp: &Path, export_root: PathBuf) -> (JobManager, Arc<MemEvents
             use_vad: true,
             force_gpu: false,
             break_gpu: false,
-            turbo: None,
+            turbo,
         },
         HighlightDeps {
             llm,
@@ -283,7 +296,7 @@ async fn standard_pipeline_with_export_and_reexport() {
         .path()
         .join("Экспорт 'папка' с пробелами")
         .join("Reels Maker");
-    let (m, _events) = manager(tmp.path(), export_root.clone()).await;
+    let (m, _events) = manager(tmp.path(), export_root.clone(), None).await;
 
     // Первый прогон: drop → done, ролики в папке экспорта.
     let t0 = Instant::now();
@@ -301,8 +314,8 @@ async fn standard_pipeline_with_export_and_reexport() {
         "папка по имени исходника"
     );
     let log = std::fs::read_to_string(m.job_dir(&job.job_id).unwrap().join(log::LOG_FILE)).unwrap();
-    assert!(log.contains("итог: готово"), "{log}");
-    assert!(log.contains("моменты: heuristic"), "{log}");
+    assert!(log.contains("summary: done"), "{log}");
+    assert!(log.contains("moments: heuristic"), "{log}");
     // Кадрирование: трек у каждого ролика.
     let result = result::build(
         m.get_job(&job.job_id).unwrap(),
@@ -315,7 +328,7 @@ async fn standard_pipeline_with_export_and_reexport() {
 {}",
         render.clips.iter().map(|c| c.crop).collect::<Vec<_>>(),
         log.lines()
-            .filter(|l| l.contains("[facetrack]") || l.contains("кадрирование"))
+            .filter(|l| l.contains("[facetrack]") || l.contains("framing"))
             .filter(|l| !l.contains("$ ffmpeg"))
             .collect::<Vec<_>>()
             .join(
@@ -346,9 +359,9 @@ async fn standard_pipeline_with_export_and_reexport() {
     let state = wait_done(&m, &job.job_id).await;
     assert_eq!(state.status, JobStatus::Done, "{:?}", state.error);
     let log = std::fs::read_to_string(m.job_dir(&job.job_id).unwrap().join(log::LOG_FILE)).unwrap();
-    let last_run = log.rsplit("запуск с этапа").next().unwrap();
+    let last_run = log.rsplit("run from stage").next().unwrap();
     assert!(
-        !last_run.contains("[transcribe] старт"),
+        !last_run.contains("[transcribe] start"),
         "транскрипция не повторяется"
     );
     let second = check_export(&m, &job.job_id).await;
@@ -455,4 +468,154 @@ async fn standard_pipeline_with_export_and_reexport() {
     assert!(ass.contains("ПРАВКА"), "текст правки в субтитрах");
 }
 
-use std::io::Write as _;
+// Этап 10: «Турбо» (Groq) в полном конвейере и язык задачи.
+
+const E2E_GROQ_KEY: &str = "gsk_e2e_fake_key_0123456789abcdef";
+
+/// Ответ фейкового Groq на исходник `make_source`: эталон, повторённый трижды.
+fn groq_reply_for_source(lang: &str) -> String {
+    let (wav, truth) = fixture(lang).expect("нет эталона: scripts/make-tts-fixture.ps1");
+    let wav_secs = std::fs::metadata(&wav).unwrap().len() as f64 / 32_000.0;
+    let all: Vec<(String, f64)> = (0..3)
+        .flat_map(|k| {
+            truth
+                .iter()
+                .map(move |(w, t)| (w.clone(), t + f64::from(k) * wav_secs))
+        })
+        .collect();
+    groq_json_from_truth(&all, if lang == "en" { "English" } else { "Russian" })
+}
+
+fn read_transcript(m: &JobManager, id: &str) -> Transcript {
+    let dir = m.job_dir(id).unwrap();
+    serde_json::from_str(&std::fs::read_to_string(dir.join(TRANSCRIPT_FILE)).unwrap()).unwrap()
+}
+
+fn has_cyrillic(t: &str) -> bool {
+    t.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+/// «Турбо» на фейковом Groq → ролики в папке; задача на английском: тексты задачи и
+/// `job.log` без кириллицы (пути — латиницей).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "нужны бинарники и эталон make-tts-fixture.ps1"]
+async fn turbo_fake_groq_english_job_to_clips() {
+    let Some(wav) = fixture_wav() else {
+        panic!("нет эталона речи: запустите scripts/make-tts-fixture.ps1");
+    };
+    let tmp = TempDir::new("e2e-turbo");
+    let source = tmp.path().join("videos").join("talk.mp4");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    make_source(&wav, &source).await;
+    let export_root = tmp.path().join("export").join("Reels Maker");
+    let (base, seen) = fake_groq(vec![Fake::Json(200, groq_reply_for_source("en"), vec![])]).await;
+    let turbo = turbo_deps(&base, Some(E2E_GROQ_KEY));
+    let (m, _events) = manager(tmp.path(), export_root.clone(), Some(turbo)).await;
+
+    let t0 = Instant::now();
+    let opts = JobOptions {
+        transcription: TranscriptionMode::Turbo,
+        ui_language: crate::i18n::Lang::En,
+        ..JobOptions::default()
+    };
+    let job = m.create_job(&source.to_string_lossy(), opts).unwrap();
+    m.run_pipeline(&job.job_id, None).unwrap();
+    let state = wait_done(&m, &job.job_id).await;
+    assert_eq!(state.status, JobStatus::Done, "{:?}", state.error);
+    eprintln!("turbo e2e: {:.1} s", t0.elapsed().as_secs_f64());
+
+    let tr = read_transcript(&m, &job.job_id);
+    assert_eq!(tr.backend, BackendKind::Groq);
+    assert_eq!(tr.fallback_reason, None);
+    assert!(tr.words.len() > 100, "{}", tr.words.len());
+    let requests = seen.lock().unwrap().clone();
+    assert!(!requests.is_empty());
+    assert!(
+        requests[0]
+            .to_lowercase()
+            .contains(&format!("bearer {E2E_GROQ_KEY}")),
+        "ключ в заголовке"
+    );
+
+    let info = check_export(&m, &job.job_id).await;
+    assert_eq!(Path::new(&info.dir), export_root.join("talk"));
+    let dir = m.job_dir(&job.job_id).unwrap();
+    let result = result::build(m.get_job(&job.job_id).unwrap(), &dir);
+    assert_eq!(result.transcript_fallback, None);
+
+    let log = std::fs::read_to_string(dir.join(log::LOG_FILE)).unwrap();
+    assert!(log.contains("(Groq)"), "{log}");
+    assert!(log.contains("summary: done"), "{log}");
+    assert!(!log.contains(E2E_GROQ_KEY), "ключа в журнале нет");
+    let bad: Vec<_> = log.lines().filter(|l| has_cyrillic(l)).collect();
+    assert!(
+        bad.is_empty(),
+        "кириллица в job.log английской задачи:\n{}",
+        bad.join("\n")
+    );
+    // Тексты задачи (предупреждения рендера, причина выбора без AI) — на английском.
+    let render = result.render.expect("render.json");
+    assert!(
+        render.warnings.iter().all(|w| !has_cyrillic(w)),
+        "{:?}",
+        render.warnings
+    );
+    if let Some(reason) = result
+        .clips
+        .as_ref()
+        .and_then(|c| c.meta.fallback_reason.as_deref())
+    {
+        assert!(!has_cyrillic(reason), "{reason}");
+    }
+}
+
+/// «Турбо» с неверным ключом → распознавание на компьютере, задача готова, причина
+/// отката в `transcript.json` и в результате (на языке задачи).
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "нужны бинарники, модель whisper и эталон make-tts-fixture.ps1"]
+async fn turbo_failure_falls_back_to_local_recognition() {
+    let Some(wav) = fixture_wav() else {
+        panic!("нет эталона речи: запустите scripts/make-tts-fixture.ps1");
+    };
+    let tmp = TempDir::new("e2e-turbo-fail");
+    let source = tmp.path().join("Видео").join("Речь.mp4");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    make_source(&wav, &source).await;
+    let (base, seen) = fake_groq(vec![Fake::Json(
+        401,
+        r#"{"error":{"message":"Invalid API Key"}}"#.into(),
+        vec![],
+    )])
+    .await;
+    let turbo = turbo_deps(&base, Some(E2E_GROQ_KEY));
+    let (m, _events) = manager(tmp.path(), tmp.path().join("export"), Some(turbo)).await;
+
+    let opts = JobOptions {
+        transcription: TranscriptionMode::Turbo,
+        ..JobOptions::default()
+    };
+    let job = m.create_job(&source.to_string_lossy(), opts).unwrap();
+    m.run_pipeline(&job.job_id, None).unwrap();
+    let state = wait_done(&m, &job.job_id).await;
+    assert_eq!(state.status, JobStatus::Done, "{:?}", state.error);
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "неверный ключ не повторяется"
+    );
+
+    let tr = read_transcript(&m, &job.job_id);
+    assert_ne!(tr.backend, BackendKind::Groq);
+    let reason = tr.fallback_reason.clone().expect("причина отката");
+    assert!(reason.starts_with("Турбо не сработал"), "{reason}");
+    let dir = m.job_dir(&job.job_id).unwrap();
+    let result = result::build(m.get_job(&job.job_id).unwrap(), &dir);
+    assert_eq!(result.transcript_fallback.as_deref(), Some(reason.as_str()));
+    check_export(&m, &job.job_id).await;
+    let log = std::fs::read_to_string(dir.join(log::LOG_FILE)).unwrap();
+    assert!(
+        log.contains("turbo: fallback to local recognition"),
+        "{log}"
+    );
+    assert!(!log.contains(E2E_GROQ_KEY));
+}

@@ -490,7 +490,13 @@ impl FacetrackStage {
                         m::detector_silent(l)
                     };
                     let waited = if answered { deps.debug.stall_timeout } else { deps.debug.start_timeout };
-                    log(&format!("{reason} in {:.0} s", waited.as_secs_f64()));
+                    // job.log — по-английски; причина для интерфейса — на языке задачи.
+                    let why_en = if answered {
+                        m::detector_stopped(crate::i18n::Lang::En)
+                    } else {
+                        m::detector_silent(crate::i18n::Lang::En)
+                    };
+                    log(&format!("{why_en} in {:.0} s", waited.as_secs_f64()));
                     index.fallback_reason = Some(reason);
                 }
                 _ = tick.tick() => {

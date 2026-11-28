@@ -217,7 +217,7 @@ struct TruthWord {
     t: f64,
 }
 
-pub(super) fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
+pub(crate) fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
     let dir = std::env::var_os("REELS_TTS_FIXTURE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tts-fixture"))
@@ -428,9 +428,9 @@ async fn cancel_during_recognition() {
     let (ctx, _) = stage_ctx(&dir, Stage::Transcribe, &src, opts);
     setup.stage().run(&ctx).await.unwrap();
     let log = read_log(&dir);
-    let second = log.rsplit("модель ").next().unwrap_or_default();
-    assert!(log.matches("на месте").count() >= 1, "{log}");
-    assert!(!second.contains("загрузка модели"), "{log}");
+    let second = log.rsplit("model ").next().unwrap_or_default();
+    assert!(log.matches("is in place").count() >= 1, "{log}");
+    assert!(!second.contains("downloading model"), "{log}");
 }
 
 /// `REELS_WHISPER_BREAK_GPU=1`: задача доходит до конца на CPU, `whisper-gpu.json` записан.
@@ -448,7 +448,7 @@ async fn broken_gpu_falls_back_to_cpu() {
     let t = run_pipeline(&setup, &src, &dir, "auto").await.unwrap();
     assert_eq!(t.backend, BackendKind::Cpu);
     let log = read_log(&dir);
-    assert!(log.contains("откат на CPU"), "{log}");
+    assert!(log.contains("fallback to CPU"), "{log}");
     let record = GpuStateStore::new(Some(setup.gpu_state.clone()))
         .raw()
         .expect("whisper-gpu.json");
@@ -460,7 +460,7 @@ async fn broken_gpu_falls_back_to_cpu() {
     let dir2 = tmp.path().join("Задача 2");
     let t2 = run_pipeline(&setup, &src, &dir2, "auto").await.unwrap();
     assert_eq!(t2.backend, BackendKind::Cpu);
-    assert!(read_log(&dir2).contains("видеокарта падала раньше"));
+    assert!(read_log(&dir2).contains("the GPU crashed before"));
 }
 
 /// Обрезанный файл модели обнаруживается и перекачивается (с локального сервера,
@@ -534,7 +534,7 @@ async fn truncated_model_is_redownloaded() {
             .len(),
         spec.size
     );
-    assert!(read_log(&dir).contains("загрузка модели"));
+    assert!(read_log(&dir).contains("downloading model"));
 }
 
 /// 60 с тишины и 60 с «музыки» — никаких фраз из чёрного списка: либо «Речь не

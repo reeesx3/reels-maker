@@ -261,7 +261,7 @@ mod tests {
 
         let text = std::fs::read_to_string(tmp.path().join(super::super::log::LOG_FILE)).unwrap();
         assert!(text.contains("[render] c07: $ ffmpeg.exe"), "{text}");
-        assert!(text.contains("c07: код возврата 0"), "{text}");
-        assert!(text.contains("c07: процесс завис"), "{text}");
+        assert!(text.contains("c07: exit code 0"), "{text}");
+        assert!(text.contains("c07: process stalled"), "{text}");
     }
 }

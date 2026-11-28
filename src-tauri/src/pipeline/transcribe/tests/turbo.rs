@@ -20,17 +20,17 @@ const FAKE_KEY: &str = "gsk_fake_turbo_key_0123456789abcdef";
 
 /// Ответ фейкового Groq на очередной запрос.
 #[derive(Clone)]
-enum Fake {
+pub(crate) enum Fake {
     Json(u16, String, Vec<(&'static str, String)>),
     /// Не отвечать (таймаут, отмена).
     Hang,
 }
 
-type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+pub(crate) type Seen = Arc<std::sync::Mutex<Vec<String>>>;
 
 /// HTTP-сервер на 127.0.0.1: отвечает по сценарию (последний ответ повторяется) и
 /// запоминает начало каждого запроса (заголовки + поля multipart).
-async fn fake_groq(script: Vec<Fake>) -> (String, Seen) {
+pub(crate) async fn fake_groq(script: Vec<Fake>) -> (String, Seen) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -97,7 +97,7 @@ async fn fake_groq(script: Vec<Fake>) -> (String, Seen) {
     (format!("http://{addr}/openai/v1"), seen)
 }
 
-fn turbo_deps(base: &str, key: Option<&str>) -> TurboDeps {
+pub(crate) fn turbo_deps(base: &str, key: Option<&str>) -> TurboDeps {
     let store = match key {
         Some(k) => MemKeyStore::with(&[(LlmProvider::Groq, k)]),
         None => MemKeyStore::default(),
@@ -112,7 +112,7 @@ fn turbo_deps(base: &str, key: Option<&str>) -> TurboDeps {
 }
 
 /// Ответ Groq по эталону TTS: слова эталона с его таймкодами.
-fn groq_json_from_truth(truth: &[(String, f64)], language: &str) -> String {
+pub(crate) fn groq_json_from_truth(truth: &[(String, f64)], language: &str) -> String {
     let words: Vec<serde_json::Value> = truth
         .windows(2)
         .map(|w| {

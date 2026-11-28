@@ -365,7 +365,7 @@ async fn source_formats_pass_verify() {
             );
         }
         if name == "vfr" {
-            assert!(log_text(&dir).contains("переменная"), "VFR в логе");
+            assert!(log_text(&dir).contains(", variable"), "VFR в логе");
         }
     }
 
@@ -398,7 +398,7 @@ async fn source_formats_pass_verify() {
     let (res, _) = render(&dir, &rotated, deps(x264())).await;
     assert!(res.is_ok(), "{res:?}");
     assert!(
-        log_text(&dir).contains("кроп 1080×1920"),
+        log_text(&dir).contains("crop 1080×1920"),
         "{}",
         log_text(&dir)
     );
@@ -631,9 +631,9 @@ async fn fallback_and_partial_success() {
         rep.warnings
     );
     let log = log_text(&dir);
-    assert!(log.contains("остальные клипы пойдут на libx264"), "{log}");
+    assert!(log.contains("remaining clips go to libx264"), "{log}");
     assert!(
-        log.contains("c03: h264_amf отключён после 2 сбоев"),
+        log.contains("c03: h264_amf disabled after 2 failures"),
         "{log}"
     );
 
@@ -726,7 +726,7 @@ async fn parallel_cancel_and_rerun() {
     // Ждём, пока идут три основных прохода (pid в логе), и отменяем.
     let t0 = Instant::now();
     loop {
-        let encoding = log_text(&dir).matches(": кодирование: libx264").count();
+        let encoding = log_text(&dir).matches(": encoding: libx264").count();
         if encoding >= 3 || t0.elapsed() > Duration::from_secs(60) {
             break;
         }

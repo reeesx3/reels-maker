@@ -165,5 +165,5 @@ fn transcript_shape() {
 }
 
 #[cfg(test)]
-mod integration;
-mod turbo;
+pub(crate) mod integration;
+pub(crate) mod turbo;
