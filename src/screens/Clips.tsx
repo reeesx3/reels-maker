@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { ApiKeysDialog } from "../components/ApiKeysDialog";
+import { KeysDialog } from "../components/ApiKeys";
+import { HeaderTools } from "../components/HeaderTools";
 import { cardState } from "../components/clips/cardState";
 import { ClipCard } from "../components/clips/ClipCard";
 import { StyleSample } from "../components/common";
@@ -30,11 +31,11 @@ import {
   type UnlistenFn,
 } from "../lib/ipc";
 import { anyKeySet, fileName } from "../lib/jobs";
-import { t } from "../lib/strings";
+import { RENDER_FAILED_PREFIXES, t } from "../lib/strings";
 import { styleName, useStyles } from "../lib/styles";
 import { useAppStore } from "../store/app";
 import { toast } from "../store/toasts";
-import { Alert, Button, Confirm, EmptyState, Kbd, Menu } from "../ui";
+import { Alert, Button, Confirm, EmptyState, Menu } from "../ui";
 
 const FINISHED = ["done", "error", "cancelled"];
 
@@ -48,14 +49,13 @@ export function Clips() {
   const jobId = useAppStore((s) => s.jobId);
   const goImport = useAppStore((s) => s.goImport);
   const openJob = useAppStore((s) => s.openJob);
-  const setHelp = useAppStore((s) => s.setHelp);
 
   const [result, setResult] = useState<JobResult | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [busyNow, setBusyNow] = useState<Busy | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [keysFor, setKeysFor] = useState<"retry" | "header" | null>(null);
+  const [keysFor, setKeysFor] = useState<"retry" | null>(null);
   /** Видео сняты с экрана: перед перезапуском этапа WebView должен отпустить файлы `out/`. */
   const [released, setReleased] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
@@ -272,7 +272,7 @@ export function Clips() {
     return (
       <Shell onBack={goImport}>
         <p role="alert" className="text-red-200">
-          {loadError ?? "Задача не выбрана"}
+          {loadError ?? t.clips.noJob}
         </p>
       </Shell>
     );
@@ -292,7 +292,7 @@ export function Clips() {
   const usedHeuristic =
     !!clips && (clips.meta.providers.includes("heuristic") || !!clips.meta.fallbackReason);
   const renderWarnings = (render?.warnings ?? []).filter(
-    (w) => !w.startsWith("Не удалось сделать"),
+    (w) => !RENDER_FAILED_PREFIXES.some((p) => w.startsWith(p)),
   );
   const folder = exp?.dir ?? null;
   const disabled = busy !== null;
@@ -300,20 +300,7 @@ export function Clips() {
   const otherBusy = busyNow && busyNow.jobId !== job.jobId ? busyNow : null;
 
   return (
-    <Shell
-      onBack={goImport}
-      subtitle={fileName(job.sourcePath)}
-      right={
-        <>
-          <Button kind="ghost" size="sm" onClick={() => setKeysFor("header")}>
-            {t.app.keys}
-          </Button>
-          <Button kind="ghost" size="sm" aria-label={t.app.hotkeys} onClick={() => setHelp(true)}>
-            <Kbd>?</Kbd>
-          </Button>
-        </>
-      }
-    >
+    <Shell onBack={goImport} subtitle={fileName(job.sourcePath)} right={<HeaderTools />}>
       <div className="bg-surface-1 flex flex-wrap items-center gap-2 rounded-xl px-3 py-2">
         <span aria-hidden>📁</span>
         <span
@@ -380,13 +367,14 @@ export function Clips() {
         <Alert
           action={
             <Button size="sm" disabled={disabled} onClick={() => void retryWithAi()}>
-              {busy === "ai" ? "Запуск…" : t.clips.noAi}
+              {busy === "ai" ? t.clips.starting : t.clips.noAi}
             </Button>
           }
         >
-          {clips?.meta.fallbackReason ?? "Часть моментов выбрана без AI."}
+          {clips?.meta.fallbackReason ?? t.clips.partialNoAi}
         </Alert>
       )}
+      {result.transcriptFallback && <Alert>{result.transcriptFallback}</Alert>}
       {render && failed.length > 0 && (
         <Alert
           action={
@@ -605,16 +593,7 @@ export function Clips() {
           }}
         />
       )}
-      {keysFor && (
-        <ApiKeysDialog
-          onClose={closeKeys}
-          intro={
-            keysFor === "retry"
-              ? "Чтобы выбрать моменты с AI, добавьте ключ Gemini или Groq. Распознавание речи повторять не нужно — после сохранения ключа моменты выберутся заново."
-              : undefined
-          }
-        />
-      )}
+      {keysFor && <KeysDialog onClose={closeKeys} intro={t.keys.forRetry} />}
     </Shell>
   );
 }

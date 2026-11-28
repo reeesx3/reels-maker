@@ -114,31 +114,33 @@ pub struct AboutInfo {
 }
 
 /// Файлы в `resources/licenses/` в порядке показа.
-const LICENSE_FILES: [(&str, &str); 8] = [
-    ("NOTICE.txt", "Сторонние программы"),
-    ("GPL-3.0.txt", "GNU GPL версии 3 (FFmpeg)"),
-    ("GPL-2.0.txt", "GNU GPL версии 2 (x264)"),
-    ("whisper.cpp-MIT.txt", "MIT (whisper.cpp)"),
-    ("silero-vad-MIT.txt", "MIT (Silero VAD)"),
-    ("MediaPipe-Apache-2.0.txt", "Apache 2.0 (MediaPipe)"),
-    ("Montserrat-OFL.txt", "SIL OFL 1.1 (шрифт Montserrat)"),
-    ("Inter-OFL.txt", "SIL OFL 1.1 (шрифт Inter)"),
+const LICENSE_FILES: [&str; 8] = [
+    "NOTICE.txt",
+    "GPL-3.0.txt",
+    "GPL-2.0.txt",
+    "whisper.cpp-MIT.txt",
+    "silero-vad-MIT.txt",
+    "MediaPipe-Apache-2.0.txt",
+    "Montserrat-OFL.txt",
+    "Inter-OFL.txt",
 ];
 
+use crate::i18n::{Lang, common as c};
+
 fn versions() -> Versions {
-    serde_json::from_str(VERSIONS_JSON).expect("binaries/versions.json проверяется тестом")
+    serde_json::from_str(VERSIONS_JSON).expect("binaries/versions.json is checked by a test")
 }
 
-fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
+fn components(sidecars: &Sidecars, fonts_dir: &Path, l: Lang) -> Vec<Component> {
     let v = versions();
     let ffmpeg_found = sidecars.path(Sidecar::Ffmpeg).is_ok();
     let fonts = v.fonts.into_iter().map(|f| Component {
         found: fonts_dir.join(&f.file).is_file(),
-        name: format!("Шрифт {}", f.name),
+        name: c::font_name(l, &f.name),
         version: f.version,
         license: f.license,
         source_url: f.source_url,
-        build: format!("файл fonts\\{}", f.file),
+        build: c::font_file(l, &f.file),
         build_url: None,
     });
     let mut list = vec![
@@ -152,11 +154,11 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
             found: ffmpeg_found,
         },
         Component {
-            name: "x264 (в составе FFmpeg)".into(),
-            version: "версия закреплена в скриптах сборки BtbN".into(),
+            name: c::x264_name(l),
+            version: c::x264_version(l),
             license: "GPL-2.0-or-later".into(),
             source_url: v.ffmpeg.build_scripts_url,
-            build: "статически внутри avcodec".into(),
+            build: c::x264_build(l),
             build_url: None,
             found: ffmpeg_found,
         },
@@ -165,16 +167,16 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
             version: format!("{} ({})", v.whisper.version, &v.whisper.commit[..10]),
             license: v.whisper.license,
             source_url: v.whisper.source_url,
-            build: "собран из исходников: Vulkan + CPU".into(),
+            build: c::whisper_build(l),
             build_url: None,
             found: sidecars.path(Sidecar::WhisperCli).is_ok(),
         },
         Component {
             name: v.whisper_vad.name,
-            version: format!("ревизия {}", &v.whisper_vad.revision[..10]),
+            version: c::revision(l, &v.whisper_vad.revision[..10]),
             license: v.whisper_vad.license,
             source_url: v.whisper_vad.source_url,
-            build: "модель ggml из ggml-org/whisper-vad".into(),
+            build: c::vad_build(l),
             build_url: Some(v.whisper_vad.url),
             found: sidecars
                 .dir(Sidecar::WhisperCli)
@@ -190,7 +192,7 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
         ),
         license: v.mediapipe.license,
         source_url: v.mediapipe.source_url,
-        build: "WASM и модель внутри программы (без сети)".into(),
+        build: c::mediapipe_build(l),
         build_url: Some(v.mediapipe.model.url),
         // Файлы встроены в фронтенд приложения.
         found: true,
@@ -199,36 +201,32 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path) -> Vec<Component> {
     list
 }
 
-fn read_licenses(dir: &Path) -> (Vec<LicenseText>, Option<String>) {
+fn read_licenses(dir: &Path, l: Lang) -> (Vec<LicenseText>, Option<String>) {
     let mut out = Vec::new();
     let mut missing = Vec::new();
-    for (file, title) in LICENSE_FILES {
+    for file in LICENSE_FILES {
         match std::fs::read_to_string(dir.join(file)) {
             Ok(text) => out.push(LicenseText {
                 file: file.into(),
-                title: title.into(),
+                title: c::license_title(l, file),
                 text,
             }),
             Err(_) => missing.push(file),
         }
     }
-    let error = (!missing.is_empty()).then(|| {
-        format!(
-            "не найдены файлы лицензий в {}: {}",
-            dir.display(),
-            missing.join(", ")
-        )
-    });
+    let error = (!missing.is_empty())
+        .then(|| c::licenses_missing(l, &dir.display().to_string(), &missing.join(", ")));
     (out, error)
 }
 
-pub fn about(app_version: String, resource_dir: &Path, sidecars: &Sidecars) -> AboutInfo {
-    let (licenses, licenses_error) = read_licenses(&resource_dir.join("licenses"));
+pub fn about(app_version: String, resource_dir: &Path, sidecars: &Sidecars, l: Lang) -> AboutInfo {
+    let (licenses, licenses_error) = read_licenses(&resource_dir.join("licenses"), l);
     AboutInfo {
         app_version,
         components: components(
             sidecars,
             &crate::pipeline::subtitles::fonts::fonts_dir(resource_dir),
+            l,
         ),
         licenses,
         licenses_error,
@@ -281,7 +279,7 @@ mod tests {
     #[test]
     fn fonts_in_repo_are_found() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts");
-        let list = components(&Sidecars::new(dir.join("нет")), &dir);
+        let list = components(&Sidecars::new(dir.join("нет")), &dir, Lang::Ru);
         let fonts: Vec<_> = list
             .iter()
             .filter(|c| c.name.starts_with("Шрифт"))
@@ -297,7 +295,7 @@ mod tests {
     #[test]
     fn license_files_exist_in_repo() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/licenses");
-        let (texts, error) = read_licenses(&dir);
+        let (texts, error) = read_licenses(&dir, Lang::Ru);
         assert_eq!(error, None);
         assert_eq!(texts.len(), LICENSE_FILES.len());
         assert!(texts[1].text.contains("Version 3"));
@@ -316,7 +314,7 @@ mod tests {
     #[test]
     fn missing_licenses_reported() {
         let tmp = crate::test_util::TempDir::new("about");
-        let (texts, error) = read_licenses(tmp.path());
+        let (texts, error) = read_licenses(tmp.path(), Lang::Ru);
         assert!(texts.is_empty());
         assert!(error.unwrap().contains("NOTICE.txt"));
     }

@@ -302,7 +302,7 @@ impl std::fmt::Display for SnapReject {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Duration { len } => {
-                write!(f, "длительность {len:.1} с не укладывается в рамки")
+                write!(f, "duration {len:.1} s is out of range")
             }
         }
     }

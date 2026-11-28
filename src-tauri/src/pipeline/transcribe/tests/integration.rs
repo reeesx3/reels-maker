@@ -48,17 +48,18 @@ async fn hw_info() -> HwInfo {
     info
 }
 
-struct Setup {
+pub(super) struct Setup {
     hw: HwInfo,
     models_dir: PathBuf,
     base_urls: Vec<String>,
     force_gpu: bool,
     break_gpu: bool,
     gpu_state: PathBuf,
+    pub(super) turbo: Option<crate::pipeline::transcribe::groq::TurboDeps>,
 }
 
 impl Setup {
-    async fn new(tmp: &TempDir) -> Self {
+    pub(super) async fn new(tmp: &TempDir) -> Self {
         Self {
             hw: hw_info().await,
             models_dir: app_models_dir(),
@@ -66,10 +67,11 @@ impl Setup {
             force_gpu: false,
             break_gpu: false,
             gpu_state: tmp.path().join(GPU_STATE_FILE),
+            turbo: None,
         }
     }
 
-    fn stage(&self) -> TranscribeStage {
+    pub(super) fn stage(&self) -> TranscribeStage {
         TranscribeStage::new(TranscribeDeps {
             hw: Arc::new(FixedHw(self.hw.clone())),
             models: Arc::new(ModelManager::new(
@@ -82,6 +84,7 @@ impl Setup {
             use_vad: true,
             force_gpu: self.force_gpu,
             break_gpu: self.break_gpu,
+            turbo: self.turbo.clone(),
         })
     }
 }
@@ -103,7 +106,7 @@ async fn ffmpeg(args: &[OsString]) {
 }
 
 /// mp4 из wav и цветного фона; звук сдвинут на `offset` с.
-async fn mp4_from_wav(wav: &Path, out: &Path, offset: f64) {
+pub(super) async fn mp4_from_wav(wav: &Path, out: &Path, offset: f64) {
     let secs = std::fs::metadata(wav).unwrap().len() as f64 / 32_000.0 + offset + 0.5;
     let color = format!("color=c=0x203040:s=640x360:r=25:d={secs:.2}");
     let off = format!("{offset}");
@@ -163,13 +166,13 @@ async fn run_pipeline(
     Ok(serde_json::from_str(&text).unwrap())
 }
 
-fn read_log(dir: &Path) -> String {
+pub(super) fn read_log(dir: &Path) -> String {
     std::fs::read_to_string(dir.join(LOG_FILE)).unwrap_or_default()
 }
 
 /// Для сравнения: без регистра и знаков; числительные эталона → цифры (whisper пишет
 /// «1, 2, 3»).
-fn norm(s: &str) -> String {
+pub(super) fn norm(s: &str) -> String {
     let w: String = s
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -214,7 +217,7 @@ struct TruthWord {
     t: f64,
 }
 
-fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
+pub(crate) fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
     let dir = std::env::var_os("REELS_TTS_FIXTURE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/tts-fixture"))
@@ -231,7 +234,7 @@ fn fixture(lang: &str) -> Option<(PathBuf, Vec<(String, f64)>)> {
 }
 
 /// Сопоставить слова по порядку: (Δ start для совпавших, сколько совпало).
-fn deltas(words: &[Word], truth: &[(String, f64)]) -> Vec<f64> {
+pub(super) fn deltas(words: &[Word], truth: &[(String, f64)]) -> Vec<f64> {
     let mut j = 0;
     let mut d = Vec::new();
     for w in words {
@@ -244,7 +247,7 @@ fn deltas(words: &[Word], truth: &[(String, f64)]) -> Vec<f64> {
     d
 }
 
-fn percentile(sorted: &[f64], q: f64) -> f64 {
+pub(super) fn percentile(sorted: &[f64], q: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * q).round() as usize]
 }
 
@@ -425,9 +428,9 @@ async fn cancel_during_recognition() {
     let (ctx, _) = stage_ctx(&dir, Stage::Transcribe, &src, opts);
     setup.stage().run(&ctx).await.unwrap();
     let log = read_log(&dir);
-    let second = log.rsplit("модель ").next().unwrap_or_default();
-    assert!(log.matches("на месте").count() >= 1, "{log}");
-    assert!(!second.contains("загрузка модели"), "{log}");
+    let second = log.rsplit("model ").next().unwrap_or_default();
+    assert!(log.matches("is in place").count() >= 1, "{log}");
+    assert!(!second.contains("downloading model"), "{log}");
 }
 
 /// `REELS_WHISPER_BREAK_GPU=1`: задача доходит до конца на CPU, `whisper-gpu.json` записан.
@@ -445,7 +448,7 @@ async fn broken_gpu_falls_back_to_cpu() {
     let t = run_pipeline(&setup, &src, &dir, "auto").await.unwrap();
     assert_eq!(t.backend, BackendKind::Cpu);
     let log = read_log(&dir);
-    assert!(log.contains("откат на CPU"), "{log}");
+    assert!(log.contains("fallback to CPU"), "{log}");
     let record = GpuStateStore::new(Some(setup.gpu_state.clone()))
         .raw()
         .expect("whisper-gpu.json");
@@ -457,7 +460,7 @@ async fn broken_gpu_falls_back_to_cpu() {
     let dir2 = tmp.path().join("Задача 2");
     let t2 = run_pipeline(&setup, &src, &dir2, "auto").await.unwrap();
     assert_eq!(t2.backend, BackendKind::Cpu);
-    assert!(read_log(&dir2).contains("видеокарта падала раньше"));
+    assert!(read_log(&dir2).contains("the GPU crashed before"));
 }
 
 /// Обрезанный файл модели обнаруживается и перекачивается (с локального сервера,
@@ -470,7 +473,7 @@ async fn truncated_model_is_redownloaded() {
     let (wav, _) = fixture("en").expect("нет эталона en");
     let tmp = TempDir::new("tts-trunc");
     let mut setup = Setup::new(&tmp).await;
-    let spec = crate::models::choose_model(&setup.hw.recommended_model);
+    let spec = crate::models::choose_model(&setup.hw.recommended_model, "auto");
     let real = std::fs::read(app_models_dir().join(spec.file))
         .expect("модель должна быть в папке приложения");
     assert_eq!(real.len() as u64, spec.size);
@@ -531,7 +534,7 @@ async fn truncated_model_is_redownloaded() {
             .len(),
         spec.size
     );
-    assert!(read_log(&dir).contains("загрузка модели"));
+    assert!(read_log(&dir).contains("downloading model"));
 }
 
 /// 60 с тишины и 60 с «музыки» — никаких фраз из чёрного списка: либо «Речь не
@@ -579,7 +582,10 @@ async fn silence_and_music_have_no_hallucinations() {
         match run_pipeline(&setup, &src, &dir, "auto").await {
             Err(StageError::Failed { message, .. }) => {
                 println!("{name}: {message}");
-                assert_eq!(message, NO_SPEECH);
+                assert_eq!(
+                    message,
+                    crate::i18n::transcribe::no_speech(crate::i18n::Lang::Ru)
+                );
             }
             Err(e) => panic!("{name}: {e:?}"),
             Ok(t) => {

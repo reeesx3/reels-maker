@@ -92,7 +92,7 @@ where
     let mut enc = state.current();
     if enc != state.primary {
         notes.push(format!(
-            "{} отключён после {} сбоев в задаче — сразу libx264",
+            "{} disabled after {} failures in the job — straight to libx264",
             state.primary,
             state.hw_failures()
         ));
@@ -128,7 +128,7 @@ where
             }) if hw && !session_retry_used => {
                 session_retry_used = true;
                 notes.push(format!(
-                    "{enc}: исчерпаны сессии энкодера ({detail}) — ждём свободный слот и повторяем"
+                    "{enc}: encoder sessions exhausted ({detail}) — waiting for a free slot and retrying"
                 ));
                 // Подписка до проверки счётчика: иначе слот, освободившийся между ними,
                 // мы бы проспали до конца таймаута.
@@ -151,10 +151,10 @@ where
             }
             Err(AttemptError::Failed { detail, .. }) if hw => {
                 let n = state.failures.fetch_add(1, Ordering::SeqCst) + 1;
-                notes.push(format!("{enc} не справился ({detail}) — повтор на libx264"));
+                notes.push(format!("{enc} failed ({detail}) — retrying with libx264"));
                 if n == state.limit {
                     notes.push(format!(
-                        "{enc}: {n} сбоя в задаче — остальные клипы пойдут на libx264"
+                        "{enc}: {n} failures in the job — remaining clips go to libx264"
                     ));
                 }
                 enc = Encoder::X264;
@@ -211,7 +211,7 @@ mod tests {
         let r1 = run(&st, calls.clone()).await.unwrap();
         assert_eq!(r1.encoder, Encoder::X264);
         assert!(
-            r1.notes[0].contains("h264_nvenc не справился (boom)"),
+            r1.notes[0].contains("h264_nvenc failed (boom)"),
             "{:?}",
             r1.notes
         );
@@ -219,12 +219,12 @@ mod tests {
         assert!(
             r2.notes
                 .iter()
-                .any(|n| n.contains("остальные клипы пойдут на libx264"))
+                .any(|n| n.contains("remaining clips go to libx264"))
         );
         // Третий клип — сразу libx264, без попытки nvenc.
         let r3 = run(&st, calls.clone()).await.unwrap();
         assert_eq!(r3.encoder, Encoder::X264);
-        assert!(r3.notes[0].contains("отключён после 2 сбоев"));
+        assert!(r3.notes[0].contains("disabled after 2 failures"));
         assert_eq!(
             *calls.lock().unwrap(),
             vec![
@@ -292,7 +292,7 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
         assert_eq!(r.encoder, Encoder::Nvenc);
         assert_eq!(*tries.lock().unwrap(), vec![Encoder::Nvenc, Encoder::Nvenc]);
-        assert!(r.notes[0].contains("исчерпаны сессии"));
+        assert!(r.notes[0].contains("sessions exhausted"));
         holder.await.unwrap().unwrap();
         assert_eq!(st.hw_failures(), 0, "ожидание слота — не сбой");
     }

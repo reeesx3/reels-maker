@@ -93,7 +93,7 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
     // asset protocol — другой источник: без CORS WebGL MediaPipe отказывается брать кадр.
     img.crossOrigin = "anonymous";
     img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`не удалось загрузить кадр ${src}`));
+    img.onerror = () => reject(new Error(`failed to load frame ${src}`));
     img.src = src;
   });
 }

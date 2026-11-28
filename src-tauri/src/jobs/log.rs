@@ -120,16 +120,16 @@ impl JobLog {
         elapsed: Duration,
         stderr: &str,
     ) {
-        let code = code.map_or_else(|| "нет".to_owned(), |c| c.to_string());
+        let code = code.map_or_else(|| "none".to_owned(), |c| c.to_string());
         let mut text = format!(
-            "{}код возврата {code}, {:.2} с",
+            "{}exit code {code}, {:.2} s",
             prefix(tag),
             elapsed.as_secs_f64()
         );
         if code != "0" {
             let tail = tail_lines(stderr, STDERR_TAIL_LINES);
             if !tail.is_empty() {
-                text.push_str("\nstderr (хвост):\n");
+                text.push_str("\nstderr (tail):\n");
                 text.push_str(&tail);
             }
         }
@@ -171,7 +171,7 @@ mod tests {
     fn writes_entries_with_stage_and_tail() {
         let tmp = TempDir::new("joblog");
         let log = JobLog::open(tmp.path());
-        log.write(None, "старт");
+        log.write(None, "start");
         log.command(
             Stage::Audio,
             "ffmpeg.exe",
@@ -182,12 +182,12 @@ mod tests {
         drop(log);
 
         let text = std::fs::read_to_string(tmp.path().join(LOG_FILE)).unwrap();
-        assert!(text.contains("[job] старт"), "{text}");
+        assert!(text.contains("[job] start"), "{text}");
         assert!(
             text.contains("[audio] $ ffmpeg.exe -i \"C:\\Мои видео\\a b.mp4\""),
             "{text}"
         );
-        assert!(text.contains("код возврата 1, 1.50 с"), "{text}");
+        assert!(text.contains("exit code 1, 1.50 s"), "{text}");
         assert!(text.contains("    line 60"));
         assert!(text.contains("    line 11"));
         assert!(!text.contains("line 10\n"));

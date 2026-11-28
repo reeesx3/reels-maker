@@ -53,8 +53,10 @@ impl EditCache {
         if let Some(f) = slot.as_ref() {
             return Ok(f.clone());
         }
-        let f =
-            Arc::new(crate::pipeline::subtitles::load_fonts(fonts_dir).map_err(editor::stage_msg)?);
+        let f = Arc::new(
+            crate::pipeline::subtitles::load_fonts(fonts_dir, crate::i18n::ui_lang())
+                .map_err(editor::stage_msg)?,
+        );
         *slot = Some(f.clone());
         Ok(f)
     }

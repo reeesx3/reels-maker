@@ -173,7 +173,7 @@ async fn full_run_with_real_ffmpeg() {
     assert!(log.contains("[probe] $ ffprobe.exe"), "{log}");
     assert!(log.contains("тестовый ролик.mp4"), "{log}");
     assert!(log.contains("[audio] $ ffmpeg.exe"), "{log}");
-    assert!(log.contains("код возврата 0"), "{log}");
+    assert!(log.contains("exit code 0"), "{log}");
 }
 
 #[tokio::test]
@@ -208,9 +208,9 @@ async fn cancel_kills_ffmpeg_within_a_second() {
     assert_ne!(pid, pid2);
     m.cancel_job(&job.job_id).await;
     let log = read_log(&m, &job.job_id);
-    assert_eq!(log.matches("[probe] старт").count(), 1, "{log}");
-    assert_eq!(log.matches("[audio] старт").count(), 2, "{log}");
-    assert!(log.contains("запуск с этапа audio"), "{log}");
+    assert_eq!(log.matches("[probe] start").count(), 1, "{log}");
+    assert_eq!(log.matches("[audio] start").count(), 2, "{log}");
+    assert!(log.contains("run from stage audio"), "{log}");
 }
 
 #[tokio::test]
@@ -245,8 +245,8 @@ async fn stub_fail_then_retry_reaches_done() {
     let state = m.get_job(&job.job_id).unwrap();
     assert_eq!(state.status, JobStatus::Done, "{:?}", state.error);
     let log = read_log(&m, &job.job_id);
-    assert_eq!(log.matches("[audio] старт").count(), 1, "{log}");
-    assert_eq!(log.matches("[transcribe] старт").count(), 2, "{log}");
+    assert_eq!(log.matches("[audio] start").count(), 1, "{log}");
+    assert_eq!(log.matches("[transcribe] start").count(), 2, "{log}");
 }
 
 #[tokio::test]

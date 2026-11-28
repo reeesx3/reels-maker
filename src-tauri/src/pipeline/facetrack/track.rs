@@ -159,7 +159,7 @@ fn build_tracks(frames: &[&FaceFrame], geom: &Geometry, p: &TrackParams) -> Vec<
             .collect();
         let mut pairs = Vec::new();
         for (ti, tr) in tracks.iter().enumerate() {
-            let last = tr.pts.last().expect("дорожка не пуста");
+            let last = tr.pts.last().expect("the track isn't empty");
             if f.t - last.t > p.link_gap_sec + 1e-6 {
                 continue;
             }

@@ -68,16 +68,16 @@ pub async fn export_preview(
     clip_id: &str,
 ) -> Result<PathBuf, String> {
     if !clip_id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!("неверный id клипа: {clip_id}"));
+        return Err(format!("invalid clip id: {clip_id}"));
     }
     let text = std::fs::read_to_string(job_dir.join(CLIPS_FILE))
-        .map_err(|e| format!("нет {CLIPS_FILE}: {e}"))?;
+        .map_err(|e| format!("no {CLIPS_FILE}: {e}"))?;
     let file: ClipsFile = serde_json::from_str(&text).map_err(|e| format!("{CLIPS_FILE}: {e}"))?;
     let clip = file
         .clips
         .iter()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| format!("нет клипа {clip_id}"))?;
+        .ok_or_else(|| format!("no clip {clip_id}"))?;
     let dir = job_dir.join(PREVIEW_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Превью клипов, которых уже нет в clips.json (после пересчёта моментов), удаляются.
@@ -107,7 +107,7 @@ pub async fn export_preview(
     if !res.success() {
         let _ = std::fs::remove_file(&part);
         return Err(format!(
-            "ffmpeg: код {:?}: {}",
+            "ffmpeg: code {:?}: {}",
             res.status.code(),
             crate::jobs::log::tail_lines(&res.stderr_text(), 5)
         ));

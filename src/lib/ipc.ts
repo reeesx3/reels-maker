@@ -9,6 +9,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 
+import { t, type Lang } from "./strings";
+
 export type { UnlistenFn };
 
 // ---------------------------------------------------------------------------
@@ -28,7 +30,8 @@ export interface TranscriptWord {
   p: number;
 }
 
-export type WhisperBackend = "vulkan" | "cpu";
+/** `"groq"` — «Турбо», распознавание в облаке Groq (этап 10). */
+export type WhisperBackend = "vulkan" | "cpu" | "groq";
 
 export interface Transcript {
   /** Код языка: определённый whisper (`"auto"`) или заданный в опциях. */
@@ -40,6 +43,8 @@ export interface Transcript {
   backend: WhisperBackend;
   /** По возрастанию времени, всё в `[0, duration]`. */
   words: TranscriptWord[];
+  /** «Турбо» не сработал — речь распознана на компьютере (язык задачи). */
+  fallbackReason?: string;
 }
 
 /** clips.json */
@@ -370,6 +375,10 @@ export interface JobOptions {
   subtitleStyle: SubtitleChoice | (string & {});
   /** Кадрирование (этап 9; в старых `state.json` нет — `"auto"`). */
   crop?: CropMode;
+  /** Режим распознавания (этап 10; ставит `create_job` из настроек; нет — `"local"`). */
+  transcription?: TranscriptionMode;
+  /** Язык текстов задачи (этап 10; ставит `create_job`; нет — `"ru"`). */
+  uiLanguage?: Lang;
 }
 
 export const DEFAULT_JOB_OPTIONS: JobOptions = {
@@ -715,8 +724,10 @@ export interface JobResult {
   export: ExportInfo | null;
   /** Пусто, если нет `clips.json` или `render.json`. Все клипы, включая скрытые. */
   items: JobResultItem[];
-  /** Исходник пропал или изменился (по-русски): править ролики нельзя. */
+  /** Исходник пропал или изменился (язык интерфейса): править ролики нельзя. */
   sourceProblem?: string;
+  /** «Турбо» не сработал — речь распознана на компьютере (`transcript.json`). */
+  transcriptFallback?: string;
 }
 
 /** Окно «О программе». */
@@ -750,16 +761,26 @@ export interface ModelInfo {
   sizeBytes: number;
   /** Файл на месте и нужного размера. */
   installed: boolean;
-  /** Её возьмёт распознавание: рекомендованная по железу или `REELS_WHISPER_MODEL`. */
+  /** Рекомендована по железу. */
   recommended: boolean;
+  /** Её возьмёт следующая задача (отладка → настройки → железо). */
+  effective: boolean;
+  /** Выбрана в настройках явно. */
+  selected: boolean;
+  /** Нужна идущей задаче: удалить и отменить загрузку нельзя. */
+  inUse: boolean;
+  /** Идёт загрузка: последнее событие. */
+  download?: ModelProgress;
 }
 
-/** DEV-ONLY: событие `model://progress` при загрузке из dev-панели. */
+/** Событие `model://progress`: ход любой загрузки модели (мастер, настройки, задача). */
 export interface ModelProgress {
   modelId: string;
-  phase: "waiting" | "download" | "verify";
+  phase: "waiting" | "download" | "verify" | "done" | "cancelled" | "error";
   done: number;
   total: number;
+  /** Текст ошибки (`phase: "error"`), язык интерфейса. */
+  error?: string;
 }
 
 export const MODEL_PROGRESS_EVENT = "model://progress";
@@ -788,8 +809,54 @@ export interface WhisperGpuInfo {
   recordApplies: boolean;
 }
 
-/** TODO(этап 10): описать поля настроек. */
-export type Settings = Record<string, unknown>;
+/** Режим распознавания речи. */
+export type TranscriptionMode = "local" | "turbo";
+
+/** `<appData>/settings.json` (этап 10). */
+export interface Settings {
+  schemaVersion: 1;
+  onboardingDone: boolean;
+  uiLanguage: Lang;
+  transcription: {
+    mode: TranscriptionMode;
+    /** `"auto"` или id модели whisper. */
+    model: string;
+    /** Когда пользователь согласился, что аудио уходит в Groq (мс Unix). */
+    turboConsentAt?: number;
+  };
+  /** `null` — `<Видео>\Reels Maker`. */
+  outputDir: string | null;
+  defaults: {
+    language: string;
+    clipCount: number;
+    subtitleStyle: SubtitleChoice;
+    crop: CropMode;
+  };
+}
+
+/** Часть настроек для `set_settings` (+ `turboConsent`, `outputDirDefault`). */
+export interface SettingsPatch {
+  onboardingDone?: boolean;
+  uiLanguage?: Lang;
+  transcription?: { mode?: TranscriptionMode; model?: string };
+  turboConsent?: true;
+  outputDir?: string;
+  outputDirDefault?: true;
+  defaults?: Partial<Settings["defaults"]>;
+}
+
+/** Ответ `get_settings` / `set_settings`. */
+export interface SettingsView {
+  settings: Settings;
+  resolved: {
+    /** Корень папки роликов следующей задачи. */
+    outputDir: string;
+    outputDirIsDefault: boolean;
+    groqKey: boolean;
+  };
+  /** Значения из переменных окружения (отладка, проверка «чистой установки»). */
+  overrides: { model?: string; outputDir?: string; dataDir?: string; keyringService?: string };
+}
 
 // ---------------------------------------------------------------------------
 // Команды
@@ -1198,11 +1265,18 @@ export const listModels = (): Promise<ModelInfo[]> => invoke<ModelInfo[]>("list_
 export const importModel = (modelId: string, path: string): Promise<ModelInfo> =>
   invoke<ModelInfo>("import_model", { modelId, path });
 
-/** DEV-ONLY: скачать модель; прогресс — `onModelProgress`. */
+/**
+ * Скачать модель (общая загрузка: если уже качается, в том числе задачей, — ждёт ту же);
+ * прогресс — `onModelProgress`. Ошибка `Отменено` / `Cancelled` — загрузку отменили.
+ */
 export const downloadModel = (modelId: string): Promise<ModelInfo> =>
   invoke<ModelInfo>("download_model", { modelId });
 
-/** DEV-ONLY: удалить модель (файл, отметку о хэше, `.part`). */
+/** Отменить загрузку модели (`.part` остаётся для докачки); нужна задаче — ошибка. */
+export const cancelModelDownload = (modelId: string): Promise<void> =>
+  invoke<void>("cancel_model_download", { modelId });
+
+/** Удалить модель (файл, отметку о хэше, `.part`); нужна задаче или качается — ошибка. */
 export const deleteModel = (modelId: string): Promise<void> =>
   invoke<void>("delete_model", { modelId });
 
@@ -1276,10 +1350,11 @@ export const exportSubtitlePreview = (
 /** Только debug: папка шрифтов субтитров (для `mpv --sub-fonts-dir`). */
 export const subtitleFontsDir = (): Promise<string> => invoke<string>("subtitle_fonts_dir");
 
-export const getSettings = (): Promise<Settings> => invoke<Settings>("get_settings");
+export const getSettings = (): Promise<SettingsView> => invoke<SettingsView>("get_settings");
 
-export const setSettings = (settings: Settings): Promise<void> =>
-  invoke<void>("set_settings", { settings });
+/** Изменить настройки патчем; проверка в Rust, отказ — текст на языке интерфейса. */
+export const setSettings = (patch: SettingsPatch): Promise<SettingsView> =>
+  invoke<SettingsView>("set_settings", { patch });
 
 // ---------------------------------------------------------------------------
 // События
@@ -1348,8 +1423,8 @@ export const pickVideoFile = (): Promise<string | null> =>
   open({
     multiple: false,
     directory: false,
-    title: "Выберите видео",
-    filters: [{ name: "Видео", extensions: [...VIDEO_EXTENSIONS] }],
+    title: t.dialogs.pickVideo,
+    filters: [{ name: t.dialogs.videoFilter, extensions: [...VIDEO_EXTENSIONS] }],
   });
 
 /** Диалог выбора файла модели whisper (`*.bin`). `null`, если пользователь отменил выбор. */
@@ -1357,6 +1432,13 @@ export const pickModelFile = (): Promise<string | null> =>
   open({
     multiple: false,
     directory: false,
-    title: "Укажите файл модели распознавания речи",
-    filters: [{ name: "Модель whisper", extensions: ["bin"] }],
+    title: t.dialogs.pickModel,
+    filters: [{ name: t.dialogs.modelFilter, extensions: ["bin"] }],
   });
+
+/** Открыть папку роликов следующей задачи (нет — создаётся). */
+export const openOutputDir = (): Promise<void> => invoke<void>("open_output_dir");
+
+/** Диалог выбора папки роликов. `null`, если пользователь отменил выбор. */
+export const pickFolder = (defaultPath?: string): Promise<string | null> =>
+  open({ multiple: false, directory: true, title: t.dialogs.pickFolder, defaultPath });

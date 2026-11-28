@@ -28,16 +28,17 @@ import {
   type StageStatus,
 } from "../lib/ipc";
 import {
-  EXPORT_LABEL,
+  exportLabel,
   fileName,
   formatEta,
   isExporting,
-  JOB_STATUS_LABELS,
+  jobStatusLabel,
   restartableStages,
-  STAGE_LABELS,
+  stageLabel,
   VISIBLE_STAGES,
 } from "../lib/jobs";
 import { useAppStore } from "../store/app";
+import { HeaderTools } from "../components/HeaderTools";
 
 /**
  * Экран прогресса: этапы, копирование в папку, отмена, ошибки с действиями. Когда задача
@@ -100,7 +101,7 @@ export function Progress() {
     return (
       <Shell onBack={goImport}>
         <p role="alert" className="text-red-200">
-          {loadError ?? "Задача не выбрана"}
+          {loadError ?? t.progress.noJob}
         </p>
       </Shell>
     );
@@ -108,7 +109,7 @@ export function Progress() {
   if (!job) {
     return (
       <Shell onBack={goImport}>
-        <p className="text-zinc-400">Загрузка…</p>
+        <p className="text-zinc-400">{t.app.loading}</p>
       </Shell>
     );
   }
@@ -148,7 +149,7 @@ export function Progress() {
     <Shell onBack={goImport}>
       <div className="flex flex-col gap-1">
         <p className="text-sm tracking-wide text-zinc-400 uppercase">
-          {exporting ? EXPORT_LABEL : JOB_STATUS_LABELS[job.status]}
+          {exporting ? exportLabel() : jobStatusLabel(job.status)}
           {totalLeft != null && totalLeft > 1 && (
             <span className="normal-case"> · {t.progress.totalLeft(formatEta(totalLeft))}</span>
           )}
@@ -165,7 +166,7 @@ export function Progress() {
           return (
             <StageRow
               key={stage}
-              label={STAGE_LABELS[stage]}
+              label={stageLabel(stage)}
               status={status}
               live={live}
               note={
@@ -179,7 +180,7 @@ export function Progress() {
           );
         })}
         <StageRow
-          label={EXPORT_LABEL}
+          label={exportLabel()}
           status={exporting ? "running" : job.status === "done" ? "done" : "pending"}
           live={exporting && progress?.stage === "export" ? progress : null}
           note={running && !exporting ? t.progress.approx(formatEta(est("export"))) : null}
@@ -192,8 +193,7 @@ export function Progress() {
           className="flex flex-col gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-200"
         >
           <p className="select-text">
-            <span className="text-red-300">{STAGE_LABELS[job.error.stage]}:</span>{" "}
-            {job.error.message}
+            <span className="text-red-300">{stageLabel(job.error.stage)}:</span> {job.error.message}
           </p>
           <div className="flex flex-wrap gap-3">
             {code === "source_changed" ? (
@@ -203,7 +203,7 @@ export function Progress() {
                 onClick={() => void act(recreate)}
                 className="btn-primary disabled:opacity-50"
               >
-                Создать задачу заново
+                {t.progress.recreate}
               </button>
             ) : (
               !modelError && (
@@ -213,7 +213,7 @@ export function Progress() {
                   onClick={() => void act(() => runPipeline(job.jobId))}
                   className="btn-primary disabled:opacity-50"
                 >
-                  Повторить
+                  {t.app.retry}
                 </button>
               )
             )}
@@ -222,10 +222,10 @@ export function Progress() {
               onClick={() => void act(() => openJobLog(job.jobId))}
               className="btn-secondary"
             >
-              Открыть журнал
+              {t.app.openLog}
             </button>
             <button type="button" onClick={goImport} className="btn-secondary">
-              Новое видео
+              {t.progress.newVideo}
             </button>
           </div>
         </div>
@@ -235,7 +235,7 @@ export function Progress() {
           job={job}
           busy={busy}
           act={(action) => void act(action)}
-          busyLabel={busy ? "Проверка файла модели…" : null}
+          busyLabel={busy ? t.progress.checkingModel : null}
         />
       )}
       {actionError && (
@@ -284,13 +284,13 @@ export function Progress() {
                 <select
                   value={restartFrom}
                   onChange={(e) => setRestartFrom(e.target.value as Stage | "")}
-                  aria-label="Этап для повтора"
+                  aria-label={t.progress.retryStage}
                   className="rounded-xl border border-zinc-700 bg-zinc-900 px-3 py-2.5 text-sm"
                 >
-                  <option value="">dev: повторить с этапа…</option>
+                  <option value="">{t.progress.devRetryFrom}</option>
                   {restartable.map((s) => (
                     <option key={s} value={s}>
-                      {STAGE_LABELS[s]}
+                      {stageLabel(s)}
                     </option>
                   ))}
                 </select>
@@ -300,7 +300,7 @@ export function Progress() {
                   onClick={() => restartFrom && void act(() => runPipeline(job.jobId, restartFrom))}
                   className="btn-secondary disabled:opacity-50"
                 >
-                  Повторить
+                  {t.app.retry}
                 </button>
               </div>
             )}
@@ -311,7 +311,7 @@ export function Progress() {
       {confirmCancel && (
         <Confirm
           title={t.progress.cancelTitle}
-          text={t.progress.cancelText(STAGE_LABELS[cancelStage])}
+          text={t.progress.cancelText(stageLabel(cancelStage))}
           confirm={t.progress.cancelYes}
           cancel={t.progress.cancelNo}
           danger
@@ -356,7 +356,7 @@ export function Progress() {
 
 /** 0,3 с / 2 мин 9 с. */
 function formatSec(s: number): string {
-  if (s < 10) return `${s.toFixed(1).replace(".", ",")} с`;
+  if (s < 10) return t.units.sec(s.toFixed(1).replace(".", t.units.decimal));
   return formatEta(s).replace("~", "");
 }
 
@@ -427,7 +427,7 @@ function ModelErrorActions({
   useEffect(() => {
     let cancelled = false;
     listModels()
-      .then((list) => !cancelled && setModel(list.find((m) => m.recommended) ?? null))
+      .then((list) => !cancelled && setModel(list.find((m) => m.effective) ?? null))
       .catch(() => !cancelled && setModel(null));
     return () => {
       cancelled = true;
@@ -451,7 +451,7 @@ function ModelErrorActions({
           onClick={() => act(() => runPipeline(job.jobId, "transcribe"))}
           className="btn-primary disabled:opacity-50"
         >
-          Повторить
+          {t.app.retry}
         </button>
         <button
           type="button"
@@ -459,14 +459,12 @@ function ModelErrorActions({
           onClick={() => act(importAndRetry)}
           className="btn-secondary disabled:opacity-50"
         >
-          {busyLabel ?? "Указать файл модели…"}
+          {busyLabel ?? t.progress.modelFile}
         </button>
       </div>
       {model && (
         <p className="text-xs text-zinc-400">
-          Нужен файл <span className="font-mono text-zinc-300">{model.file}</span> (
-          {formatBytes(model.sizeBytes)}) из репозитория ggerganov/whisper.cpp на Hugging Face. Его
-          можно скачать на другом компьютере и указать здесь — файл будет проверен.
+          {t.progress.modelHint(model.file, formatBytes(model.sizeBytes))}
         </p>
       )}
     </div>
@@ -481,6 +479,9 @@ function Shell({ onBack, children }: { onBack: () => void; children: ReactNode }
           {t.app.back}
         </button>
         <h1 className="text-lg font-semibold tracking-tight">{t.progress.title}</h1>
+        <div className="ml-auto">
+          <HeaderTools />
+        </div>
       </header>
       <main className="flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-8 py-6">
         <div className="flex w-full max-w-3xl flex-col gap-5">{children}</div>
@@ -489,19 +490,11 @@ function Shell({ onBack, children }: { onBack: () => void; children: ReactNode }
   );
 }
 
-const ICONS: Record<StageStatus, { label: string; className: string; glyph: string }> = {
-  pending: { label: "ожидает", className: "border-zinc-700 text-zinc-600", glyph: "" },
-  running: {
-    label: "выполняется",
-    className: "border-violet-400 border-t-transparent animate-spin",
-    glyph: "",
-  },
-  done: {
-    label: "готово",
-    className: "border-emerald-500 bg-emerald-500 text-zinc-950",
-    glyph: "✓",
-  },
-  error: { label: "ошибка", className: "border-red-500 bg-red-500 text-zinc-950", glyph: "✕" },
+const ICONS: Record<StageStatus, { className: string; glyph: string }> = {
+  pending: { className: "border-zinc-700 text-zinc-600", glyph: "" },
+  running: { className: "border-violet-400 border-t-transparent animate-spin", glyph: "" },
+  done: { className: "border-emerald-500 bg-emerald-500 text-zinc-950", glyph: "✓" },
+  error: { className: "border-red-500 bg-red-500 text-zinc-950", glyph: "✕" },
 };
 
 function StageIcon({ status }: { status: StageStatus }) {
@@ -509,7 +502,7 @@ function StageIcon({ status }: { status: StageStatus }) {
   return (
     <span
       role="img"
-      aria-label={icon.label}
+      aria-label={t.progress.stageStatus[status]}
       className={`flex size-5 shrink-0 items-center justify-center rounded-full border-2 text-xs font-bold ${icon.className}`}
     >
       {icon.glyph}

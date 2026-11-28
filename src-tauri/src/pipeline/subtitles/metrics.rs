@@ -49,7 +49,7 @@ impl FontMetrics {
         let cell = [win, typo, hhea]
             .into_iter()
             .find(|v| *v > 0)
-            .ok_or_else(|| format!("{file}: нет вертикальных метрик"))?;
+            .ok_or_else(|| format!("{file}: no vertical metrics"))?;
 
         let mut advances = HashMap::new();
         if let Some(cmap) = face.tables().cmap {
@@ -66,11 +66,11 @@ impl FontMetrics {
             }
         }
         let letters: Vec<u16> = ('a'..='z')
-            .chain('а'..='я')
+            .chain('\u{0430}'..='\u{044F}') // а..я
             .filter_map(|c| advances.get(&c).copied())
             .collect();
         if letters.is_empty() || !advances.contains_key(&' ') {
-            return Err(format!("{file}: нет латиницы, кириллицы или пробела"));
+            return Err(format!("{file}: no Latin, Cyrillic or space glyphs"));
         }
         let avg =
             (letters.iter().map(|&a| u32::from(a)).sum::<u32>() / letters.len() as u32) as u16;
@@ -147,7 +147,7 @@ impl FontSet {
         self.fonts
             .iter()
             .find(|f| f.file == file)
-            .unwrap_or_else(|| panic!("шрифт {file} не входит в FONT_FILES"))
+            .unwrap_or_else(|| panic!("font {file} isn't in FONT_FILES"))
     }
 
     /// Шрифты из репозитория, прочитанные один раз на весь прогон тестов.
@@ -155,7 +155,7 @@ impl FontSet {
     pub fn repo() -> &'static FontSet {
         static SET: std::sync::OnceLock<FontSet> = std::sync::OnceLock::new();
         SET.get_or_init(|| {
-            FontSet::load(&super::fonts::repo_fonts_dir()).expect("шрифты в репозитории")
+            FontSet::load(&super::fonts::repo_fonts_dir()).expect("fonts in the repository")
         })
     }
 }

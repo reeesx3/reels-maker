@@ -13,16 +13,14 @@ use super::report::{
     ClipReport, ClipStatus, OUT_DIR, REPORT_FILE, REPORT_SCHEMA_VERSION, RenderReport,
 };
 use super::{RenderDeps, filter_caps, read_report, read_source};
+use crate::i18n::Lang;
 use crate::jobs::fsio::write_output;
 use crate::jobs::log::{JobLog, LogScope};
 use crate::jobs::model::JobState;
 use crate::pipeline::facetrack::model::ClipCrop;
 use crate::pipeline::probe::{Hdr, probe_with_cancel};
-use crate::pipeline::subtitles::fonts::{FONTS_MISSING, missing_fonts};
+use crate::pipeline::subtitles::fonts::missing_fonts;
 use crate::sidecar::{CancellationToken, Sidecars};
-
-/// Начало предупреждения о частичном успехе (пересчитывается при записи клипа).
-const FAILED_WARNING: &str = "Не удалось сделать";
 
 /// Окружение рендера одного клипа и всё, что нужно для его отчёта.
 pub struct SingleEnv {
@@ -61,7 +59,8 @@ pub async fn prepare(
     deps: &RenderDeps,
     cancel: &CancellationToken,
 ) -> Result<SingleEnv, String> {
-    let mut source = read_source(dir).map_err(crate::clips::editor::stage_msg)?;
+    let l = job.options.ui_language;
+    let mut source = read_source(dir, l).map_err(crate::clips::editor::stage_msg)?;
     let source_path = PathBuf::from(&job.source_path);
     if source.lacks_render_fields()
         && let Ok(fresh) = probe_with_cancel(sidecars, &source_path, Some(cancel.clone())).await
@@ -69,11 +68,11 @@ pub async fn prepare(
         source.merge_render_fields(&fresh);
     }
     if source.audio.is_none() {
-        return Err("В видео нет звуковой дорожки — ролики со звуком сделать нельзя".into());
+        return Err(crate::i18n::render::no_audio_track(l));
     }
     let missing = missing_fonts(&deps.fonts_dir);
     if !missing.is_empty() {
-        return Err(FONTS_MISSING.into());
+        return Err(crate::i18n::render::fonts_missing(l));
     }
     let (hw, _) = deps.hw.hw().await;
     let chosen = chosen_encoder(deps, &hw);
@@ -89,7 +88,7 @@ pub async fn prepare(
     let hdr = source.color.as_ref().and_then(|c| c.hdr);
     let out_dir = dir.join(OUT_DIR);
     std::fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("Не удалось создать папку для роликов: {e}"))?;
+        .map_err(|e| format!("{}: {e}", crate::i18n::render::out_dir_failed(l)))?;
     let _ = parallel;
     Ok(SingleEnv {
         env: ClipEnv {
@@ -109,6 +108,7 @@ pub async fn prepare(
             x264_threads,
             break_hw: deps.debug.break_hw,
             fail_clip: deps.debug.fail_clip.clone(),
+            lang: l,
         },
         encoders: EncoderState::new(chosen, p.hw_failures_to_fallback, p.slot_wait),
         chosen,
@@ -148,7 +148,7 @@ pub fn done_report(
 
 /// Заменить (или добавить) запись одного клипа; остальные записи не трогаются,
 /// предупреждение о частичном успехе пересчитывается. Нет отчёта — создаётся.
-pub fn upsert(dir: &Path, clip: ClipReport, chosen: Encoder) -> Result<(), String> {
+pub fn upsert(dir: &Path, clip: ClipReport, chosen: Encoder, l: Lang) -> Result<(), String> {
     let mut rep = read_report(dir).unwrap_or(RenderReport {
         schema_version: REPORT_SCHEMA_VERSION,
         created_at: crate::jobs::clock::now_ms(),
@@ -161,7 +161,11 @@ pub fn upsert(dir: &Path, clip: ClipReport, chosen: Encoder) -> Result<(), Strin
         Some(slot) => *slot = clip,
         None => rep.clips.push(clip),
     }
-    rep.warnings.retain(|w| !w.starts_with(FAILED_WARNING));
+    rep.warnings.retain(|w| {
+        !crate::i18n::render::SOME_FAILED_PREFIXES
+            .iter()
+            .any(|p| w.starts_with(p))
+    });
     let total = rep.clips.len();
     let failed = rep
         .clips
@@ -169,13 +173,12 @@ pub fn upsert(dir: &Path, clip: ClipReport, chosen: Encoder) -> Result<(), Strin
         .filter(|c| c.status != ClipStatus::Done)
         .count();
     if failed > 0 {
-        rep.warnings.push(format!(
-            "{FAILED_WARNING} {failed} из {total} роликов — подробности в job.log"
-        ));
+        rep.warnings
+            .push(crate::i18n::render::some_failed(l, failed, total));
     }
     let json = serde_json::to_vec_pretty(&rep).map_err(|e| e.to_string())?;
     write_output(&dir.join(OUT_DIR).join(REPORT_FILE), &json)
-        .map_err(|e| format!("Не удалось сохранить отчёт рендера: {e}"))
+        .map_err(|e| format!("{}: {e}", crate::i18n::render::report_save_failed(l)))
 }
 
 #[cfg(test)]
@@ -213,14 +216,26 @@ mod tests {
             &serde_json::to_vec(&base).unwrap(),
         )
         .unwrap();
-        upsert(dir, rep("c02", ClipStatus::Done, 3), Encoder::X264).unwrap();
+        upsert(
+            dir,
+            rep("c02", ClipStatus::Done, 3),
+            Encoder::X264,
+            Lang::Ru,
+        )
+        .unwrap();
         let r = read_report(dir).unwrap();
         assert_eq!(r.clips[0], base.clips[0], "чужая запись не тронута");
         assert_eq!((r.clips[1].status, r.clips[1].rev), (ClipStatus::Done, 3));
         assert_eq!(r.warnings, ["Исходник 1280×720: …"]);
         assert_eq!((r.created_at, r.parallel, r.encoder), (5, 2, Encoder::Amf));
         // Свой клип — в конец; ошибка — предупреждение снова.
-        upsert(dir, rep("u01", ClipStatus::Error, 1), Encoder::X264).unwrap();
+        upsert(
+            dir,
+            rep("u01", ClipStatus::Error, 1),
+            Encoder::X264,
+            Lang::Ru,
+        )
+        .unwrap();
         let r = read_report(dir).unwrap();
         assert_eq!(r.clips.len(), 3);
         assert!(r.warnings.iter().any(|w| w.contains("1 из 3")));

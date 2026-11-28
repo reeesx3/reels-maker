@@ -255,7 +255,7 @@ fn raw_span(words: &[Word], c: &Candidate) -> (f64, f64) {
 fn describe(words: &[Word], c: &Candidate) -> String {
     let (a, b) = raw_span(words, c);
     format!(
-        "{} ч{} [{}..{}] {:.1}–{:.1} с, score {}",
+        "{} p{} [{}..{}] {:.1}–{:.1} s, score {}",
         c.provider.as_str(),
         c.chunk + 1,
         c.start_word,
@@ -291,7 +291,7 @@ pub fn dedupe(
         });
         match dup {
             Some(k) => log.push(format!(
-                "дубль: {} (оставлен {})",
+                "duplicate: {} (kept {})",
                 describe(words, &c),
                 describe(words, k)
             )),
@@ -390,7 +390,7 @@ pub fn select(
         let (s, e) = match snap_clip(words, c.start_word, c.end_word, duration, span, p) {
             Ok(x) => x,
             Err(r) => {
-                log.push(format!("отброшен: {} — {r}", describe(words, &c)));
+                log.push(format!("dropped: {} — {r}", describe(words, &c)));
                 continue;
             }
         };
@@ -409,7 +409,7 @@ pub fn select(
             Some((s2, e2)) => {
                 let (start, end) = pad(words, s2, e2, duration, p);
                 log.push(format!(
-                    "подрезан из-за пересечения: {} → [{s2}..{e2}]",
+                    "trimmed due to overlap: {} → [{s2}..{e2}]",
                     describe(words, &c)
                 ));
                 accepted.push(Placed {
@@ -421,7 +421,7 @@ pub fn select(
                 });
             }
             None => log.push(format!(
-                "отброшен: {} — пересекается с более сильным клипом",
+                "dropped: {} — overlaps a stronger clip",
                 describe(words, &c)
             )),
         }
@@ -449,14 +449,14 @@ pub fn select(
             )
         }) {
             log.push(format!(
-                "ни один клип не набрал {} — оставлен лучший (score {})",
+                "no clip reached {} — kept the best one (score {})",
                 p.min_score, best.cand.score
             ));
             chosen.push(best);
         }
     } else if chosen.len() < total {
         log.push(format!(
-            "ниже порога {} отсечено: {}",
+            "cut below threshold {}: {}",
             p.min_score,
             total - chosen.len()
         ));
@@ -543,43 +543,43 @@ pub fn check_invariants(
     for (i, c) in clips.iter().enumerate() {
         let tag = &c.id;
         if c.id != format!("c{:02}", i + 1) {
-            errs.push(format!("{tag}: id не по порядку"));
+            errs.push(format!("{tag}: ids out of order"));
         }
         if i > 0 && clips[i - 1].score < c.score {
-            errs.push(format!("{tag}: не отсортированы по score"));
+            errs.push(format!("{tag}: not sorted by score"));
         }
         if c.start_word > c.end_word || c.end_word >= words.len() {
-            errs.push(format!("{tag}: индексы слов вне транскрипта"));
+            errs.push(format!("{tag}: word indices outside the transcript"));
             continue;
         }
         let len = c.end - c.start;
         if len < span.min_sec - eps || len > span.max_sec + eps {
-            errs.push(format!("{tag}: длительность {len:.3} с вне рамок"));
+            errs.push(format!("{tag}: duration {len:.3} s out of range"));
         }
         let (s, e) = (c.start_word, c.end_word);
         if c.start > words[s].start + eps {
-            errs.push(format!("{tag}: начало позже первого слова"));
+            errs.push(format!("{tag}: start after the first word"));
         }
         if s > 0 && c.start < words[s - 1].end - eps {
-            errs.push(format!("{tag}: начало раньше конца предыдущего слова"));
+            errs.push(format!("{tag}: start before the end of the previous word"));
         }
         if c.end < words[e].end - eps {
-            errs.push(format!("{tag}: конец раньше конца последнего слова"));
+            errs.push(format!("{tag}: end before the end of the last word"));
         }
         if let Some(next) = words.get(e + 1)
             && c.end > next.start + eps
         {
-            errs.push(format!("{tag}: конец позже начала следующего слова"));
+            errs.push(format!("{tag}: end after the start of the next word"));
         }
         if c.start < -eps || c.end > duration + eps {
-            errs.push(format!("{tag}: вне видео"));
+            errs.push(format!("{tag}: outside the video"));
         }
         if c.score.is_some_and(|s| s > 100) {
             errs.push(format!("{tag}: score > 100"));
         }
         for d in &clips[..i] {
             if overlap((c.start, c.end), (d.start, d.end)) > eps {
-                errs.push(format!("{tag}: пересекается с {}", d.id));
+                errs.push(format!("{tag}: overlaps {}", d.id));
             }
         }
     }
@@ -655,7 +655,7 @@ pub(crate) mod tests {
             &p,
         );
         assert_eq!(out.clips.len(), 2, "{:?}", out.log);
-        assert!(out.log.iter().any(|l| l.contains("подрезан")));
+        assert!(out.log.iter().any(|l| l.contains("trimmed")));
         assert!(check_invariants(&out.clips, &w, dur, SPAN).is_empty());
         // Целиком внутри сильного клипа → отброшен.
         let out = select(

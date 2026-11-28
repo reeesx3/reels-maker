@@ -99,7 +99,7 @@ pub struct FacetrackHub {
 }
 
 /// Ответ не от текущего сеанса.
-pub const STALE_RUN: &str = "Устаревший запуск кадрирования — ответ отброшен";
+pub const STALE_RUN: &str = "Stale framing run — the answer was dropped";
 
 impl FacetrackHub {
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<Active>> {

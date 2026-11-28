@@ -124,21 +124,23 @@ impl fmt::Display for SidecarError {
         match self {
             Self::NotFound { sidecar, path } => write!(
                 f,
-                "не найден {} ({}) — запустите {}",
+                "{} not found ({}) — run {}",
                 sidecar.label(),
                 path.display(),
                 sidecar.setup_hint()
             ),
             Self::Spawn { program, source } => {
-                write!(f, "не удалось запустить {program}: {source}")
+                write!(f, "couldn't start {program}: {source}")
             }
             Self::Timeout { program, after } => write!(
                 f,
-                "{program} не завершился за {:.1} с и был остановлен",
+                "{program} didn't finish in {:.1} s and was stopped",
                 after.as_secs_f64()
             ),
-            Self::Cancelled { program } => write!(f, "{program} остановлен: отмена"),
-            Self::Io { program, source } => write!(f, "ошибка при ожидании {program}: {source}"),
+            Self::Cancelled { program } => write!(f, "{program} stopped: cancelled"),
+            Self::Io { program, source } => {
+                write!(f, "error while waiting for {program}: {source}")
+            }
         }
     }
 }
@@ -708,7 +710,7 @@ pub mod kill_on_exit {
             JOB.get_or_init(|| match create() {
                 Ok(job) => Some(job),
                 Err(e) => {
-                    eprintln!("[sidecar] Job Object не создан: {e}");
+                    eprintln!("[sidecar] Job Object not created: {e}");
                     None
                 }
             })
@@ -741,7 +743,7 @@ pub mod kill_on_exit {
             };
             // SAFETY: хендл процесса валиден, пока жив `child`.
             if let Err(e) = unsafe { AssignProcessToJobObject(job.0, HANDLE(raw)) } {
-                eprintln!("[sidecar] процесс не привязан к Job Object: {e}");
+                eprintln!("[sidecar] process not assigned to the Job Object: {e}");
             }
         }
     }
@@ -780,7 +782,7 @@ mod tests {
         let sidecars = Sidecars::new(tmp.path());
         let err = sidecars.path(Sidecar::Ffprobe).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("не найден ffprobe"), "{msg}");
+        assert!(msg.contains("ffprobe not found"), "{msg}");
         assert!(msg.contains("scripts/fetch-ffmpeg.ps1"), "{msg}");
         let err = sidecars.path(Sidecar::WhisperCli).unwrap_err();
         assert!(err.to_string().contains("scripts/build-whisper.ps1"));

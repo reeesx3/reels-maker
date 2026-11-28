@@ -1,6 +1,6 @@
 /**
  * Dev-блок выбора моментов (только debug-сборка): таблица клипов готовой задачи с кнопкой
- * «Превью» (быстрый перекод фрагмента 360p). Ключи AI — `components/ApiKeysDialog`.
+ * «Превью» (быстрый перекод фрагмента 360p). Ключи AI — `components/ApiKeys`.
  */
 import { useEffect, useState } from "react";
 

@@ -86,6 +86,7 @@ impl Env {
 
     fn req(&self, selection: Option<Vec<String>>) -> ExportRequest {
         ExportRequest {
+            lang: crate::i18n::Lang::Ru,
             job_dir: self.job_dir.clone(),
             jobs_root: self.jobs_root.clone(),
             source_path: self.tmp.path().join("Мой ролик.mp4").display().to_string(),
@@ -229,7 +230,10 @@ fn cancelled_leaves_no_parts() {
     let token = CancellationToken::new();
     token.cancel();
     let info = export(&env.cfg(), &env.req(None), &token, &env.log, &|_, _| {});
-    assert_eq!(info.error.unwrap().message, CANCELLED);
+    assert_eq!(
+        info.error.unwrap().message,
+        crate::i18n::export::cancelled(crate::i18n::Lang::Ru)
+    );
     let dir = env.root.join("Мой ролик");
     assert!(names_in(&dir).is_empty(), "{:?}", names_in(&dir));
 }
@@ -244,7 +248,10 @@ fn no_folders_falls_back_to_out() {
         fail: false,
     };
     let info = env.export(&cfg, None);
-    assert_eq!(info.error.unwrap().message, NO_FOLDERS);
+    assert_eq!(
+        info.error.unwrap().message,
+        crate::i18n::export::no_folders(crate::i18n::Lang::Ru)
+    );
     assert_eq!(info.dir, env.job_dir.join("out").display().to_string());
     // Следующий экспорт (корень снова доступен) ищет папку заново, а не берёт out/.
     let info = env.export(&env.cfg(), None);
@@ -257,7 +264,10 @@ fn no_render_report_is_nothing_to_copy() {
     let env = Env::new("export-norender", &[]);
     std::fs::remove_file(env.job_dir.join("out/render.json")).unwrap();
     let info = env.export(&env.cfg(), None);
-    assert_eq!(info.error.unwrap().message, NOTHING_TO_COPY);
+    assert_eq!(
+        info.error.unwrap().message,
+        crate::i18n::export::nothing_to_copy(crate::i18n::Lang::Ru)
+    );
 }
 
 #[test]

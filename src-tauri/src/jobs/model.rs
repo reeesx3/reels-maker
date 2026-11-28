@@ -49,19 +49,6 @@ impl Stage {
         Self::ALL.into_iter().find(|st| st.as_str() == s)
     }
 
-    /// Название для сообщений пользователю.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Probe => "Анализ видео",
-            Self::Audio => "Извлечение звука",
-            Self::Transcribe => "Распознавание речи",
-            Self::Highlights => "Выбор лучших моментов",
-            Self::Facetrack => "Кадрирование",
-            Self::Subtitles => "Субтитры",
-            Self::Render => "Создание роликов",
-        }
-    }
-
     /// Этот этап и все следующие.
     pub fn and_after(self) -> impl Iterator<Item = Stage> {
         Self::ALL.into_iter().filter(move |s| *s >= self)
@@ -217,26 +204,35 @@ pub struct JobOptions {
     /// Кадрирование; в старых `state.json` поля нет — `auto`.
     #[serde(default)]
     pub crop: CropMode,
+    /// Режим распознавания речи (этап 10; фиксируется при `create_job`, чтобы «Продолжить» и
+    /// «Повторить» шли тем же путём). В старых `state.json` поля нет — `local`.
+    #[serde(default)]
+    pub transcription: crate::settings::TranscriptionMode,
+    /// Язык текстов задачи: ошибки, предупреждения, `reason` клипов (этап 10). В старых
+    /// `state.json` поля нет — `ru`.
+    #[serde(default)]
+    pub ui_language: crate::i18n::Lang,
 }
 
 impl JobOptions {
-    /// Проверка опций новой задачи (по-русски).
-    pub fn validate(&self) -> Result<(), String> {
+    /// Проверка опций новой задачи; текст отказа — на языке `l`.
+    pub fn validate(&self, l: crate::i18n::Lang) -> Result<(), String> {
+        use crate::i18n::{jobs as m, settings as ms};
         if !crate::pipeline::transcribe::languages::is_known(self.language.trim()) {
-            return Err(format!("Неизвестный язык видео «{}»", self.language));
+            return Err(ms::invalid_video_language(l, &self.language));
         }
         if !(1..=10).contains(&self.clip_count) {
-            return Err("Роликов можно сделать от 1 до 10".into());
+            return Err(m::clip_count_1_10(l));
         }
         let style = self.subtitle_style.as_str();
         if style != "none"
             && style != "default"
             && crate::pipeline::subtitles::styles::SubtitleStyleId::parse(style).is_none()
         {
-            return Err(format!("Неизвестный стиль субтитров «{style}»"));
+            return Err(ms::unknown_style(l, style));
         }
         if !(self.min_sec > 0.0 && self.min_sec <= self.max_sec) {
-            return Err("Неверная длина роликов".into());
+            return Err(m::bad_clip_length(l));
         }
         Ok(())
     }
@@ -251,6 +247,8 @@ impl Default for JobOptions {
             max_sec: 30.0,
             subtitle_style: "classic".into(),
             crop: CropMode::Auto,
+            transcription: crate::settings::TranscriptionMode::Local,
+            ui_language: crate::i18n::Lang::Ru,
         }
     }
 }

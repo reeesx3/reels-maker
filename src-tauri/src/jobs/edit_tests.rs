@@ -136,6 +136,7 @@ async fn fixture(tag: &str, debug: ApplyDebug) -> Fx {
             use_vad: true,
             force_gpu: false,
             break_gpu: false,
+            turbo: None,
         },
         HighlightDeps {
             llm,
@@ -410,8 +411,8 @@ async fn rerender_touches_only_this_clip() {
         std::fs::read(fx.dir.join("out").join("c02.mp4")).unwrap()
     );
     let log = std::fs::read_to_string(fx.dir.join("job.log")).unwrap();
-    assert!(log.contains("[edit] c02: применение правки"), "{log}");
-    assert!(log.contains("[edit] c02: готово"), "{log}");
+    assert!(log.contains("[edit] c02: applying the edit"), "{log}");
+    assert!(log.contains("[edit] c02: done"), "{log}");
     // Без субтитров: ASS удалён, ролик есть.
     fx.edit(
         "c02",

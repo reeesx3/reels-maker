@@ -2,16 +2,19 @@ import { useEffect, useState } from "react";
 
 import { ensureFont } from "./fonts";
 import { listSubtitleStyles, type StyleOption } from "./ipc";
-import { t } from "./strings";
+import { getLang, t, type Lang } from "./strings";
 
-let stylesCache: Promise<StyleOption[]> | null = null;
+/** Названия стилей приходят на языке интерфейса — кэш по языку. */
+const stylesCache = new Map<Lang, Promise<StyleOption[]>>();
 
-/** Стили субтитров (один запрос на всё время работы) и их шрифты. */
+/** Стили субтитров (один запрос на язык) и их шрифты. */
 export function useStyles(): StyleOption[] {
   const [styles, setStyles] = useState<StyleOption[]>([]);
   useEffect(() => {
     let alive = true;
-    stylesCache ??= listSubtitleStyles().then(async (list) => {
+    const lang = getLang();
+    let pending = stylesCache.get(lang);
+    pending ??= listSubtitleStyles().then(async (list) => {
       await Promise.all(
         list
           .filter((s) => s.preview)
@@ -19,11 +22,12 @@ export function useStyles(): StyleOption[] {
       );
       return list;
     });
-    stylesCache
+    stylesCache.set(lang, pending);
+    pending
       .then((s) => alive && setStyles(s))
       .catch((err: unknown) => {
-        stylesCache = null;
-        console.error("Стили субтитров не загрузились", err);
+        stylesCache.delete(lang);
+        console.error("subtitle styles failed to load", err);
       });
     return () => {
       alive = false;

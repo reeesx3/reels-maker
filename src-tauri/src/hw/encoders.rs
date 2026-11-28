@@ -176,8 +176,8 @@ pub fn summarize_error(encoder: &str, stderr: &str, code: Option<i32>) -> String
     let mut text = unique.join("; ");
     if text.is_empty() {
         text = match code {
-            Some(c) => format!("ffmpeg завершился с кодом {c}"),
-            None => "ffmpeg завершился с ошибкой".to_owned(),
+            Some(c) => format!("ffmpeg exited with code {c}"),
+            None => "ffmpeg failed".to_owned(),
         };
     }
     if text.chars().count() > 300 {
@@ -286,7 +286,7 @@ mod tests {
         );
         assert_eq!(
             summarize_error("h264_amf", "", Some(-1094995529)),
-            "ffmpeg завершился с кодом -1094995529"
+            "ffmpeg exited with code -1094995529"
         );
     }
 

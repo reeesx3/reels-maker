@@ -13,7 +13,7 @@ use super::encoder::Encoder;
 use super::loudness::LoudnessMode;
 use super::params::RenderParams;
 use super::report::{ClipStatus, OUT_DIR, RenderReport};
-use super::{NO_CLIPS_DONE, RenderDebug, RenderDeps, RenderStage, read_report};
+use super::{RenderDebug, RenderDeps, RenderStage, read_report};
 use crate::hw::{HwInfo, HwProvider};
 use crate::jobs::events::MemEvents;
 use crate::jobs::model::{JobOptions, Stage};
@@ -256,7 +256,10 @@ async fn errors_for_missing_inputs() {
     let mut d = deps(x264());
     d.fonts_dir = tmp.path().join("нет шрифтов");
     let (r, _) = render(&dir, &src, d).await;
-    assert_eq!(msg(r), crate::pipeline::subtitles::fonts::FONTS_MISSING);
+    assert_eq!(
+        msg(r),
+        crate::i18n::render::fonts_missing(crate::i18n::Lang::Ru)
+    );
 
     let no_audio = source_json.replace(
         r#""audio":{"codec":"aac","sampleRate":48000,"channels":2,"streamIndex":0,"startTime":0.0}"#,
@@ -362,7 +365,7 @@ async fn source_formats_pass_verify() {
             );
         }
         if name == "vfr" {
-            assert!(log_text(&dir).contains("переменная"), "VFR в логе");
+            assert!(log_text(&dir).contains(", variable"), "VFR в логе");
         }
     }
 
@@ -395,7 +398,7 @@ async fn source_formats_pass_verify() {
     let (res, _) = render(&dir, &rotated, deps(x264())).await;
     assert!(res.is_ok(), "{res:?}");
     assert!(
-        log_text(&dir).contains("кроп 1080×1920"),
+        log_text(&dir).contains("crop 1080×1920"),
         "{}",
         log_text(&dir)
     );
@@ -628,9 +631,9 @@ async fn fallback_and_partial_success() {
         rep.warnings
     );
     let log = log_text(&dir);
-    assert!(log.contains("остальные клипы пойдут на libx264"), "{log}");
+    assert!(log.contains("remaining clips go to libx264"), "{log}");
     assert!(
-        log.contains("c03: h264_amf отключён после 2 сбоев"),
+        log.contains("c03: h264_amf disabled after 2 failures"),
         "{log}"
     );
 
@@ -668,7 +671,10 @@ async fn fallback_and_partial_success() {
     d.debug.fail_clip = Some("c01".into());
     let (res, _) = render(&dir, &src, d).await;
     match res {
-        Err(StageError::Failed { message, .. }) => assert_eq!(message, NO_CLIPS_DONE),
+        Err(StageError::Failed { message, .. }) => assert_eq!(
+            message,
+            crate::i18n::render::no_clips_done(crate::i18n::Lang::Ru)
+        ),
         other => panic!("{other:?}"),
     }
 }
@@ -720,7 +726,7 @@ async fn parallel_cancel_and_rerun() {
     // Ждём, пока идут три основных прохода (pid в логе), и отменяем.
     let t0 = Instant::now();
     loop {
-        let encoding = log_text(&dir).matches(": кодирование: libx264").count();
+        let encoding = log_text(&dir).matches(": encoding: libx264").count();
         if encoding >= 3 || t0.elapsed() > Duration::from_secs(60) {
             break;
         }

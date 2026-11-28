@@ -292,6 +292,7 @@ async fn run_with(
         count: 5,
         language: &tr.language,
         params: p,
+        lang: crate::i18n::Lang::Ru,
     };
     let events = Arc::new(Mutex::new(Vec::new()));
     let ev = events.clone();
@@ -305,6 +306,7 @@ async fn run_with(
         SPAN,
         5,
         p,
+        crate::i18n::Lang::Ru,
     );
     assert!(!out.clips.is_empty());
     assert!(check_invariants(&out.clips, &tr.words, tr.duration, SPAN).is_empty());
@@ -423,7 +425,7 @@ async fn region_goes_to_groq_at_once_and_is_remembered() {
     let r2 = run(&s.cfg).await;
     assert_eq!(srv.count("gemini"), 1);
     assert_eq!(srv.count("groq"), 2);
-    assert!(logs(&r2).contains("Gemini пропущен: недоступен в вашем регионе"));
+    assert!(logs(&r2).contains("Gemini skipped: недоступен в вашем регионе"));
 }
 
 #[tokio::test]
@@ -453,7 +455,7 @@ async fn bad_json_then_fixed() {
     assert_eq!(r.gathered.chunk_providers, vec![ClipProvider::Gemini]);
     assert_eq!(r.gathered.raw[0].outcome, "invalid");
     assert_eq!(r.gathered.raw[1].outcome, "ok");
-    assert!(logs(&r).contains("повтор с просьбой исправить ответ"));
+    assert!(logs(&r).contains("retrying with a request to fix the answer"));
 }
 
 #[tokio::test]
@@ -520,7 +522,7 @@ async fn groq_413_splits_chunk() {
     let r = run(&s.cfg).await;
     assert_eq!(srv.count("groq"), 3);
     assert_eq!(srv.count("gemini"), 0);
-    assert!(logs(&r).contains("слишком большая — делим пополам"));
+    assert!(logs(&r).contains("is too large — splitting in half"));
     assert_eq!(r.gathered.chunk_providers, vec![ClipProvider::Groq]);
     // Ответы фикстуры — на весь транскрипт: часть индексов вне половин, отброшены, но
     // годные остались.
@@ -567,7 +569,7 @@ async fn timeout_retries_then_next() {
     let r = run(&s.cfg).await;
     assert_eq!(srv.count("gemini"), 3);
     assert_eq!(r.gathered.chunk_providers, vec![ClipProvider::Groq]);
-    assert!(r.gathered.raw.iter().any(|e| e.outcome == "таймаут"));
+    assert!(r.gathered.raw.iter().any(|e| e.outcome == "timeout"));
 }
 
 #[tokio::test]
@@ -619,8 +621,11 @@ async fn simulated_failures_without_network() {
     let r = run(&s.cfg).await;
     assert_eq!(srv.seen.lock().unwrap().len(), 0);
     let l = logs(&r);
-    assert!(l.contains("повтор с просьбой исправить ответ"), "{l}");
-    assert!(l.contains("недоступен в регионе"), "{l}");
+    assert!(
+        l.contains("retrying with a request to fix the answer"),
+        "{l}"
+    );
+    assert!(l.contains("unavailable in the region"), "{l}");
     assert_eq!(r.gathered.chunk_providers, vec![ClipProvider::Heuristic]);
 }
 
@@ -724,6 +729,7 @@ async fn live(provider: LlmProvider, transcript_file: &str) {
         count: 5,
         language: &tr.language,
         params: &p,
+        lang: crate::i18n::Lang::Ru,
     };
     let report = |e: Event| {
         if let Event::Log(s) = e {
@@ -738,7 +744,15 @@ async fn live(provider: LlmProvider, transcript_file: &str) {
         LlmProvider::Groq => ClipProvider::Groq,
     };
     assert_eq!(g.chunk_providers, vec![expected], "{:?}", g.fallback_reason);
-    let (out, fell_back) = choose_clips(g.candidates, &tr.words, tr.duration, SPAN, 5, &p);
+    let (out, fell_back) = choose_clips(
+        g.candidates,
+        &tr.words,
+        tr.duration,
+        SPAN,
+        5,
+        &p,
+        crate::i18n::Lang::Ru,
+    );
     assert!(!fell_back);
     assert!(out.clips.len() >= 2, "{:?}", out.log);
     assert!(out.clips.iter().all(|c| c.provider == expected));

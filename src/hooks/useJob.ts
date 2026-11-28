@@ -40,7 +40,7 @@ export function useJob(jobId: string | null): JobView {
     const keep = (p: Promise<UnlistenFn>) =>
       p
         .then((fn) => (disposed ? fn() : unlisteners.push(fn)))
-        .catch((err: unknown) => console.error("Не удалось подписаться на события задачи", err));
+        .catch((err: unknown) => console.error("job events listener failed", err));
     // Данные другой (прошлой) задачи отбрасываются.
     const update = (fn: (v: JobView) => Partial<JobView>) =>
       setView((v) => {

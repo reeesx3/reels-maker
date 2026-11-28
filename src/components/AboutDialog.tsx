@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { errorText } from "../lib/format";
 import { getAbout, type AboutInfo } from "../lib/ipc";
+import { t } from "../lib/strings";
 
 /** Модальное окно «О программе»: версии, лицензии и исходники сторонних программ. */
 export function AboutDialog({ onClose }: { onClose: () => void }) {
@@ -34,26 +35,25 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
       <div className="flex max-h-[85vh] flex-col">
         <header className="flex items-baseline gap-3 border-b border-zinc-800 px-6 py-4">
           <h2 className="text-lg font-semibold">Reels Maker</h2>
-          {about && <span className="text-sm text-zinc-400">версия {about.appVersion}</span>}
+          {about && (
+            <span className="text-sm text-zinc-400">{t.about.version(about.appVersion)}</span>
+          )}
           <button
             type="button"
             onClick={() => ref.current?.close()}
             className="btn-secondary ml-auto py-1.5"
           >
-            Закрыть
+            {t.app.close}
           </button>
         </header>
 
         <div className="flex flex-col gap-5 overflow-y-auto px-6 py-5 text-sm select-text">
-          {error && <p className="text-red-300">Не удалось получить сведения: {error}</p>}
-          {!about && !error && <p className="text-zinc-400">Загрузка…</p>}
+          {error && <p className="text-red-300">{t.about.loadFailed(error)}</p>}
+          {!about && !error && <p className="text-zinc-400">{t.app.loading}</p>}
 
           {about && (
             <>
-              <p className="text-zinc-300">
-                ffmpeg и whisper.cpp — отдельные программы. Reels Maker не встраивает их код, а
-                запускает их как внешние процессы.
-              </p>
+              <p className="text-zinc-300">{t.about.intro}</p>
 
               <ul className="flex flex-col gap-3">
                 {about.components.map((c) => (
@@ -67,16 +67,16 @@ export function AboutDialog({ onClose }: { onClose: () => void }) {
                     </div>
                     <p className="mt-1 text-xs text-zinc-400">
                       {c.build}
-                      {!c.found && <span className="text-amber-300"> · бинарник не найден</span>}
+                      {!c.found && <span className="text-amber-300">{t.about.binaryMissing}</span>}
                     </p>
-                    <UrlLine label="Исходники" url={c.sourceUrl} />
-                    {c.buildUrl && <UrlLine label="Скрипты сборки" url={c.buildUrl} />}
+                    <UrlLine label={t.about.sources} url={c.sourceUrl} />
+                    {c.buildUrl && <UrlLine label={t.about.buildScripts} url={c.buildUrl} />}
                   </li>
                 ))}
               </ul>
 
               <div className="flex flex-col gap-2">
-                <h3 className="font-medium text-zinc-300">Лицензии</h3>
+                <h3 className="font-medium text-zinc-300">{t.about.licenses}</h3>
                 {about.licensesError && <p className="text-amber-300">{about.licensesError}</p>}
                 {about.licenses.map((l) => (
                   <details key={l.file} className="rounded-xl bg-zinc-950/60 px-4 py-2">
@@ -118,7 +118,7 @@ function UrlLine({ label, url }: { label: string; url: string }) {
         onClick={copy}
         className="shrink-0 cursor-pointer text-zinc-400 hover:text-zinc-200"
       >
-        {copied ? "скопировано" : "копировать"}
+        {copied ? t.about.copied : t.about.copy}
       </button>
     </p>
   );

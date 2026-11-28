@@ -6,6 +6,7 @@
 //! - Пределы: начало и конец — в пределах ±10 с от исходных границ (AI или при создании
 //!   своего клипа) и внутри видео; длина 15–60 с. У края ручка упирается, и сказано почему.
 
+use crate::i18n::{edit as m, ui_lang};
 use serde::Serialize;
 
 use crate::pipeline::highlights::boundaries::pad;
@@ -202,20 +203,17 @@ pub fn snap(
 pub fn check(start: f64, end: f64, lim: &Limits) -> Option<String> {
     let len = end - start;
     if len < lim.min_len - 1e-3 {
-        return Some(format!("Клип короче {} с — так нельзя", lim.min_len as u32));
+        return Some(m::too_short_no(ui_lang(), lim.min_len as u32));
     }
     if len > lim.max_len + 1e-3 {
-        return Some(format!(
-            "Клип длиннее {} с — так нельзя",
-            lim.max_len as u32
-        ));
+        return Some(m::too_long_no(ui_lang(), lim.max_len as u32));
     }
     if start < lim.start_min - 1e-3
         || start > lim.start_max + 1e-3
         || end < lim.end_min - 1e-3
         || end > lim.end_max + 1e-3
     {
-        return Some("Границы можно двигать не дальше 10 с от исходных".into());
+        return Some(m::bounds_range(ui_lang()));
     }
     None
 }

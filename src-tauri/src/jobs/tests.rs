@@ -211,8 +211,8 @@ async fn full_run_emits_states_and_progress() {
     }
 
     let log = std::fs::read_to_string(f.dir(&job).join(log::LOG_FILE)).unwrap();
-    assert!(log.contains("[job] запуск с этапа probe"), "{log}");
-    assert!(log.contains("[job] задача завершена"), "{log}");
+    assert!(log.contains("[job] run from stage probe"), "{log}");
+    assert!(log.contains("[job] job finished"), "{log}");
 
     // Повторный запуск без fromStage ничего не делает.
     f.manager.run_pipeline(&job.job_id, None).unwrap();
@@ -277,8 +277,8 @@ async fn cancel_then_continue_from_same_stage() {
     assert_eq!(f.runs(Stage::Transcribe), 2);
 
     let log = std::fs::read_to_string(f.dir(&job).join(log::LOG_FILE)).unwrap();
-    assert!(log.contains("отменено пользователем"), "{log}");
-    assert!(log.contains("запуск с этапа transcribe"), "{log}");
+    assert!(log.contains("cancelled by the user"), "{log}");
+    assert!(log.contains("run from stage transcribe"), "{log}");
 }
 
 #[tokio::test]
@@ -339,7 +339,10 @@ async fn source_changed_is_an_error() {
     let job = f.create();
     std::fs::write(&f.source, b"another video").unwrap();
     let err = f.manager.run_pipeline(&job.job_id, None).unwrap_err();
-    assert_eq!(err, store::SOURCE_CHANGED);
+    assert_eq!(
+        err,
+        crate::i18n::jobs::source_changed(crate::i18n::Lang::Ru)
+    );
     let state = f.manager.get_job(&job.job_id).unwrap();
     assert_eq!(state.status, JobStatus::Error);
     assert_eq!(state.error.unwrap().stage, Stage::Probe);
@@ -405,7 +408,7 @@ fn recover_on_startup_after_crash() {
         JobStatus::Idle
     );
     let log = std::fs::read_to_string(dir.join(log::LOG_FILE)).unwrap();
-    assert!(log.contains("[audio] приложение было закрыто"), "{log}");
+    assert!(log.contains("[audio] the app was closed"), "{log}");
     // Повторно — нечего восстанавливать.
     assert_eq!(f.manager.recover_on_startup(), 0);
 }
@@ -562,11 +565,11 @@ async fn export_runs_after_render_and_job_is_done() {
     assert_eq!(h.released.load(Ordering::SeqCst), 1);
 
     let log = std::fs::read_to_string(h.f.dir(&job).join(log::LOG_FILE)).unwrap();
-    assert!(log.contains("[export] скопировано 1"), "{log}");
-    assert!(log.contains("итог: готово"), "{log}");
-    assert!(log.contains("роликов: 1 из 1"), "{log}");
-    assert!(log.contains("моменты: heuristic"), "{log}");
-    assert!(log.contains("скопировано 1"), "{log}");
+    assert!(log.contains("[export] copied 1"), "{log}");
+    assert!(log.contains("summary: done"), "{log}");
+    assert!(log.contains("clips: 1 of 1"), "{log}");
+    assert!(log.contains("moments: heuristic"), "{log}");
+    assert!(log.contains("copied 1"), "{log}");
 
     // Повтор только с highlights: снова экспорт в ту же папку.
     h.f.manager
@@ -619,7 +622,10 @@ async fn cancel_during_export_leaves_job_done() {
     let state = h.f.manager.get_job(&job.job_id).unwrap();
     assert_eq!(state.status, JobStatus::Done);
     let info = crate::export::manifest::read(&h.f.dir(&job)).unwrap();
-    assert_eq!(info.error.unwrap().message, crate::export::CANCELLED);
+    assert_eq!(
+        info.error.unwrap().message,
+        crate::i18n::export::cancelled(crate::i18n::Lang::Ru)
+    );
     let dir = std::path::Path::new(&info.dir);
     let leftovers: Vec<_> = std::fs::read_dir(dir)
         .map(|d| d.flatten().map(|e| e.file_name()).collect())

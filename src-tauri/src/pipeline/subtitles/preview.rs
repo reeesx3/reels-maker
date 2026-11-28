@@ -123,7 +123,7 @@ pub fn preview_args(
 
 fn err_text(e: StageError) -> String {
     match e {
-        StageError::Cancelled => "отменено".into(),
+        StageError::Cancelled => "cancelled".into(),
         StageError::Failed {
             message, detail, ..
         } => match detail {
@@ -144,20 +144,20 @@ pub async fn export_subtitle_preview(
     style: Option<&str>,
 ) -> Result<SubtitlePreview, String> {
     if clip_id.is_empty() || !clip_id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!("неверный id клипа: {clip_id}"));
+        return Err(format!("invalid clip id: {clip_id}"));
     }
     let style = match style {
-        Some(s) => SubtitleStyleId::parse(s).ok_or_else(|| format!("неизвестный стиль: {s}"))?,
+        Some(s) => SubtitleStyleId::parse(s).ok_or_else(|| format!("unknown style: {s}"))?,
         None => SubtitleStyleId::resolve(job_style).0,
     };
     let params = SubtitleParams::default();
-    let fonts = load_fonts(fonts_dir).map_err(err_text)?;
-    let (clips, transcript) = read_inputs(job_dir).map_err(err_text)?;
+    let fonts = load_fonts(fonts_dir, crate::i18n::Lang::En).map_err(err_text)?;
+    let (clips, transcript) = read_inputs(job_dir, crate::i18n::Lang::En).map_err(err_text)?;
     let clip = clips
         .clips
         .iter()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| format!("нет клипа {clip_id}"))?;
+        .ok_or_else(|| format!("no clip {clip_id}"))?;
     let doc = clip_ass(&transcript, clip, style, &fonts, &params)?;
 
     let dir = job_dir.join(PREVIEW_DIR);
@@ -192,7 +192,7 @@ pub async fn export_subtitle_preview(
         let _ = std::fs::remove_file(&plain_part);
         let _ = std::fs::remove_file(&subs_part);
         return Err(format!(
-            "ffmpeg: код {:?}: {}",
+            "ffmpeg: code {:?}: {}",
             res.status.code(),
             crate::jobs::log::tail_lines(&res.stderr_text(), 5)
         ));

@@ -101,7 +101,7 @@ fn stdout_segment_times() {
 fn exit_codes() {
     assert_eq!(exit_code_text(Some(-1_073_740_791)), "0xC0000409");
     assert_eq!(exit_code_text(Some(1)), "1");
-    assert_eq!(exit_code_text(None), "нет");
+    assert_eq!(exit_code_text(None), "none");
 }
 
 #[test]
@@ -111,23 +111,32 @@ fn model_errors_get_codes() {
         StageError::Cancelled => None,
     };
     assert_eq!(
-        code(model_error(ModelError::Download("x".into()))),
+        code(model_error(
+            ModelError::Download("x".into()),
+            crate::i18n::Lang::Ru
+        )),
         Some(FailureCode::ModelDownload)
     );
     assert_eq!(
-        code(model_error(ModelError::Corrupt("x".into()))),
+        code(model_error(
+            ModelError::Corrupt("x".into()),
+            crate::i18n::Lang::Ru
+        )),
         Some(FailureCode::ModelCorrupt)
     );
     assert_eq!(
-        code(model_error(ModelError::DiskFull {
-            drive: "C:".into(),
-            need_bytes: 1,
-            free_bytes: 0
-        })),
+        code(model_error(
+            ModelError::DiskFull {
+                drive: "C:".into(),
+                need_bytes: 1,
+                free_bytes: 0
+            },
+            crate::i18n::Lang::Ru
+        )),
         Some(FailureCode::DiskFull)
     );
     assert!(matches!(
-        model_error(ModelError::Cancelled),
+        model_error(ModelError::Cancelled, crate::i18n::Lang::Ru),
         StageError::Cancelled
     ));
 }
@@ -146,6 +155,7 @@ fn transcript_shape() {
             end: 0.5,
             p: 0.9,
         }],
+        fallback_reason: None,
     };
     let v = serde_json::to_value(&t).unwrap();
     assert_eq!(v["backend"], "vulkan");
@@ -155,4 +165,5 @@ fn transcript_shape() {
 }
 
 #[cfg(test)]
-mod integration;
+pub(crate) mod integration;
+pub(crate) mod turbo;

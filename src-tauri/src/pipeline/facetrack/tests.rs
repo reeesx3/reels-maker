@@ -380,7 +380,7 @@ async fn frontend_timeout_renders_center_with_warning() {
     );
     let log = std::fs::read_to_string(dir.join("job.log")).unwrap();
     assert!(
-        log.contains("модуль распознавания лиц не ответил за 2 с"),
+        log.contains("face detection didn't respond in 2 s"),
         "{log}"
     );
 }

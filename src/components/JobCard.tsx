@@ -2,15 +2,16 @@ import { useEffect, useState } from "react";
 
 import { formatDateTime } from "../lib/format";
 import { getJobResult, type JobResult, type JobState } from "../lib/ipc";
-import { clipsWord, fileName, JOB_STATUS_LABELS, STAGE_LABELS } from "../lib/jobs";
+import { clipsWord, fileName, jobStatusLabel, stageLabel } from "../lib/jobs";
+import { t } from "../lib/strings";
 
 /** Подтверждение удаления сбрасывается через несколько секунд. */
 function useConfirm(ms = 5000): [boolean, (v: boolean) => void] {
   const [confirming, setConfirming] = useState(false);
   useEffect(() => {
     if (!confirming) return;
-    const t = setTimeout(() => setConfirming(false), ms);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setConfirming(false), ms);
+    return () => clearTimeout(timer);
   }, [confirming, ms]);
   return [confirming, setConfirming];
 }
@@ -35,8 +36,7 @@ export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProp
           {fileName(job.sourcePath)}
         </p>
         <p className="text-sm text-zinc-400">
-          {JOB_STATUS_LABELS[job.status]} · {STAGE_LABELS[job.stage]} ·{" "}
-          {formatDateTime(job.createdAt)}
+          {jobStatusLabel(job.status)} · {stageLabel(job.stage)} · {formatDateTime(job.createdAt)}
         </p>
         {job.status === "error" && job.error && (
           <p className="truncate text-sm text-red-300" title={job.error.message}>
@@ -46,7 +46,7 @@ export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProp
       </div>
       {running ? (
         <button type="button" onClick={onOpen} className="btn-primary">
-          Открыть
+          {t.jobCard.open}
         </button>
       ) : (
         <>
@@ -56,7 +56,7 @@ export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProp
             onClick={job.status === "error" ? onOpen : onContinue}
             className="btn-primary disabled:opacity-50"
           >
-            {job.status === "error" ? "Открыть" : "Продолжить"}
+            {job.status === "error" ? t.jobCard.open : t.jobCard.continue}
           </button>
           <button
             type="button"
@@ -68,7 +68,7 @@ export function JobCard({ job, busy, onContinue, onOpen, onDelete }: JobCardProp
                 : "btn-secondary disabled:opacity-50"
             }
           >
-            {confirming ? "Точно удалить?" : "Удалить"}
+            {confirming ? t.jobCard.deleteConfirm : t.jobCard.delete}
           </button>
         </>
       )}
@@ -111,12 +111,12 @@ export function DoneJobCard({ job, busy, onOpen, onDelete }: DoneJobCardProps) {
           </p>
           <p className="text-sm text-zinc-400">
             {formatDateTime(job.updatedAt)}
-            {done !== null && ` · ${done > 0 ? clipsWord(done) : "роликов нет"}`}
-            {edited > 0 && ` · правок: ${edited}`}
+            {done !== null && ` · ${done > 0 ? clipsWord(done) : t.jobCard.noClips}`}
+            {edited > 0 && ` · ${t.jobCard.edits(edited)}`}
           </p>
         </div>
         <button type="button" disabled={busy} onClick={onOpen} className="btn-primary">
-          Ролики
+          {t.jobCard.clips}
         </button>
         <button
           type="button"
@@ -128,19 +128,19 @@ export function DoneJobCard({ job, busy, onOpen, onDelete }: DoneJobCardProps) {
               : "btn-secondary disabled:opacity-50"
           }
         >
-          {confirming ? "Удалить задачу" : "Удалить"}
+          {confirming ? t.jobCard.deleteJob : t.jobCard.delete}
         </button>
       </div>
       {confirming && (
         <p className="text-xs text-zinc-400">
-          Будут удалены данные задачи в папке программы.{" "}
+          {t.jobCard.deleteText}{" "}
           {exportDir ? (
             <>
-              Скопированные ролики в <span className="break-all text-zinc-300">{exportDir}</span>{" "}
-              останутся.
+              {t.jobCard.copiesStayIn} <span className="break-all text-zinc-300">{exportDir}</span>{" "}
+              {t.jobCard.stay}
             </>
           ) : (
-            "Скопированные ролики останутся."
+            t.jobCard.copiesStay
           )}
         </p>
       )}

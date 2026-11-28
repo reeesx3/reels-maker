@@ -16,6 +16,7 @@ use super::loudness::{LoudnessPlan, LoudnessReport, LoudnormStats, parse_loudnor
 use super::params::RenderParams;
 use super::verify::{VerifyReport, VerifySpec, verify_file};
 use crate::hw::encoders::summarize_error;
+use crate::i18n::{Lang, render as m};
 use crate::jobs::ffmpeg_run::{FfmpegError, FfmpegRun};
 use crate::jobs::fsio::{PART_SUFFIX, rename_with_retry, with_suffix};
 use crate::jobs::log::{JobLog, LogScope};
@@ -46,6 +47,8 @@ pub struct ClipEnv {
     pub break_hw: bool,
     /// Только debug/тесты: этот клип падает на любом энкодере.
     pub fail_clip: Option<String>,
+    /// Язык задачи (ошибки клипов в `render.json`).
+    pub lang: Lang,
 }
 
 /// Входы одного клипа.
@@ -118,6 +121,7 @@ impl ClipEnv {
             // Потолок — средний битрейт файла; +5 % на контейнер.
             max_bitrate: (f64::from(kbps) * 1000.0 * 1.05) as u64,
             audio_rate: p.audio_rate,
+            lang: self.lang,
         }
     }
 
@@ -129,7 +133,7 @@ impl ClipEnv {
         cancel: &CancellationToken,
         progress: &(dyn Fn(f64) + Send + Sync),
     ) -> Result<Option<LoudnormStats>, ClipFailed> {
-        let tag = format!("{} громкость", clip.id);
+        let tag = format!("{} loudness", clip.id);
         let args = measure_args(
             &self.source_path,
             clip.start,
@@ -148,7 +152,10 @@ impl ClipEnv {
             Ok(out) => {
                 let stats = parse_loudnorm(&out.stderr_text());
                 if stats.is_none() {
-                    self.note(&clip.id, "замер громкости: нет JSON loudnorm в выводе");
+                    self.note(
+                        &clip.id,
+                        "loudness measurement: no loudnorm JSON in the output",
+                    );
                 }
                 Ok(stats)
             }
@@ -157,7 +164,7 @@ impl ClipEnv {
                 self.note(
                     &clip.id,
                     &format!(
-                        "замер громкости не удался ({}) — однопроходный loudnorm",
+                        "loudness measurement failed ({}) — single-pass loudnorm",
                         crate::jobs::log::tail_lines(&e.stderr(), 2)
                     ),
                 );
@@ -179,7 +186,7 @@ pub async fn render_clip(
     let ms = || started.elapsed().as_millis() as u64;
     let Some(audio) = env.source.audio.as_ref() else {
         return Err(ClipFailed::Error {
-            message: "В видео нет звуковой дорожки".into(),
+            message: m::no_audio_track_short(env.lang),
             notes: vec![],
             ms: ms(),
         });
@@ -192,12 +199,12 @@ pub async fn render_clip(
     let measured_i = measured.as_ref().and_then(|s| s.input_i);
     let plan = LoudnessPlan::from_measure(measured, &p.loudness);
     match &plan {
-        LoudnessPlan::Skip => env.note(&clip.id, "почти тишина — громкость не нормализуется"),
-        LoudnessPlan::SinglePass => env.note(&clip.id, "громкость: однопроходный loudnorm"),
+        LoudnessPlan::Skip => env.note(&clip.id, "near silence — loudness isn't normalized"),
+        LoudnessPlan::SinglePass => env.note(&clip.id, "loudness: single-pass loudnorm"),
         LoudnessPlan::Measured(s) => env.note(
             &clip.id,
             &format!(
-                "громкость до: {:.1} LUFS, пик {:.1} dBTP",
+                "loudness before: {:.1} LUFS, peak {:.1} dBTP",
                 s.input_i.unwrap_or(f64::NAN),
                 s.input_tp.unwrap_or(f64::NAN)
             ),
@@ -249,7 +256,7 @@ pub async fn render_clip(
                 p,
                 part,
             );
-            env.note(&clip.id, &format!("кодирование: {enc}"));
+            env.note(&clip.id, &format!("encoding: {enc}"));
             let res = env
                 .run(&clip.id, cancel)
                 .run(&args, clip.len, |pct| {
@@ -268,8 +275,8 @@ pub async fn render_clip(
                     let (kind, detail, message) = match &e {
                         FfmpegError::Stalled { after, .. } => (
                             EncoderFailure::Failed,
-                            format!("завис: {:.0} с без прогресса", after.as_secs_f64()),
-                            "ffmpeg завис при кодировании ролика".to_owned(),
+                            format!("stalled: {:.0} s without progress", after.as_secs_f64()),
+                            m::encoder_stalled(env.lang),
                         ),
                         FfmpegError::Exit(o) => {
                             let s = o.stderr_text();
@@ -277,13 +284,13 @@ pub async fn render_clip(
                             (
                                 classify_failure(&s),
                                 d.clone(),
-                                format!("Не удалось закодировать ролик ({d})"),
+                                m::encode_failed(env.lang, &d),
                             )
                         }
                         other => (
                             EncoderFailure::Failed,
                             format!("{other:?}"),
-                            "Не удалось запустить ffmpeg".to_owned(),
+                            m::ffmpeg_start_failed(env.lang),
                         ),
                     };
                     *last_message.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
@@ -301,7 +308,7 @@ pub async fn render_clip(
                     let _ = std::fs::remove_file(part);
                     env.note(
                         &clip.id,
-                        &format!("{enc}: проверка не пройдена: {} ({})", e.reason, e.detail),
+                        &format!("{enc}: check failed: {} ({})", e.reason, e.detail),
                     );
                     *last_message.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(e.reason.clone());
@@ -328,7 +335,7 @@ pub async fn render_clip(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .take()
-                        .unwrap_or_else(|| "Не удалось сделать ролик".into()),
+                        .unwrap_or_else(|| m::clip_failed(env.lang)),
                     notes: not.notes,
                     ms: ms(),
                 },
@@ -341,7 +348,7 @@ pub async fn render_clip(
     if let Err(e) = rename_with_retry(&part, &out) {
         let _ = std::fs::remove_file(&part);
         return Err(ClipFailed::Error {
-            message: "Не удалось сохранить ролик".into(),
+            message: m::clip_save_failed(env.lang),
             notes: vec![e.to_string()],
             ms: ms(),
         });
@@ -361,7 +368,7 @@ pub async fn render_clip(
     env.note(
         &clip.id,
         &format!(
-            "готов: {}, {:.1} с, {:.1} МБ, {:.2} Мбит/с, громкость {:?} → {:?} LUFS ({:?}), пик {:?} dBTP{}",
+            "ready: {}, {:.1} s, {:.1} MB, {:.2} Mbps, loudness {:?} → {:?} LUFS ({:?}), peak {:?} dBTP{}",
             done.encoder,
             done.ms as f64 / 1000.0,
             done.verify.size_bytes as f64 / 1e6,

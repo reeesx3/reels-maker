@@ -171,7 +171,7 @@ pub fn parse_success(body: &str) -> Result<(String, Usage), (ProviderError, Stri
     let v: Value = serde_json::from_str(body).map_err(|e| {
         (
             ProviderError::BadResponse,
-            format!("ответ API не JSON: {e}"),
+            format!("API response isn't JSON: {e}"),
         )
     })?;
     let usage = parse_usage(&v);
@@ -181,12 +181,13 @@ pub fn parse_success(body: &str) -> Result<(String, Usage), (ProviderError, Stri
     {
         return Err((
             ProviderError::BadResponse,
-            format!("запрос заблокирован: {block}"),
+            format!("request blocked: {block}"),
         ));
     }
-    let cand = v
-        .pointer("/candidates/0")
-        .ok_or((ProviderError::BadResponse, "в ответе нет candidates".into()))?;
+    let cand = v.pointer("/candidates/0").ok_or((
+        ProviderError::BadResponse,
+        "no candidates in the response".into(),
+    ))?;
     let finish = cand
         .get("finishReason")
         .and_then(Value::as_str)
@@ -205,13 +206,13 @@ pub fn parse_success(body: &str) -> Result<(String, Usage), (ProviderError, Stri
     match finish {
         "MAX_TOKENS" => Err((
             ProviderError::BadResponse,
-            "ответ обрезан (MAX_TOKENS)".into(),
+            "response truncated (MAX_TOKENS)".into(),
         )),
         "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII" => Err((
             ProviderError::BadResponse,
-            format!("ответ остановлен фильтром ({finish})"),
+            format!("response stopped by a filter ({finish})"),
         )),
-        _ if text.trim().is_empty() => Err((ProviderError::BadResponse, "пустой ответ".into())),
+        _ if text.trim().is_empty() => Err((ProviderError::BadResponse, "empty response".into())),
         _ => Ok((text, usage)),
     }
 }

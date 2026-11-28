@@ -130,7 +130,15 @@ fn invariants_hold_on_random_transcripts() {
         } else {
             Vec::new()
         };
-        let (out, _) = choose_clips(cands, &words, duration, span, count, &p);
+        let (out, _) = choose_clips(
+            cands,
+            &words,
+            duration,
+            span,
+            count,
+            &p,
+            crate::i18n::Lang::Ru,
+        );
         let errs = check_invariants(&out.clips, &words, duration, span);
         assert!(
             errs.is_empty(),

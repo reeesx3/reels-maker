@@ -29,10 +29,6 @@ pub use edit::*;
 
 type CmdResult<T> = Result<T, String>;
 
-fn not_implemented<T>(stage: &str) -> CmdResult<T> {
-    Err(format!("not implemented (stage {stage})"))
-}
-
 /// Сведения о железе. По умолчанию — кэш или результат идущего фонового определения;
 /// `refresh: true` — проверить заново (секунды: пробное кодирование энкодерами).
 #[tauri::command]
@@ -40,7 +36,9 @@ pub async fn get_hw_info(
     hw: State<'_, Arc<HwService>>,
     refresh: Option<bool>,
 ) -> CmdResult<HwInfo> {
-    Ok(hw.get(refresh.unwrap_or(false)).await)
+    let mut info = hw.get(refresh.unwrap_or(false)).await;
+    info.model_reason = crate::hw::model::reason_for(&info, crate::i18n::ui_lang());
+    Ok(info)
 }
 
 /// Окно «О программе»: версии, лицензии, ссылки на исходники.
@@ -48,7 +46,12 @@ pub async fn get_hw_info(
 pub fn get_about(app: AppHandle, sidecars: State<'_, Sidecars>) -> CmdResult<AboutInfo> {
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let version = app.package_info().version.to_string();
-    Ok(crate::about::about(version, &resource_dir, &sidecars))
+    Ok(crate::about::about(
+        version,
+        &resource_dir,
+        &sidecars,
+        crate::i18n::ui_lang(),
+    ))
 }
 
 /// Только debug-сборка: метаданные файла через ffprobe (dev-панель). В пайплайне probe
@@ -67,12 +70,18 @@ pub async fn probe_file(
 // Этап 2: задачи и пайплайн. Команды async: Tauri выполняет синхронные команды в
 // главном потоке, а здесь есть файловые операции.
 
+/// Новая задача. Язык текстов задачи и режим распознавания фиксируются здесь — из
+/// языка интерфейса и настроек (фронтенд их не передаёт): «Продолжить» и «Повторить»
+/// пойдут тем же путём и на том же языке, даже если настройки потом поменяют.
 #[tauri::command]
 pub async fn create_job(
     jobs: State<'_, JobManager>,
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
     path: String,
-    options: JobOptions,
+    mut options: JobOptions,
 ) -> CmdResult<JobState> {
+    options.ui_language = crate::i18n::ui_lang();
+    options.transcription = store.get().transcription.mode;
     jobs.create_job(&path, options)
 }
 
@@ -117,29 +126,26 @@ pub async fn job_dir(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<S
     jobs.job_dir(&job_id).map(|p| p.display().to_string())
 }
 
-// Этап 3: модели whisper.
+// Модели whisper (этап 3; загрузка, отмена и удаление — постоянные с этапа 10).
 
 fn model_spec(model_id: &str) -> CmdResult<&'static ModelSpec> {
     crate::models::spec(model_id)
-        .ok_or_else(|| ModelError::UnknownModel(model_id.into()).to_string())
+        .ok_or_else(|| ModelError::UnknownModel(model_id.into()).message(crate::i18n::ui_lang()))
 }
 
-/// Модель, которую возьмёт этап `transcribe`: рекомендованная по железу или
-/// `REELS_WHISPER_MODEL`.
-async fn chosen_model(hw: &HwService) -> String {
-    crate::models::choose_model(&hw.get(false).await.recommended_model)
-        .id
-        .to_owned()
+/// Рекомендованная по железу модель.
+async fn recommended_model(hw: &HwService) -> String {
+    hw.get(false).await.recommended_model
 }
 
-/// Модели из таблицы: установлена ли, размер; `recommended` — та, которую возьмёт
-/// распознавание (по железу или `REELS_WHISPER_MODEL`).
+/// Модели из таблицы: установлена ли, размер, рекомендована по железу, её возьмёт следующая
+/// задача, выбрана в настройках, нужна идущей задаче, идёт ли загрузка.
 #[tauri::command]
 pub async fn list_models(
     models: State<'_, Arc<ModelManager>>,
     hw: State<'_, Arc<HwService>>,
 ) -> CmdResult<Vec<ModelInfo>> {
-    let recommended = chosen_model(&hw).await;
+    let recommended = recommended_model(&hw).await;
     Ok(models.list(&recommended))
 }
 
@@ -156,70 +162,52 @@ pub async fn import_model(
     models
         .import(spec, std::path::Path::new(&path))
         .await
-        .map_err(|e| e.to_string())?;
-    let recommended = chosen_model(&hw).await;
+        .map_err(|e| e.message(crate::i18n::ui_lang()))?;
+    let recommended = recommended_model(&hw).await;
     Ok(models.info(spec, &recommended))
 }
 
-/// Событие `model://progress` (только debug: загрузка из dev-панели).
-#[cfg(debug_assertions)]
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelProgress {
-    model_id: String,
-    /// `"waiting"`, `"download"`, `"verify"`.
-    phase: &'static str,
-    done: u64,
-    total: u64,
-}
-
-/// Только debug: скачать модель (dev-панель). Прогресс — событие `model://progress`.
-#[cfg(debug_assertions)]
+/// Скачать модель (мастер, настройки). Общая загрузка: если модель уже качается (в том
+/// числе задачей), ждём ту же. Ход — событие `model://progress` (всех загрузок).
+/// Отмена — `cancel_model_download`.
 #[tauri::command]
 pub async fn download_model(
-    app: AppHandle,
     models: State<'_, Arc<ModelManager>>,
     hw: State<'_, Arc<HwService>>,
     model_id: String,
 ) -> CmdResult<ModelInfo> {
-    use crate::models::{DownloadEvent, DownloadOptions, EnsureEvent};
-    use tauri::Emitter;
-
     let spec = model_spec(&model_id)?;
-    let emit = |phase: &'static str, done: u64, total: u64| {
-        let _ = app.emit(
-            "model://progress",
-            ModelProgress {
-                model_id: model_id.clone(),
-                phase,
-                done,
-                total,
-            },
-        );
-    };
-    let on_event = |e: EnsureEvent| match e {
-        EnsureEvent::Waiting => emit("waiting", 0, spec.size),
-        EnsureEvent::Download(DownloadEvent::Progress { done, total }) => {
-            emit("download", done, total)
-        }
-        EnsureEvent::Verifying { done, total } => emit("verify", done, total),
-        EnsureEvent::Download(_) => {}
-    };
-    let opts = DownloadOptions::new(crate::sidecar::CancellationToken::new());
+    let models = models.inner().clone();
+    // Свой токен этого вызова никто не отменяет: загрузку останавливает явная отмена.
+    let never = crate::sidecar::CancellationToken::new();
     models
-        .ensure(spec, &opts, &on_event)
+        .ensure_shared(spec, &never, &|_| {})
         .await
-        .map_err(|e| e.to_string())?;
-    let recommended = chosen_model(&hw).await;
+        .map_err(|e| e.message(crate::i18n::ui_lang()))?;
+    let recommended = recommended_model(&hw).await;
     Ok(models.info(spec, &recommended))
 }
 
-/// Только debug: удалить модель (файл, отметку о хэше, недокачанный `.part`).
-#[cfg(debug_assertions)]
+/// Отменить загрузку модели; `.part` остаётся для докачки. Модель нужна идущей задаче —
+/// отказ.
+#[tauri::command]
+pub async fn cancel_model_download(
+    models: State<'_, Arc<ModelManager>>,
+    model_id: String,
+) -> CmdResult<()> {
+    let spec = model_spec(&model_id)?;
+    models.cancel_download(spec)
+}
+
+/// Удалить модель (файл, отметку о хэше, недокачанный `.part`). Нельзя, пока модель нужна
+/// идущей задаче или скачивается.
 #[tauri::command]
 pub async fn delete_model(models: State<'_, Arc<ModelManager>>, model_id: String) -> CmdResult<()> {
     let spec = model_spec(&model_id)?;
-    models.delete(spec).await.map_err(|e| e.to_string())
+    models
+        .delete(spec)
+        .await
+        .map_err(|e| e.message(crate::i18n::ui_lang()))
 }
 
 /// Состояние выбора GPU для dev-панели.
@@ -246,13 +234,14 @@ pub struct WhisperGpuInfo {
 #[tauri::command]
 pub async fn whisper_gpu_info(
     hw: State<'_, Arc<HwService>>,
+    models: State<'_, Arc<ModelManager>>,
     gpu_state: State<'_, GpuStateStore>,
 ) -> CmdResult<WhisperGpuInfo> {
     use crate::pipeline::transcribe::TranscribeDeps;
     use crate::pipeline::transcribe::backend::{self, Backend};
 
     let info = hw.get(false).await;
-    let spec = crate::models::choose_model(&info.recommended_model);
+    let spec = models.choose(&info.recommended_model);
     let key = backend::record_key(&hw.cache_key(&info), spec.id);
     let record = gpu_state.raw();
     let applies = record.as_ref().is_some_and(|r| r.key == key);
@@ -265,11 +254,11 @@ pub async fn whisper_gpu_info(
             no_coopmat,
         } => (
             format!(
-                "Vulkan: {} (по {}){}",
+                "Vulkan: {} (by {}){}",
                 device.name,
                 matched.label(),
                 if *no_coopmat {
-                    ", без матричных ядер"
+                    ", without matrix cores"
                 } else {
                     ""
                 }
@@ -299,7 +288,7 @@ pub async fn reset_whisper_gpu(gpu_state: State<'_, GpuStateStore>) -> CmdResult
 fn read_transcript(jobs: &JobManager, job_id: &str) -> CmdResult<(std::path::PathBuf, Transcript)> {
     let dir = jobs.job_dir(job_id)?;
     let text = std::fs::read_to_string(dir.join(TRANSCRIPT_FILE))
-        .map_err(|e| format!("нет {TRANSCRIPT_FILE}: {e}"))?;
+        .map_err(|e| format!("no {TRANSCRIPT_FILE}: {e}"))?;
     let t = serde_json::from_str(&text).map_err(|e| format!("{TRANSCRIPT_FILE}: {e}"))?;
     Ok((dir, t))
 }
@@ -356,7 +345,7 @@ pub async fn facetrack_extract(
     let dir = jobs.job_dir(&job_id)?;
     let suffix = suffix.unwrap_or_default();
     if suffix.contains(['/', '\\', '.']) {
-        return Err("недопустимый суффикс".into());
+        return Err("invalid suffix".into());
     }
     crate::pipeline::facetrack::debug_extract(
         &sidecars,
@@ -393,7 +382,7 @@ pub async fn list_subtitle_styles(
     use crate::pipeline::subtitles::styles::{SubtitleStyleId, list, preset};
     let set = cache.fonts(&fonts.0).ok();
     let p = SubtitleParams::default();
-    let mut out: Vec<StyleOption> = list()
+    let mut out: Vec<StyleOption> = list(crate::i18n::ui_lang())
         .into_iter()
         .map(|i| StyleOption {
             id: i.id.as_str().to_owned(),
@@ -408,7 +397,7 @@ pub async fn list_subtitle_styles(
         .collect();
     out.push(StyleOption {
         id: "none".into(),
-        name: "Без субтитров".into(),
+        name: crate::i18n::common::no_subtitles(crate::i18n::ui_lang()),
         is_default: false,
         font: String::new(),
         accent: String::new(),
@@ -469,15 +458,17 @@ pub async fn ensure_proxy(
     use crate::clips::proxy::{ProxyJob, ProxyParams, ensure};
 
     let job = jobs.get_job(&job_id)?;
-    crate::jobs::store::check_source(&job)?;
+    crate::jobs::store::check_source(&job, crate::i18n::ui_lang())?;
     let dir = jobs.job_dir(&job_id)?;
-    let clips = crate::pipeline::render::read_clips(&dir).map_err(stage_msg)?;
+    let clips =
+        crate::pipeline::render::read_clips(&dir, crate::i18n::ui_lang()).map_err(stage_msg)?;
     let clip = clips
         .clips
         .iter()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| format!("Клипа {clip_id} нет в задаче"))?;
-    let source = crate::pipeline::render::read_source(&dir).map_err(stage_msg)?;
+        .ok_or_else(|| crate::i18n::common::clip_not_in_job(crate::i18n::ui_lang(), &clip_id))?;
+    let source =
+        crate::pipeline::render::read_source(&dir, crate::i18n::ui_lang()).map_err(stage_msg)?;
     let log = crate::jobs::log::JobLog::open(&dir);
     let params = ProxyParams::default();
     let source_path = std::path::PathBuf::from(&job.source_path);
@@ -561,7 +552,7 @@ pub fn recompute_track(
     params: Option<crate::pipeline::facetrack::debug::TrackParamsPatch>,
 ) -> CmdResult<crate::pipeline::facetrack::debug::TrackView> {
     if jobs.is_running() {
-        return Err("Идёт обработка — пересчёт трека после неё".into());
+        return Err("Processing is running — recompute the track after it".into());
     }
     let dir = jobs.job_dir(&job_id)?;
     crate::pipeline::facetrack::debug::recompute_track(&dir, &clip_id, &params.unwrap_or_default())
@@ -667,7 +658,7 @@ pub async fn reveal_path(jobs: State<'_, JobManager>, path: String) -> CmdResult
 pub async fn open_job_log(jobs: State<'_, JobManager>, job_id: String) -> CmdResult<()> {
     let path = jobs.job_dir(&job_id)?.join(crate::jobs::log::LOG_FILE);
     if !path.is_file() {
-        return Err("Журнал задачи не найден".into());
+        return Err(crate::i18n::jobs::job_log_missing(crate::i18n::ui_lang()));
     }
     tokio::task::spawn_blocking(move || crate::shell::open(&path))
         .await
@@ -700,15 +691,25 @@ pub async fn get_api_keys(keys: State<'_, ApiKeys>) -> CmdResult<Vec<ApiKeyStatu
 pub async fn set_api_key(
     keys: State<'_, ApiKeys>,
     llm: State<'_, LlmSettings>,
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
     provider: LlmProvider,
     key: Option<String>,
 ) -> CmdResult<()> {
     let keys = keys.inner().clone();
+    let keys_after_is_none = key.is_none();
     tokio::task::spawn_blocking(move || keys.set(provider, key.as_deref()))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
     llm.session.unblock(provider);
+    // Без ключа Groq Турбо работать не может — выключаем, согласие сохраняется.
+    if provider == LlmProvider::Groq && keys_after_is_none {
+        let _ = store.update(crate::i18n::ui_lang(), |cur| {
+            let mut s = cur.clone();
+            s.transcription.mode = crate::settings::TranscriptionMode::Local;
+            Ok(s)
+        });
+    }
     Ok(())
 }
 
@@ -724,13 +725,122 @@ pub async fn test_api_key(
 
 // Этап 10: настройки.
 
-#[tauri::command]
-pub fn get_settings() -> CmdResult<Value> {
-    not_implemented("10")
+/// Настройки + итоговые значения + подмены переменными окружения.
+fn settings_view(
+    store: &crate::settings::SettingsStore,
+    keys: &ApiKeys,
+    dirs: &crate::settings::DataDirs,
+) -> crate::settings::SettingsView {
+    use crate::settings::{Overrides, Resolved, SettingsView};
+    let settings = store.get();
+    let overrides = Overrides {
+        model: std::env::var(crate::models::MODEL_ENV)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| crate::models::spec(v).is_some()),
+        output_dir: crate::export::debug_export_dir().map(|p| p.display().to_string()),
+        data_dir: dirs
+            .overridden
+            .then(|| dirs.local_data.display().to_string()),
+        keyring_service: crate::settings::env::keyring_service_override(),
+    };
+    let default_root = crate::export::folders::known_roots()
+        .into_iter()
+        .next()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let output_dir = overrides
+        .output_dir
+        .clone()
+        .or_else(|| settings.output_dir.clone())
+        .unwrap_or(default_root);
+    SettingsView {
+        resolved: Resolved {
+            output_dir,
+            output_dir_is_default: settings.output_dir.is_none(),
+            groq_key: keys.key(LlmProvider::Groq).is_some(),
+        },
+        settings,
+        overrides,
+    }
 }
 
+/// Настройки (`SettingsView`): `settings.json` + итоговая папка роликов, ключ Groq, подмены.
 #[tauri::command]
-pub fn set_settings(settings: Value) -> CmdResult<()> {
-    let _ = settings;
-    not_implemented("10")
+pub async fn get_settings(
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
+    keys: State<'_, ApiKeys>,
+    dirs: State<'_, crate::settings::DataDirs>,
+) -> CmdResult<crate::settings::SettingsView> {
+    let (store, keys, dirs) = (
+        store.inner().clone(),
+        keys.inner().clone(),
+        dirs.inner().clone(),
+    );
+    tokio::task::spawn_blocking(move || settings_view(&store, &keys, &dirs))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Открыть папку роликов следующей задачи (из настроек); нет — создать.
+#[tauri::command]
+pub async fn open_output_dir(
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
+    keys: State<'_, ApiKeys>,
+    dirs: State<'_, crate::settings::DataDirs>,
+) -> CmdResult<()> {
+    let (store, keys, dirs) = (
+        store.inner().clone(),
+        keys.inner().clone(),
+        dirs.inner().clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let dir = std::path::PathBuf::from(settings_view(&store, &keys, &dirs).resolved.output_dir);
+        if dir.as_os_str().is_empty() {
+            return Err(crate::i18n::settings::folder_unavailable(
+                crate::i18n::ui_lang(),
+            ));
+        }
+        std::fs::create_dir_all(&dir).map_err(|e| {
+            crate::i18n::settings::folder_create_failed(crate::i18n::ui_lang(), &e.to_string())
+        })?;
+        crate::shell::open(&dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Изменить настройки патчем (часть полей). Проверка и нормализация — в Rust, отказ — на
+/// текущем языке интерфейса. Смена языка интерфейса действует сразу.
+#[tauri::command]
+pub async fn set_settings(
+    store: State<'_, Arc<crate::settings::SettingsStore>>,
+    keys: State<'_, ApiKeys>,
+    dirs: State<'_, crate::settings::DataDirs>,
+    models: State<'_, Arc<ModelManager>>,
+    patch: Value,
+) -> CmdResult<crate::settings::SettingsView> {
+    use crate::settings::app::{PatchCtx, apply_patch, now_ms};
+    let (store, keys, dirs) = (
+        store.inner().clone(),
+        keys.inner().clone(),
+        dirs.inner().clone(),
+    );
+    let models = models.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let lang = crate::i18n::ui_lang();
+        let forbidden = dirs.forbidden();
+        let ctx = PatchCtx {
+            lang,
+            groq_key: keys.key(LlmProvider::Groq).is_some(),
+            forbidden: &forbidden,
+            now_ms: now_ms(),
+        };
+        let next = store.update(lang, |cur| apply_patch(cur, &patch, &ctx))?;
+        crate::i18n::set_ui_lang(next.ui_language);
+        models.set_preference(&next.transcription.model);
+        Ok(settings_view(&store, &keys, &dirs))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

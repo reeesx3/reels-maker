@@ -73,7 +73,7 @@ pub enum DownloadError {
 impl std::fmt::Display for DownloadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Cancelled => write!(f, "отмена"),
+            Self::Cancelled => write!(f, "cancelled"),
             Self::Permanent(e) | Self::Exhausted(e) | Self::Io(e) => f.write_str(e),
         }
     }
@@ -131,7 +131,7 @@ pub async fn download(
         }
     }
     Err(DownloadError::Exhausted(format!(
-        "{} попытки: {last_error}",
+        "{} attempts: {last_error}",
         opts.attempts
     )))
 }
@@ -168,7 +168,7 @@ async fn attempt_once(
         _ = opts.cancel.cancelled() => return Err(AttemptError::Cancelled),
     };
     let mut resp = match resp {
-        Err(_) => return Err(AttemptError::Retry("нет ответа от сервера".into())),
+        Err(_) => return Err(AttemptError::Retry("no response from the server".into())),
         Ok(Err(e)) => return Err(AttemptError::Retry(describe_reqwest(&e))),
         Ok(Ok(r)) => r,
     };
@@ -180,7 +180,7 @@ async fn attempt_once(
         // Range за концом файла: локальный кусок не от этого файла — начинаем заново.
         416 => {
             let _ = std::fs::remove_file(part);
-            return Err(AttemptError::Retry("HTTP 416, начинаем заново".into()));
+            return Err(AttemptError::Retry("HTTP 416, starting over".into()));
         }
         408 | 429 => return Err(AttemptError::Retry(format!("HTTP {status}"))),
         400..=499 => return Err(AttemptError::Permanent(format!("HTTP {status}"))),
@@ -192,7 +192,7 @@ async fn attempt_once(
         && start + len != size
     {
         return Err(AttemptError::Permanent(format!(
-            "сервер отдаёт {} байт вместо {size}",
+            "the server sends {} bytes instead of {size}",
             start + len
         )));
     }
@@ -221,7 +221,7 @@ async fn attempt_once(
             Err(_) => {
                 let _ = file.flush().await;
                 return Err(AttemptError::Retry(format!(
-                    "нет данных {} с",
+                    "no data for {} s",
                     opts.idle_timeout.as_secs()
                 )));
             }
@@ -237,7 +237,7 @@ async fn attempt_once(
             drop(file);
             let _ = std::fs::remove_file(part);
             return Err(AttemptError::Permanent(format!(
-                "сервер отдаёт больше {size} байт"
+                "the server sends more than {size} bytes"
             )));
         }
         file.write_all(&chunk)
@@ -255,7 +255,7 @@ async fn attempt_once(
     on_event(DownloadEvent::Progress { done, total: size });
     if done < size {
         return Err(AttemptError::Retry(format!(
-            "соединение оборвалось на {done} из {size} байт"
+            "connection dropped at {done} of {size} bytes"
         )));
     }
     Ok(())

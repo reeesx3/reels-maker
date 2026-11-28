@@ -1,6 +1,7 @@
 //! Команды правки клипов (этап 9). Тяжёлое (разбор транскрипта, раскладка) — в
 //! `spawn_blocking`; запись `clips.json` — через [`JobManager::edit_clips`].
 
+use crate::i18n::{edit as m, ui_lang};
 use serde::Serialize;
 use tauri::State;
 
@@ -25,9 +26,8 @@ async fn blocking<T: Send + 'static>(
 
 fn read_clips(dir: &std::path::Path) -> CmdResult<ClipsFile> {
     let text = std::fs::read_to_string(dir.join(CLIPS_FILE))
-        .map_err(|_| "Нет списка клипов — сначала нужно выбрать моменты".to_owned())?;
-    serde_json::from_str(&text)
-        .map_err(|_| "Список клипов повреждён — перезапустите выбор моментов".to_owned())
+        .map_err(|_| crate::i18n::jobs::no_clips_list(ui_lang()))?;
+    serde_json::from_str(&text).map_err(|_| crate::i18n::jobs::clips_list_corrupt(ui_lang()))
 }
 
 /// Правка не должна добавить нарушений инвариантов `clips.json` (старые задачи могут уже
@@ -40,7 +40,7 @@ fn guard(before: &[String], clips: &ClipsFile) -> CmdResult<()> {
     if new.is_empty() {
         Ok(())
     } else {
-        Err(format!("Правка нарушает список клипов: {}", new.join("; ")))
+        Err(m::edit_breaks_list(ui_lang(), &new.join("; ")))
     }
 }
 
@@ -49,7 +49,7 @@ fn find<'a>(clips: &'a mut ClipsFile, clip_id: &str) -> CmdResult<&'a mut Clip> 
         .clips
         .iter_mut()
         .find(|c| c.id == clip_id)
-        .ok_or_else(|| format!("Клипа {clip_id} нет в задаче"))
+        .ok_or_else(|| crate::i18n::common::clip_not_in_job(ui_lang(), clip_id))
 }
 
 /// Транскрипт задачи (панель «Добавить клип»; постоянная с этапа 9).
@@ -125,7 +125,7 @@ pub async fn snap_clip_bounds(
             &lim,
             &data.params,
         )
-        .ok_or("В транскрипте нет слов")?;
+        .ok_or_else(|| m::transcript_empty(ui_lang()))?;
         let overlaps = bounds::overlaps(snapped.start, snapped.end, &clip.id, &clips.clips)
             .into_iter()
             .map(|(id, sec)| Overlap {
@@ -333,10 +333,10 @@ pub async fn ensure_proxy_range(
 ) -> CmdResult<RangePreview> {
     use crate::clips::proxy::{ProxyJob, ProxyParams, ensure};
     if !(start.is_finite() && end.is_finite() && end > start) {
-        return Err("Неверный кусок".into());
+        return Err(m::bad_range(ui_lang()));
     }
     let job = jobs.get_job(&job_id)?;
-    crate::jobs::store::check_source(&job)?;
+    crate::jobs::store::check_source(&job, crate::i18n::ui_lang())?;
     let dir = jobs.job_dir(&job_id)?;
     let data = cache.job_data(&dir)?;
     let log = crate::jobs::log::JobLog::open(&dir);

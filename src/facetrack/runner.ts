@@ -26,6 +26,7 @@ import {
   type FacetrackRequest,
   type FrameRef,
 } from "../lib/ipc";
+import { t } from "../lib/strings";
 import { loadImage } from "./detector";
 import type { FaceBox } from "./models";
 import { createPool, type Pool, type Slot } from "./pool";
@@ -59,7 +60,7 @@ let pumping = false;
 let pool: Promise<Pool> | null = null;
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : String(err));
-const isStale = (err: unknown) => errorText(err).includes("Устаревший запуск");
+const isStale = (err: unknown) => errorText(err).includes("Stale framing run");
 const round = (v: number) => Math.round(v * 10000) / 10000;
 const roundBox = (b: FaceBox): FaceBox => ({
   x: round(b.x),
@@ -74,7 +75,7 @@ function getPool(): Promise<Pool> {
     pool = createPool(MODEL, MIN_SCORE, USE_WORKER, WORKER_DELEGATE).then(
       (p) => {
         console.info(
-          "[facetrack] детекторы:",
+          "[facetrack] detectors:",
           p.slots.map((x) => `${x.name} ${x.delegate}`).join(", "),
           p.notes.join("; "),
         );
@@ -135,7 +136,7 @@ async function processClip(r: Run, clip: FacetrackClipRequest) {
       r.runId,
       clip.clipId,
       0,
-      `модуль распознавания лиц не загрузился (${errorText(err)})`,
+      t.facetrack.loadFailed(errorText(err)),
     ).catch(() => undefined);
     return;
   }
@@ -179,7 +180,7 @@ async function processClip(r: Run, clip: FacetrackClipRequest) {
           const main = slots[0];
           results[i] = img && main ? (await main.detect(img)).map(roundBox) : [];
         } else {
-          failure = `ошибка распознавания лиц (${errorText(err)})`;
+          failure = t.facetrack.detectFailed(errorText(err));
           return mine;
         }
       }
@@ -198,7 +199,7 @@ async function processClip(r: Run, clip: FacetrackClipRequest) {
   const t0 = performance.now();
   const counts = await Promise.all(slots.map(lane));
   console.info(
-    `[facetrack] ${clip.clipId}: ${n} кадров за ${(performance.now() - t0).toFixed(0)} мс, ` +
+    `[facetrack] ${clip.clipId}: ${n} frames in ${(performance.now() - t0).toFixed(0)} ms, ` +
       slots.map((x, k) => `${x.name} ${counts[k]}`).join(", "),
   );
   if (r.stopped) return;

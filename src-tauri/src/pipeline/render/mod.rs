@@ -36,16 +36,15 @@ use pool::{ClipJob, ClipProgress, run_pool};
 use report::{ClipReport, ClipStatus, OUT_DIR, REPORT_FILE, REPORT_SCHEMA_VERSION, RenderReport};
 
 use crate::hw::HwProvider;
+use crate::i18n::{Lang, render as m};
 use crate::jobs::fsio::write_output;
 use crate::jobs::model::{FailureCode, Stage};
 use crate::jobs::stages::{StageCtx, StageError, StageFuture, StageRunner};
 use crate::pipeline::highlights::select::{CLIPS_FILE, ClipsFile};
 use crate::pipeline::probe::{SOURCE_FILE, SourceInfo, probe_with_cancel};
 use crate::pipeline::subtitles::SUBS_DIR;
-use crate::pipeline::subtitles::fonts::{FONTS_MISSING, missing_fonts};
+use crate::pipeline::subtitles::fonts::missing_fonts;
 use crate::sidecar::{CancellationToken, RunOptions, Sidecar, Sidecars};
-
-pub const NO_CLIPS_DONE: &str = "Не удалось сделать ни одного ролика. Подробности — в job.log";
 
 /// Только debug (и тесты): подмены для проверки отката и частичного успеха.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -134,37 +133,34 @@ impl ClipJob for PoolJob {
     }
 }
 
-pub(crate) fn read_clips(dir: &Path) -> Result<ClipsFile, StageError> {
+pub(crate) fn read_clips(dir: &Path, l: Lang) -> Result<ClipsFile, StageError> {
     let text = std::fs::read_to_string(dir.join(CLIPS_FILE)).map_err(|e| {
         StageError::with_detail(
-            "Нет списка клипов — сначала нужно выбрать моменты",
+            crate::i18n::jobs::no_clips_list(l),
             format!("{CLIPS_FILE}: {e}"),
         )
     })?;
     let clips: ClipsFile = serde_json::from_str(&text).map_err(|e| {
         StageError::with_detail(
-            "Список клипов повреждён — перезапустите выбор моментов",
+            crate::i18n::jobs::clips_list_corrupt(l),
             format!("{CLIPS_FILE}: {e}"),
         )
     })?;
     if clips.clips.is_empty() {
-        return Err(StageError::failed("Список клипов пуст — рендерить нечего"));
+        return Err(StageError::failed(m::clips_list_empty(l)));
     }
     Ok(clips)
 }
 
-pub(crate) fn read_source(dir: &Path) -> Result<SourceInfo, StageError> {
+pub(crate) fn read_source(dir: &Path, l: Lang) -> Result<SourceInfo, StageError> {
     let text = std::fs::read_to_string(dir.join(SOURCE_FILE)).map_err(|e| {
         StageError::with_detail(
-            "Нет сведений о видео — перезапустите обработку с начала",
+            crate::i18n::media::no_video_info(l),
             format!("{SOURCE_FILE}: {e}"),
         )
     })?;
     serde_json::from_str(&text).map_err(|e| {
-        StageError::with_detail(
-            "Сведения о видео повреждены — перезапустите обработку с начала",
-            format!("{SOURCE_FILE}: {e}"),
-        )
+        StageError::with_detail(m::video_info_corrupt(l), format!("{SOURCE_FILE}: {e}"))
     })
 }
 
@@ -206,31 +202,30 @@ impl RenderStage {
         let log = |t: &str| ctx.log.write(Some(Stage::Render), t);
         let deps = &self.deps;
         let p = &deps.params;
-        ctx.progress.report(0.0, Some("Подготовка"));
+        let l = ctx.lang();
+        ctx.progress.report(0.0, Some(&m::preparing(l)));
 
-        let clips = read_clips(&ctx.dir)?;
-        let mut source = read_source(&ctx.dir)?;
+        let clips = read_clips(&ctx.dir, l)?;
+        let mut source = read_source(&ctx.dir, ctx.lang())?;
         let source_path = PathBuf::from(&ctx.job.source_path);
         if source.lacks_render_fields() {
             // source.json задачи до этапа 6: цвет и частоты дробью — коротким ffprobe.
             match probe_with_cancel(&ctx.sidecars, &source_path, Some(ctx.cancel.clone())).await {
                 Ok(fresh) => {
                     source.merge_render_fields(&fresh);
-                    log("source.json без сведений о цвете — прочитаны ffprobe");
+                    log("source.json has no color info — read with ffprobe");
                 }
                 Err(e) if ctx.cancel.is_cancelled() => {
                     let _ = e;
                     return Err(StageError::Cancelled);
                 }
                 Err(e) => log(&format!(
-                    "ffprobe для сведений о цвете не удался ({e}) — считаем видео SDR"
+                    "ffprobe for color info failed ({e}) — treating the video as SDR"
                 )),
             }
         }
         if source.audio.is_none() {
-            return Err(StageError::failed(
-                "В видео нет звуковой дорожки — ролики со звуком сделать нельзя",
-            ));
+            return Err(StageError::failed(m::no_audio_track(l)));
         }
 
         let subs = ctx.dir.join(SUBS_DIR);
@@ -241,11 +236,8 @@ impl RenderStage {
             let with_subs = crate::clips::normalize::effective_style(c, job_style).is_some();
             if with_subs && !ass.is_file() {
                 return Err(StageError::with_detail(
-                    format!(
-                        "Нет субтитров для клипа {} — перезапустите обработку с этапа субтитров",
-                        c.id
-                    ),
-                    format!("нет файла {}", ass.display()),
+                    m::no_subs_for_clip(l, &c.id),
+                    format!("no file {}", ass.display()),
                 ));
             }
             specs.push(ClipSpec {
@@ -259,8 +251,12 @@ impl RenderStage {
         let missing = missing_fonts(&deps.fonts_dir);
         if !missing.is_empty() {
             return Err(StageError::with_detail(
-                FONTS_MISSING,
-                format!("нет в {}: {}", deps.fonts_dir.display(), missing.join(", ")),
+                m::fonts_missing(l),
+                format!(
+                    "missing in {}: {}",
+                    deps.fonts_dir.display(),
+                    missing.join(", ")
+                ),
             ));
         }
 
@@ -276,7 +272,8 @@ impl RenderStage {
         let frame = plan_frame(&source);
         let ids: Vec<String> = specs.iter().map(|c| c.id.clone()).collect();
         let starts: Vec<f64> = clips.clips.iter().map(|c| c.start).collect();
-        let crops = crate::pipeline::facetrack::crops_for_render(&ctx.dir, &ids, &starts, &frame);
+        let crops =
+            crate::pipeline::facetrack::crops_for_render(&ctx.dir, &ids, &starts, &frame, l);
         for ((spec, plan), clip) in specs.iter_mut().zip(crops.plans).zip(&clips.clips) {
             spec.crop = crate::clips::crop::plan_for_clip(plan, clip, ctx.job.options.crop, &frame);
         }
@@ -290,33 +287,27 @@ impl RenderStage {
         let hdr = source.color.as_ref().and_then(|c| c.hdr);
         let mapper = caps.tone_mapper();
         if hdr.is_some() && mapper == ToneMapper::Unavailable {
-            warnings.push(
-                "Видео в HDR, а перевести его в обычный цвет нечем — цвета могут быть бледными"
-                    .to_owned(),
-            );
+            warnings.push(m::hdr_no_tonemap(l));
         }
         warnings.extend(crops.warnings);
         if frame.upscaled(p) && specs.iter().any(|c| c.crop != CropPlan::Blur) {
-            warnings.push(format!(
-                "Исходник {}×{}: кадр 9:16 — {}×{}, ролики растянуты до {}×{} и могут быть мягкими",
+            warnings.push(m::upscaled(
+                l,
                 source.display_width,
                 source.display_height,
                 frame.crop_w,
                 frame.crop_h,
                 p.width,
-                p.height
+                p.height,
             ));
         }
         if rate.raised {
-            warnings.push(format!(
-                "Частота исходника {:.1} к/с ниже минимума платформ — кадры повторены до {}",
-                rate.source_fps, rate.rate
-            ));
+            warnings.push(m::fps_raised(l, rate.source_fps, &rate.rate.to_string()));
         }
         log(&format!(
-            "энкодер {chosen}{}, пул {parallel}, потоков libx264 на процесс {x264_threads}; \
-             кадр {}×{} → кроп {}×{} @{},{} → {}×{}; частота {} (исходник {:.3}{}{}); HDR {:?}, \
-             тонмаппинг {:?}",
+            "encoder {chosen}{}, pool {parallel}, libx264 threads per process {x264_threads}; \
+             frame {}×{} → crop {}×{} @{},{} → {}×{}; rate {} (source {:.3}{}{}); HDR {:?}, \
+             tonemapping {:?}",
             if deps.debug.encoder.is_some() {
                 " (REELS_RENDER_ENCODER)"
             } else {
@@ -332,12 +323,8 @@ impl RenderStage {
             p.height,
             rate.rate,
             rate.source_fps,
-            if rate.vfr {
-                ", переменная"
-            } else {
-                ""
-            },
-            if rate.reduced { ", снижена" } else { "" },
+            if rate.vfr { ", variable" } else { "" },
+            if rate.reduced { ", reduced" } else { "" },
             hdr,
             if hdr.is_some() { Some(mapper) } else { None },
         ));
@@ -345,7 +332,7 @@ impl RenderStage {
             log(n);
         }
         for w in &warnings {
-            log(&format!("предупреждение: {w}"));
+            log(&format!("warning: {w}"));
         }
 
         let lens: Vec<f64> = specs.iter().map(|c| c.len).collect();
@@ -354,20 +341,19 @@ impl RenderStage {
             && free < need
         {
             return Err(StageError::with_detail(
-                format!(
-                    "Не хватает места на диске {} — нужно около {} МБ, свободно {} МБ",
-                    crate::models::disk::drive_label(&ctx.dir),
-                    mb(need),
-                    mb(free)
+                m::disk_full(
+                    l,
+                    &crate::models::disk::drive_label(&ctx.dir),
+                    &mb(need),
+                    &mb(free),
                 ),
-                format!("нужно {need} байт, свободно {free}"),
+                format!("need {need} bytes, {free} free"),
             )
             .with_code(FailureCode::DiskFull));
         }
         let out_dir = ctx.dir.join(OUT_DIR);
-        std::fs::create_dir_all(&out_dir).map_err(|e| {
-            StageError::with_detail("Не удалось создать папку для роликов", e.to_string())
-        })?;
+        std::fs::create_dir_all(&out_dir)
+            .map_err(|e| StageError::with_detail(m::out_dir_failed(l), e.to_string()))?;
 
         let job = Arc::new(PoolJob {
             env: ClipEnv {
@@ -388,6 +374,7 @@ impl RenderStage {
                 x264_threads,
                 break_hw: deps.debug.break_hw,
                 fail_clip: deps.debug.fail_clip.clone(),
+                lang: l,
             },
             clips: specs,
             encoders: EncoderState::new(chosen, p.hw_failures_to_fallback, p.slot_wait),
@@ -396,8 +383,7 @@ impl RenderStage {
         let total = job.clips.len();
         ctx.progress.new_phase();
         let results = run_pool(job.clone(), lens, parallel, &ctx.cancel, |pct, done, n| {
-            ctx.progress
-                .report(pct, Some(&format!("Готово {done} из {n}")));
+            ctx.progress.report(pct, Some(&m::done_of(l, done, n)));
         })
         .await;
         if ctx.cancel.is_cancelled() {
@@ -427,13 +413,13 @@ impl RenderStage {
                     error: None,
                 },
                 Some(Err(ClipFailed::Error { message, ms, .. })) => {
-                    log(&format!("{}: ошибка: {message}", spec.id));
+                    log(&format!("{}: error: {message}", spec.id));
                     ClipReport::error(&spec.id, message, ms)
                 }
                 Some(Err(ClipFailed::Cancelled)) => return Err(StageError::Cancelled),
                 None => {
-                    log(&format!("{}: задача клипа не завершилась", spec.id));
-                    ClipReport::error(&spec.id, "Не удалось сделать ролик", 0)
+                    log(&format!("{}: clip task didn't finish", spec.id));
+                    ClipReport::error(&spec.id, m::clip_failed(l), 0)
                 }
             });
         }
@@ -446,15 +432,11 @@ impl RenderStage {
             .filter(|c| c.encoder.is_some_and(|e| e != chosen))
             .count();
         if fell_back > 0 {
-            warnings.push(format!(
-                "{fell_back} из {total} роликов сделаны на libx264: {chosen} не справился"
-            ));
+            warnings.push(m::fell_back(l, fell_back, total, &chosen.to_string()));
         }
         let failed = total - done;
         if failed > 0 {
-            warnings.push(format!(
-                "Не удалось сделать {failed} из {total} роликов — подробности в job.log"
-            ));
+            warnings.push(m::some_failed(l, failed, total));
         }
         let report = RenderReport {
             schema_version: REPORT_SCHEMA_VERSION,
@@ -467,22 +449,20 @@ impl RenderStage {
         let secs = started.elapsed().as_secs_f64();
         let media: f64 = job.clips.iter().map(|c| c.len).sum();
         log(&format!(
-            "готово {done} из {total} за {secs:.1} с ({:.1}× реального времени)",
+            "done {done} of {total} in {secs:.1} s ({:.1}× real time)",
             if secs > 0.0 { media / secs } else { 0.0 }
         ));
         if done == 0 {
-            return Err(StageError::failed(NO_CLIPS_DONE));
+            return Err(StageError::failed(m::no_clips_done(l)));
         }
-        let json = serde_json::to_vec_pretty(&report).map_err(|e| {
-            StageError::with_detail("Не удалось сохранить отчёт рендера", e.to_string())
-        })?;
-        write_output(&ctx.dir.join(OUT_DIR).join(REPORT_FILE), &json).map_err(|e| {
-            StageError::with_detail("Не удалось сохранить отчёт рендера", e.to_string())
-        })?;
+        let json = serde_json::to_vec_pretty(&report)
+            .map_err(|e| StageError::with_detail(m::report_save_failed(l), e.to_string()))?;
+        write_output(&ctx.dir.join(OUT_DIR).join(REPORT_FILE), &json)
+            .map_err(|e| StageError::with_detail(m::report_save_failed(l), e.to_string()))?;
         let msg = if failed > 0 {
-            format!("Готово {done} из {total} — {failed} не удалось")
+            m::done_of_failed(l, done, total, failed)
         } else {
-            format!("Готово {done} из {total}")
+            m::done_of(l, done, total)
         };
         ctx.progress.report(100.0, Some(&msg));
         Ok(())

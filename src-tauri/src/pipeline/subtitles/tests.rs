@@ -352,12 +352,12 @@ async fn stage_writes_every_clip_and_rerun_is_byte_identical() {
 
     let log = std::fs::read_to_string(dir.join("job.log")).unwrap();
     assert!(
-        log.contains("стиль субтитров \"default\" неизвестен — используется «Классика»"),
+        log.contains("subtitle style \"default\" is unknown — using Classic"),
         "{log}"
     );
-    assert!(log.contains("стиль: classic («Классика»)"));
-    assert!(log.contains("c01: слов 21, строк"));
-    assert!(log.contains("ужаты по ширине: достопримечательности"));
+    assert!(log.contains("style: classic (Classic)"));
+    assert!(log.contains("c01: words 21, lines"));
+    assert!(log.contains("squeezed to fit: достопримечательности"));
 
     // Время — от начала клипа: первое слово c01 начинается через 0,15 с.
     let text = String::from_utf8(first[0].clone()).unwrap();

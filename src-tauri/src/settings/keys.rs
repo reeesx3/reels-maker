@@ -23,6 +23,11 @@ use serde::{Deserialize, Serialize};
 /// Служба в хранилище учётных данных.
 pub const KEYRING_SERVICE: &str = "ReelsMaker";
 
+/// Служба хранилища с учётом `REELS_KEYRING_SERVICE`.
+pub fn service_name() -> String {
+    super::env::keyring_service_override().unwrap_or_else(|| KEYRING_SERVICE.to_owned())
+}
+
 /// Источник AI для выбора моментов.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -227,8 +232,9 @@ pub struct WindowsKeyStore {
 
 #[cfg(windows)]
 impl WindowsKeyStore {
+    /// Служба `ReelsMaker` или `REELS_KEYRING_SERVICE` (проверка «чистой установки»).
     pub fn new() -> Result<Self, KeyStoreError> {
-        Self::with_service(KEYRING_SERVICE)
+        Self::with_service(&service_name())
     }
 
     /// Другая служба (тест пишет в `ReelsMakerTest`, не трогая настоящие ключи).
@@ -286,26 +292,29 @@ impl KeyStore for WindowsKeyStore {
 fn store_error(e: &keyring_core::Error) -> KeyStoreError {
     use keyring_core::Error as E;
     let detail = match e {
-        E::PlatformFailure(p) => format!("сбой хранилища Windows: {p}"),
-        E::NoStorageAccess(p) => format!("нет доступа к хранилищу Windows: {p}"),
-        E::NoEntry => "записи нет".into(),
-        E::BadEncoding(_) | E::BadDataFormat(..) => "запись в хранилище повреждена".into(),
-        E::TooLong(name, limit) => format!("слишком длинное значение {name} (максимум {limit})"),
-        E::Invalid(what, why) => format!("неверный параметр {what}: {why}"),
-        other => format!("ошибка хранилища: {}", short_kind(other)),
+        E::PlatformFailure(p) => format!("platform failure: {p}"),
+        E::NoStorageAccess(p) => format!("no storage access: {p}"),
+        E::NoEntry => "no entry".into(),
+        E::BadEncoding(_) | E::BadDataFormat(..) => "the stored entry is damaged".into(),
+        E::TooLong(name, limit) => format!("{name} is too long (max {limit})"),
+        E::Invalid(what, why) => format!("invalid {what}: {why}"),
+        other => format!("storage error: {}", short_kind(other)),
     };
-    KeyStoreError(format!("Хранилище ключей Windows: {detail}"))
+    KeyStoreError(crate::i18n::common::key_store(
+        crate::i18n::ui_lang(),
+        &detail,
+    ))
 }
 
 #[cfg(windows)]
 fn short_kind(e: &keyring_core::Error) -> &'static str {
     use keyring_core::Error as E;
     match e {
-        E::BadStoreFormat(_) => "неверный формат хранилища",
-        E::Ambiguous(_) => "несколько подходящих записей",
-        E::NoDefaultStore => "хранилище не настроено",
-        E::NotSupportedByStore(_) => "операция не поддерживается",
-        _ => "неизвестная ошибка",
+        E::BadStoreFormat(_) => "bad store format",
+        E::Ambiguous(_) => "several matching entries",
+        E::NoDefaultStore => "no default store",
+        E::NotSupportedByStore(_) => "not supported by the store",
+        _ => "unknown error",
     }
 }
 
@@ -414,17 +423,19 @@ impl KeyStore for BrokenStore {
 pub fn validate_key(raw: &str) -> Result<SecretKey, KeyStoreError> {
     let k = raw.trim();
     if k.is_empty() {
-        return Err(KeyStoreError("Введите ключ".into()));
+        return Err(KeyStoreError(crate::i18n::common::key_enter(
+            crate::i18n::ui_lang(),
+        )));
     }
     if !k.chars().all(|c| c.is_ascii_graphic()) {
-        return Err(KeyStoreError(
-            "В ключе есть пробелы или недопустимые символы — скопируйте его целиком ещё раз".into(),
-        ));
+        return Err(KeyStoreError(crate::i18n::common::key_bad_chars(
+            crate::i18n::ui_lang(),
+        )));
     }
     if !(20..=256).contains(&k.len()) {
-        return Err(KeyStoreError(
-            "Ключ слишком короткий или длинный — скопируйте его целиком ещё раз".into(),
-        ));
+        return Err(KeyStoreError(crate::i18n::common::key_bad_length(
+            crate::i18n::ui_lang(),
+        )));
     }
     Ok(SecretKey::new(k))
 }

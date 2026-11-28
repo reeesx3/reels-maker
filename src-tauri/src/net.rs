@@ -22,7 +22,7 @@ pub fn http_client(
     if let Some(t) = read_timeout {
         b = b.read_timeout(t);
     }
-    b.build().map_err(|e| format!("HTTP-клиент: {e}"))
+    b.build().map_err(|e| format!("HTTP client: {e}"))
 }
 
 /// Ошибка reqwest с цепочкой причин (там бывает «connection refused», «certificate» и т. п.).

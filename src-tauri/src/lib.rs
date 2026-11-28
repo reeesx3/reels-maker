@@ -3,6 +3,7 @@ mod clips;
 mod commands;
 mod export;
 mod hw;
+mod i18n;
 mod jobs;
 mod models;
 mod net;
@@ -39,13 +40,14 @@ use pipeline::subtitles::SubtitleDeps;
 use pipeline::subtitles::params::SubtitleParams;
 use pipeline::transcribe::backend::{GPU_STATE_FILE, GpuStateStore};
 use pipeline::transcribe::{TranscribeDeps, WATCHDOG};
-use settings::ApiKeys;
+use settings::{ApiKeys, SettingsStore};
 use sidecar::Sidecars;
 
 /// Только для `examples/highlights_eval.rs`: выбор моментов без Tauri (оценка
 /// провайдеров, уровней размышления и версий промпта на эталонных видео).
 #[doc(hidden)]
 pub mod highlights_api {
+    pub use crate::i18n::Lang;
     pub use crate::net::user_agent;
     pub use crate::pipeline::highlights::boundaries::{sentence_end_at, sentence_start_at};
     pub use crate::pipeline::highlights::choose_clips;
@@ -62,6 +64,16 @@ pub mod highlights_api {
     pub use crate::pipeline::transcribe::Transcript;
     pub use crate::settings::ApiKeys;
     pub use crate::sidecar::CancellationToken;
+}
+
+/// Только для `examples/groq_asr_proto.rs`: прототип распознавания «Турбо» (Groq) без
+/// Tauri — формат ответа, таймкоды, пунктуация.
+#[doc(hidden)]
+pub mod groq_asr_api {
+    pub use crate::net::{describe_reqwest, http_client, user_agent};
+    pub use crate::pipeline::transcribe::Transcript;
+    pub use crate::pipeline::transcribe::words::Word;
+    pub use crate::settings::{ApiKeys, LlmProvider, redact};
 }
 
 /// Только для `examples/render_args.rs`: аргументы ffmpeg рендера без Tauri (проверка
@@ -105,6 +117,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let app_version = app.package_info().version.to_string();
 
     let local_data = app.path().app_local_data_dir()?;
+    let data_dirs = settings::DataDirs {
+        app_data: app_data.clone().unwrap_or_else(|| local_data.clone()),
+        local_data: local_data.clone(),
+        overridden: settings::env::data_dir_override().is_some(),
+    };
+    let mut override_lines = Vec::new();
+    if data_dirs.overridden {
+        override_lines.push(format!(
+            "{}={} (app data: {}; local data: {})",
+            settings::env::DATA_DIR_ENV,
+            std::env::var(settings::env::DATA_DIR_ENV).unwrap_or_default(),
+            data_dirs.app_data.display(),
+            data_dirs.local_data.display()
+        ));
+    }
+    if let Some(service) = settings::env::keyring_service_override() {
+        override_lines.push(format!("{}={service}", settings::env::KEYRING_SERVICE_ENV));
+    }
+    for l in &override_lines {
+        eprintln!("[settings] override: {l}");
+    }
     let jobs_root = local_data.join("jobs");
     let hw = Arc::new(HwService::new(
         sidecars.clone(),
@@ -119,6 +152,27 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let gpu_state = GpuStateStore::new(app_data.as_ref().map(|d| d.join(GPU_STATE_FILE)));
     let (force_gpu, break_gpu) = TranscribeDeps::debug_flags_from_env();
     let api_keys = ApiKeys::system();
+    // settings.json: первый запуск решает, показывать ли мастер (нет ни ключей, ни моделей).
+    let (settings_store, opened) = SettingsStore::open(&data_dirs.app_data, || {
+        let has_keys = api_keys
+            .status()
+            .map(|st| st.iter().any(|k| k.set))
+            .unwrap_or(false);
+        let has_models = models.list("").iter().any(|m| m.installed);
+        settings::app::initial_settings(has_keys, has_models, settings::env::windows_ui_lang())
+    });
+    eprintln!("[settings] {}: {opened:?}", settings::app::SETTINGS_FILE);
+    i18n::set_ui_lang(settings_store.get().ui_language);
+    models.set_preference(&settings_store.get().transcription.model);
+    models.set_sink({
+        let app = app.handle().clone();
+        Arc::new(move |e: models::shared::ModelEvent| {
+            if let Err(err) = app.emit("model://progress", e) {
+                eprintln!("[models] model://progress not sent: {err}");
+            }
+        })
+    });
+    let settings_store = Arc::new(settings_store);
     let llm = LlmSettings::new(
         api_keys.clone(),
         net::user_agent(&app_version),
@@ -165,6 +219,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 use_vad: true,
                 force_gpu,
                 break_gpu,
+                turbo: Some(pipeline::transcribe::groq::TurboDeps::from_env(llm.clone())),
             },
             HighlightDeps {
                 llm: llm.clone(),
@@ -188,10 +243,15 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ),
         JobHooks {
             keep_awake: Arc::new(power::SystemKeepAwake),
-            export: Some(Arc::new(export::ExportConfig::from_env)),
+            export: Some({
+                let store = settings_store.clone();
+                Arc::new(move || export::ExportConfig::resolve(store.get().output_dir.as_deref()))
+            }),
             run_info: Some(Arc::new(run_info::AppRunInfo {
                 hw: hw.clone(),
+                models: models.clone(),
                 version: app_version.clone(),
+                overrides: override_lines,
             })),
             rerender: Some(rerenderer),
             after_done: Some({
@@ -211,7 +271,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Задачи, которые шли при падении приложения, → interrupted.
     let recovered = jobs.recover_on_startup();
     if recovered > 0 {
-        eprintln!("[jobs] прервано при прошлом запуске: {recovered}");
+        eprintln!("[jobs] interrupted during the previous run: {recovered}");
     }
 
     app.manage(sidecars);
@@ -221,6 +281,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(jobs);
     app.manage(events);
     app.manage(api_keys);
+    app.manage(settings_store);
+    app.manage(data_dirs);
     app.manage(llm);
     app.manage(FontsDir(fonts_dir));
     app.manage(facetrack_hub);
@@ -256,9 +318,13 @@ macro_rules! handlers {
             commands::open_url,
             commands::open_job_log,
             commands::get_settings,
+            commands::open_output_dir,
             commands::set_settings,
             commands::list_models,
             commands::import_model,
+            commands::download_model,
+            commands::cancel_model_download,
+            commands::delete_model,
             commands::get_api_keys,
             commands::set_api_key,
             commands::test_api_key,
@@ -309,13 +375,19 @@ fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
             .await
             .is_err()
         {
-            eprintln!("[jobs] задача не остановилась за {SHUTDOWN_TIMEOUT:?}, выходим");
+            eprintln!("[jobs] the job didn't stop in {SHUTDOWN_TIMEOUT:?}, exiting");
         }
         app.exit(0);
     });
 }
 
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    // Проверка «чистой установки»: все папки программы (и профиль WebView2) — в другом месте.
+    if let Some(dir) = settings::env::data_dir_override() {
+        context.config_mut().app.app_directories_override =
+            Some(tauri::utils::config::AppDirectoriesOverride::Root(dir));
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(setup)
@@ -325,8 +397,6 @@ pub fn run() {
     let builder = builder.invoke_handler(handlers![
         commands::probe_file,
         commands::job_dir,
-        commands::download_model,
-        commands::delete_model,
         commands::whisper_gpu_info,
         commands::reset_whisper_gpu,
         commands::export_transcript_srt,
@@ -342,6 +412,6 @@ pub fn run() {
     let builder = builder.invoke_handler(handlers![]);
 
     builder
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running tauri application");
 }

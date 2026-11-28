@@ -13,7 +13,7 @@ import {
   formatFps,
   formatMb,
 } from "../lib/format";
-import { ApiKeysPanel } from "../components/ApiKeysDialog";
+import { ApiKeysPanel } from "../components/ApiKeys";
 import { getHwInfo, probeFile, type HwInfo, type SourceInfo } from "../lib/ipc";
 import { useAppStore } from "../store/app";
 import { WhisperDev } from "./WhisperDev";

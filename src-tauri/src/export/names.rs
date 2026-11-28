@@ -15,7 +15,7 @@ pub const SUFFIX_RESERVE: usize = 5;
 pub const SEPARATOR: &str = " — ";
 pub const EXT: &str = ".mp4";
 /// Имя папки, если от имени исходника ничего не осталось.
-pub const FALLBACK_FOLDER: &str = "Видео";
+pub const FALLBACK_FOLDER: &str = "Video";
 
 const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
@@ -142,7 +142,7 @@ pub fn free_name(name: &str, is_file: bool, taken: impl Fn(&str) -> bool) -> Str
     (2..)
         .map(|n| with_number(name, n, is_file))
         .find(|candidate| !taken(candidate))
-        .expect("бесконечный ряд имён")
+        .expect("infinite name series")
 }
 
 /// Ключ для сравнения имён на NTFS (без учёта регистра).

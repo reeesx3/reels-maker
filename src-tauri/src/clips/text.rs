@@ -8,6 +8,7 @@
 //!   границ, остаются; на добавленные куски берутся слова транскрипта.
 //! - [`same_as_transcript`]: правка ничего не изменила — поле `words` не нужно.
 
+use crate::i18n::{edit as m, ui_lang};
 use crate::pipeline::highlights::select::EditedWord;
 use crate::pipeline::transcribe::words::Word;
 
@@ -123,14 +124,14 @@ pub fn validate(words: &[EditedWord], start: f64, end: f64) -> Result<(), String
     let mut prev = f64::NEG_INFINITY;
     for w in words {
         if w.w.trim().is_empty() {
-            return Err("Пустое слово в тексте субтитров".into());
+            return Err(m::empty_word(ui_lang()));
         }
         let ordered = w.start.partial_cmp(&w.end) == Some(std::cmp::Ordering::Less);
         if !ordered || w.start < start - 1e-3 || w.end > end + 1e-3 {
-            return Err(format!("Слово «{}» вне клипа", w.w));
+            return Err(m::word_outside(ui_lang(), &w.w));
         }
         if w.start < prev - 1e-3 {
-            return Err("Слова субтитров идут не по порядку".into());
+            return Err(m::words_out_of_order(ui_lang()));
         }
         prev = w.start;
     }

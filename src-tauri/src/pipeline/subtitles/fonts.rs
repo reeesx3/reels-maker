@@ -14,8 +14,6 @@ pub const FONT_FILES: [&str; 3] = [
     "Inter-SemiBold.ttf",
 ];
 
-pub const FONTS_MISSING: &str = "Не найдены шрифты субтитров — переустановите программу";
-
 /// `<resource_dir>/fonts`.
 pub fn fonts_dir(resource_dir: &Path) -> PathBuf {
     strip_verbatim(resource_dir).join(FONTS_DIR)

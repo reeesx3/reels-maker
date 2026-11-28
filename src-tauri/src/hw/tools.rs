@@ -68,7 +68,7 @@ pub async fn ffmpeg_info(sidecars: &Sidecars) -> FfmpegInfo {
         }
         Ok(out) => FfmpegInfo {
             error: Some(format!(
-                "ffmpeg -version завершился с кодом {:?}: {}",
+                "ffmpeg -version exited with code {:?}: {}",
                 out.status.code(),
                 out.stderr_text().trim()
             )),
@@ -97,7 +97,7 @@ pub async fn whisper_info(sidecars: &Sidecars) -> WhisperInfo {
             version,
             // Ненулевой код без вывода — типично для ненайденной DLL (0xC0000135).
             error: Some(format!(
-                "whisper-cli --help завершился с кодом {}: {}",
+                "whisper-cli --help exited with code {}: {}",
                 out.status
                     .code()
                     .map(|c| format!("{:#X}", c as u32))

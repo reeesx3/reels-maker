@@ -7,39 +7,21 @@ import {
   type JobStatus,
   type Stage,
 } from "./ipc";
+import { plural, t } from "./strings";
 
-export const STAGE_LABELS: Record<Stage, string> = {
-  probe: "Анализ видео",
-  audio: "Извлечение звука",
-  transcribe: "Распознавание речи",
-  highlights: "Выбор лучших моментов",
-  facetrack: "Кадрирование",
-  subtitles: "Субтитры",
-  render: "Создание роликов",
-};
+/** Название этапа на языке интерфейса. */
+export const stageLabel = (s: Stage): string => t.jobs.stages[s];
 
 /** Строка копирования в папку на экране прогресса (не этап конвейера). */
-export const EXPORT_LABEL = "Копирование в папку";
+export const exportLabel = (): string => t.jobs.export;
 
 /** Этапы на экране прогресса — все. */
 export const VISIBLE_STAGES: readonly Stage[] = STAGES;
 
-export const JOB_STATUS_LABELS: Record<JobStatus, string> = {
-  idle: "Не запущена",
-  running: "Обработка",
-  done: "Готово",
-  error: "Ошибка",
-  cancelled: "Отменена",
-  interrupted: "Прервана",
-};
+export const jobStatusLabel = (s: JobStatus): string => t.jobs.status[s];
 
 /** Источник момента — без жаргона. */
-export const PROVIDER_LABELS: Record<ClipProvider, string> = {
-  gemini: "AI (Gemini)",
-  groq: "AI (Groq)",
-  heuristic: "Без AI",
-  user: "Свой",
-};
+export const providerLabel = (p: ClipProvider): string => t.jobs.providers[p];
 
 /** Есть ли хотя бы один заданный ключ AI. */
 export const anyKeySet = (keys: ApiKeyStatus[]): boolean => keys.some((k) => k.set);
@@ -70,12 +52,12 @@ export const fileStem = (path: string): string => fileName(path).replace(/\.[^.]
 
 /** 7 → «~7 с», 125 → «~2 мин 5 с». */
 export const formatEta = (sec: number): string => {
-  if (sec < 1) return "<1 с";
+  if (sec < 1) return t.jobs.etaLess1;
   const s = Math.max(0, Math.round(sec));
-  if (s < 60) return `~${s} с`;
+  if (s < 60) return t.jobs.etaSec(s);
   const m = Math.floor(s / 60);
   const rest = s % 60;
-  return rest ? `~${m} мин ${rest} с` : `~${m} мин`;
+  return rest ? t.jobs.etaMinSec(m, rest) : t.jobs.etaMin(m);
 };
 
 /** 24.3 → «0:24». */
@@ -85,10 +67,4 @@ export const formatClipLength = (sec: number): string => {
 };
 
 /** «1 ролик», «3 ролика», «5 роликов». */
-export const clipsWord = (n: number): string => {
-  const d10 = n % 10;
-  const d100 = n % 100;
-  if (d10 === 1 && d100 !== 11) return `${n} ролик`;
-  if (d10 >= 2 && d10 <= 4 && (d100 < 12 || d100 > 14)) return `${n} ролика`;
-  return `${n} роликов`;
-};
+export const clipsWord = (n: number): string => plural(n, t.jobs.clipsForms);

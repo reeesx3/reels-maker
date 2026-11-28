@@ -1,268 +1,36 @@
 /**
- * Все тексты интерфейса в одном месте. Этап 10 добавит английский: второй объект той же
- * формы (`Strings`) и выбор языка — экраны менять не придётся.
+ * Тексты интерфейса: русский (`strings/ru.ts`) и английский (`strings/en.ts`) каталоги одной
+ * формы (`Strings`). `t` — живая привязка ES-модуля: после `setLanguage` все обращения
+ * `t.x.y` видят новый язык; экраны перерисовываются по `useUiLang` (контейнер экранов в
+ * `App` перемонтируется по ключу языка).
  */
 
-/** Число и слово в нужной форме: plural(5, ["ролик", "ролика", "роликов"]) → «5 роликов». */
-export function plural(n: number, [one, few, many]: readonly [string, string, string]): string {
-  const d10 = n % 10;
-  const d100 = n % 100;
-  const word =
-    d10 === 1 && d100 !== 11 ? one : d10 >= 2 && d10 <= 4 && (d100 < 12 || d100 > 14) ? few : many;
-  return `${n} ${word}`;
+import { create } from "zustand";
+
+import { en } from "./strings/en";
+import { getLang, setCurrentLang, type Lang } from "./strings/lang";
+import { ru, type Strings } from "./strings/ru";
+
+export { getLang, locale, plural, type Lang, type PluralForms } from "./strings/lang";
+export { LANG_NAMES, RENDER_FAILED_PREFIXES, type Strings } from "./strings/ru";
+
+const catalogs: Record<Lang, Strings> = { ru, en };
+
+/** Тексты текущего языка. */
+export let t: Strings = ru;
+
+interface UiLangState {
+  lang: Lang;
 }
 
-const CLIPS: readonly [string, string, string] = ["ролик", "ролика", "роликов"];
+/** Язык интерфейса для перерисовки (компоненты подписываются на `lang`). */
+export const useUiLang = create<UiLangState>()(() => ({ lang: getLang() }));
 
-const ru = {
-  app: {
-    name: "Reels Maker",
-    tagline: "Вертикальные ролики 9:16 с субтитрами из горизонтального видео",
-    keys: "Ключи AI",
-    about: "О программе",
-    hotkeys: "Горячие клавиши",
-    back: "← На главную",
-    newVideo: "← Новое видео",
-    close: "Закрыть",
-    cancel: "Отмена",
-    loading: "Загрузка…",
-    openLog: "Открыть журнал",
-    retry: "Повторить",
-    untitled: "Без названия",
-  },
-  import: {
-    drop: "Перетащите видео сюда",
-    dropHint: (exts: string) =>
-      `${exts} · обработка начнётся сразу, ролики появятся в папке «Видео»`,
-    or: "или",
-    pick: "Выбрать файл",
-    starting: "Запуск обработки…",
-    notVideo: (name: string, exts: string) => `«${name}» — не видеофайл. Поддерживаются: ${exts}.`,
-    pickFailed: (err: string) => `Не удалось открыть диалог выбора файла: ${err}`,
-    empty: "Здесь появятся ваши задачи.",
-    emptyTime: (min: string) => `Видео на 10 минут обрабатывается примерно за ${min}.`,
-    unfinished: "Незавершённые",
-    finished: "Готовые",
-    open: "Открыть",
-    optLanguage: "Язык видео",
-    optClips: "Роликов",
-    optSubtitles: "Субтитры",
-    optCrop: "Кадр",
-    langAuto: "Определить автоматически",
-    langSearch: "Найти язык…",
-    langPinned: "Чаще всего",
-    langAll: "Все языки",
-    langNone: "Ничего не найдено",
-    fewer: "Меньше роликов",
-    more: "Больше роликов",
-    optionsHint: "Настройки запоминаются для следующего видео.",
-  },
-  styles: {
-    classic: "Классика",
-    box: "Плашка",
-    minimal: "Минимал",
-    none: "Без субтитров",
-    sample: "Пример",
-  },
-  crop: {
-    auto: "Авто (слежение за лицом)",
-    autoShort: "Авто (лицо)",
-    center: "По центру",
-    blur: "Размытый фон",
-    track: "лицо",
-    centerShort: "по центру",
-    blurShort: "размытый фон",
-  },
-  progress: {
-    title: "Обработка",
-    remaining: (eta: string) => `осталось ${eta}`,
-    totalLeft: (eta: string) => `Осталось ${eta}`,
-    approx: (eta: string) => eta,
-    took: (s: string) => s,
-    created: (when: string) => `Начата ${when}`,
-    minimize: "Можно свернуть окно — по окончании кнопка на панели задач замигает.",
-    cancel: "Отменить",
-    stopCopy: "Остановить копирование",
-    cancelling: "Отмена…",
-    cancelTitle: "Остановить обработку?",
-    cancelText: (stage: string) =>
-      `Готовые этапы сохранятся — «Продолжить» начнёт с этапа «${stage}».`,
-    cancelYes: "Остановить",
-    cancelNo: "Продолжить обработку",
-    continue: "Продолжить",
-    start: "Начать",
-    recreate: "Создать задачу заново",
-    newVideo: "Новое видео",
-    modelFile: "Указать файл модели…",
-    checkingModel: "Проверка файла модели…",
-    modelHint: (file: string, size: string) =>
-      `Нужен файл ${file} (${size}) из репозитория ggerganov/whisper.cpp на Hugging Face. Его можно скачать на другом компьютере и указать здесь — файл будет проверен.`,
-  },
-  clips: {
-    title: "Ролики",
-    openFolder: "Открыть папку",
-    copyAgain: "Скопировать снова",
-    copying: "Копирую…",
-    styleAll: "Стиль для всех",
-    styleAllTitle: (style: string) => `Сделать все ролики стилем «${style}»?`,
-    styleAllText: (n: number) => `Роликов к перерендеру: ${n}. Копии в папке обновятся сами.`,
-    styleAllNothing: "У всех роликов уже этот стиль.",
-    addClip: "＋ Добавить клип",
-    edit: "Править",
-    open: "Открыть",
-    reveal: "Показать в папке",
-    hide: "Скрыть",
-    restore: "Вернуть",
-    more: "Ещё",
-    copy: "Скопировать",
-    apply: "Применить",
-    applyAgain: "Применить снова",
-    cancelUpdate: "Отменить",
-    hidden: (n: number) => `Скрытые (${n})`,
-    hiddenToast: (title: string) => `Ролик «${title}» скрыт`,
-    allHidden: "Все ролики скрыты.",
-    allHiddenText: (n: number) => `Верните нужные из «Скрытые (${n})» или добавьте свой клип.`,
-    showHidden: "Показать скрытые",
-    statusReady: "Готов",
-    statusQueued: "В очереди",
-    statusUpdating: (pct: number) => `Обновляется… ${Math.round(pct)} %`,
-    statusPhase: {
-      queued: "В очереди",
-      frames: "Ищу кадры",
-      faces: "Ищу лицо",
-      render: "Рендер",
-      export: "Копирую",
-      done: "Готов",
-      error: "Ошибка",
-      cancelled: "Отменено",
-    },
-    statusNotApplied: "Правка не применена",
-    statusError: (why: string) => `Ошибка — ${why}`,
-    statusStale: "Копия устарела",
-    statusNoCopy: "Нет копии в папке",
-    statusNoRender: "Ролика нет",
-    errorKept: "Прежний ролик не изменился.",
-    score: (n: number) => `оценка ${n}`,
-    sourceAi: "AI",
-    sourceHeuristic: "Эвристика",
-    sourceUser: "Свой",
-    editedMark: "правка",
-    titleEdit: "Изменить заголовок",
-    titleHint: "Enter — сохранить, Esc — отмена. Копия в папке переименуется.",
-    noAi: "Повторить с AI",
-    retryRender: "Повторить рендер",
-    partial: (done: number, all: number) => `Готово ${done} из ${all} — остальные не удались.`,
-    noneDone: "Не удалось сделать ни одного ролика.",
-    notCopied: "Ролики ещё не скопированы в папку «Видео».",
-    copyToFolder: "Скопировать в папку",
-    noRender:
-      "Ролики этой задачи не найдены: задача создана старой версией программы или её файлы повреждены.",
-    remake: "Создать ролики заново",
-    reprocess: "Обработать заново",
-    log: "Журнал обработки",
-    busyOther: (name: string) =>
-      `Идёт обработка «${name}» — применить правки можно, когда она закончится.`,
-    sourceProblem: (why: string) => `${why} Готовые ролики и папка не пострадали.`,
-    retryAiTitle: "Выбрать моменты заново?",
-    retryAiText: (edited: number, own: number) =>
-      [
-        edited > 0 ? `Правки ${plural(edited, CLIPS)}` : "",
-        own > 0 ? `${edited > 0 ? " и " : ""}добавленные клипы (${own})` : "",
-      ].join("") + " будут потеряны. Моменты выберутся заново.",
-    retryAiYes: "Повторить с AI",
-    updating: (n: number) =>
-      `${n % 10 === 1 && n % 100 !== 11 ? "Обновляется" : "Обновляются"} ${plural(n, CLIPS)}`,
-    cancelAll: "Отменить все",
-  },
-  editor: {
-    play: "▶ Пуск",
-    pause: "❚❚ Пауза",
-    position: "Позиция в клипе",
-    cropFrame: "Рамка кадра",
-    view916: "9:16",
-    viewFull: "Весь кадр",
-    preparing: "Готовлю превью…",
-    previewFailed: (why: string) =>
-      `Превью не создалось: ${why}. Править можно — проверьте результат после «Применить».`,
-    approx: "Превью: кроп и субтитры приблизительно. Точный вид — после «Применить».",
-    unsaved: "есть несохранённые правки",
-    text: "Текст субтитров",
-    textHint:
-      "Клик по строке — перейти, двойной клик или Enter — править. Меняется только текст роликов, транскрипт остаётся.",
-    lineChanged: "изменено",
-    lineEdit: "Изменить строку",
-    style: "Стиль субтитров",
-    styleAsJob: "как у задачи",
-    crop: "Кадр",
-    cropHint: "Сдвинуть кадр вручную — переключите превью на «Весь кадр» и перетащите рамку.",
-    shiftScope: "Сдвиг применяется к",
-    shiftScene: (from: string, to: string) => `этой сцене (${from}–${to})`,
-    shiftClip: "всему клипу",
-    shiftReset: "Сбросить к авто",
-    shiftManual: "ручной",
-    blurNoShift:
-      "Сейчас кадр целиком на размытом фоне. Чтобы выбрать кадр вручную, включите «По центру» и перетащите рамку в «Весь кадр».",
-    trim: "Начало и конец",
-    trimInfo: (a: string, b: string, len: string) => `Начало ${a} · конец ${b} · длина ${len}`,
-    trimLegend: "серая полоса — как предложил AI; красные линии — предел ±10 с",
-    trimKeys: "[ ] — начало/конец в позицию · ← → — по словам",
-    handleStart: "Начало клипа",
-    handleEnd: "Конец клипа",
-    limit: {
-      range: "Дальше 10 с от исходного варианта двигать нельзя",
-      lengthMin: "Не короче 15 с",
-      lengthMax: "Не длиннее 60 с",
-      video: "Край видео",
-    },
-    overlap: (index: string, sec: string) =>
-      `Пересекается с роликом ${index} (${sec} с) — это не ошибка.`,
-    undo: "Отменить изменения",
-    resetAi: "Вернуть как предложил AI",
-    resetOwn: "Вернуть как при создании",
-    apply: "Применить",
-    applyHint: "Применится только к этому ролику",
-    applying: "Сохраняю…",
-    closeTitle: (index: string) => `Применить правки ролика ${index}?`,
-    closeText: "Без «Применить» ролик и копия в папке останутся прежними.",
-    closeApply: "Применить",
-    closeDiscard: "Отменить правки",
-    closeStay: "Остаться",
-    busy: (name: string) =>
-      `Идёт обработка «${name}» — «Применить» станет доступно, когда она закончится. Правки можно сделать заранее.`,
-    sourceMissing: (why: string) => `${why} Готовые ролики и папка не пострадали.`,
-  },
-  transcript: {
-    title: "Добавить свой клип",
-    search: "Найти в тексте…",
-    matches: (i: number, n: number) => (n ? `${i} из ${n}` : "нет совпадений"),
-    hint: "Клик по слову — начало, Shift+клик — конец · подчёркнуто — уже есть в роликах · длина 15–60 с.",
-    selection: (a: string, b: string, len: string) => `Начало ${a} · конец ${b} · ${len}`,
-    pick: "Выберите начало и конец клипа в тексте.",
-    tooShort: "Клип короче 15 с — выберите кусок подлиннее.",
-    tooLong: "Клип длиннее 60 с — выберите кусок покороче.",
-    titleLabel: "Заголовок",
-    add: "Добавить и сделать ролик",
-    adding: "Добавляю…",
-    note: "Номер в папке — следующий свободный. Кадр — как у задачи.",
-  },
-  help: {
-    title: "Горячие клавиши",
-    note: "Клавиши не срабатывают, пока курсор в поле ввода (кроме Esc, Ctrl+Enter и Ctrl+S).",
-    rows: [
-      ["Ctrl+O", "Выбрать файл (главный экран)"],
-      ["← ↑ → ↓ · Enter", "Выбрать ролик в сетке · открыть редактор"],
-      ["Пробел", "Пуск / пауза (выбранный ролик или превью в редакторе)"],
-      ["Delete", "Скрыть выбранный ролик"],
-      ["← →", "Редактор: к предыдущему / следующему слову"],
-      ["[ ]", "Редактор: начало / конец клипа в позицию воспроизведения"],
-      ["Ctrl+Enter · Ctrl+S", "Применить"],
-      ["Ctrl+Z", "Отменить изменения (к последнему применённому)"],
-      ["Esc", "Закрыть редактор или окно"],
-      ["? · F1", "Это окно"],
-    ] as readonly (readonly [string, string])[],
-  },
-} as const;
-
-/** Тексты текущего языка (пока только русский). */
-export const t = ru;
-export type Strings = typeof ru;
+/** Сменить язык интерфейса сразу на всех экранах. */
+export function setLanguage(l: Lang): void {
+  if (l === getLang() && t === catalogs[l]) return;
+  setCurrentLang(l);
+  t = catalogs[l];
+  document.documentElement.lang = l;
+  useUiLang.setState({ lang: l });
+}

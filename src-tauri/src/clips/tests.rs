@@ -189,7 +189,7 @@ async fn proxy_window_size_gop_and_cache() {
     assert!(
         std::fs::read_to_string(job.join("job.log"))
             .unwrap()
-            .contains("[proxy] c01: окно")
+            .contains("[proxy] c01: window")
     );
 }
 

@@ -52,8 +52,27 @@ fn sha256_of_known_data() {
 
 #[test]
 fn choose_falls_back_to_base() {
-    assert_eq!(choose_model("small").id, "small");
-    assert_eq!(choose_model("no-such-model").id, "base");
+    assert_eq!(choose_model("small", "auto").id, "small");
+    assert_eq!(choose_model("no-such-model", "auto").id, "base");
+}
+
+#[test]
+fn settings_choice_beats_hardware_recommendation() {
+    assert_eq!(choose_model("small", "base").id, "base");
+    assert_eq!(
+        choose_model("small", "large-v3-turbo-q5_0").id,
+        "large-v3-turbo-q5_0"
+    );
+    assert_eq!(choose_model("small", "bogus").id, "small");
+    let m = ModelManager::new(PathBuf::from("x"), vec![], "1");
+    assert_eq!(m.choose("small").id, "small");
+    m.set_preference("base");
+    assert_eq!(m.choose("small").id, "base");
+    let list = m.list("small");
+    let small = list.iter().find(|i| i.id == "small").unwrap();
+    let base = list.iter().find(|i| i.id == "base").unwrap();
+    assert!(small.recommended && !small.effective && !small.selected);
+    assert!(!base.recommended && base.effective && base.selected);
 }
 
 #[test]
@@ -63,13 +82,22 @@ fn error_texts() {
         need_bytes: 631_445_314,
         free_bytes: 100_000_000,
     };
+    use crate::i18n::Lang;
     assert_eq!(
-        e.to_string(),
+        e.message(Lang::Ru),
         "Не хватает места на диске C:: для модели нужно 602 МБ, свободно 95 МБ"
     );
     assert_eq!(
-        ModelError::WrongFile("small".into()).to_string(),
+        e.to_string(),
+        "Not enough space on drive C:: the model needs 602 MB, 95 MB free"
+    );
+    assert_eq!(
+        ModelError::WrongFile("small".into()).message(Lang::Ru),
         "Это не файл модели small"
+    );
+    assert_eq!(
+        ModelError::WrongFile("small".into()).message(Lang::En),
+        "This isn't the small model file"
     );
 }
 
@@ -376,7 +404,10 @@ async fn no_network_is_download_error() {
     };
     let err = m.ensure(s, &opts, &|_| {}).await.unwrap_err();
     assert!(matches!(err, ModelError::Download(_)), "{err:?}");
-    assert!(err.to_string().contains("проверьте подключение"));
+    assert!(
+        err.message(crate::i18n::Lang::Ru)
+            .contains("проверьте подключение")
+    );
 }
 
 #[tokio::test]
@@ -487,4 +518,138 @@ async fn disk_full_is_reported_before_download() {
     let err = ensure(&m, s).await.unwrap_err();
     assert!(matches!(err, ModelError::DiskFull { .. }), "{err:?}");
     assert_eq!(srv.requests.load(Ordering::SeqCst), 0);
+}
+
+// --- Общие загрузки (этап 10) ---
+
+fn sink_phases(m: &ModelManager) -> Arc<Mutex<Vec<&'static str>>> {
+    let phases = Arc::new(Mutex::new(Vec::new()));
+    let p = phases.clone();
+    m.set_sink(Arc::new(move |e: shared::ModelEvent| {
+        let mut v = p.lock().unwrap();
+        if v.last() != Some(&e.phase) {
+            v.push(e.phase);
+        }
+    }));
+    phases
+}
+
+#[tokio::test]
+async fn shared_download_is_one_request_and_job_joins_it() {
+    let tmp = TempDir::new("models-shared");
+    let srv = serve(Mode::Slow).await;
+    let m = Arc::new(manager(&tmp, &[&srv.base]));
+    let phases = sink_phases(&m);
+    let s = test_spec("shared");
+    let ui = {
+        let m = m.clone();
+        tokio::spawn(async move { m.ensure_shared(s, &CancellationToken::new(), &|_| {}).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(m.downloading(s.id));
+    assert!(m.download_state(s.id).is_some());
+    // Задача подхватывает ту же загрузку и видит её прогресс.
+    let progress = Arc::new(AtomicU32::new(0));
+    let p = progress.clone();
+    let job = m
+        .ensure_shared(s, &CancellationToken::new(), &move |e| {
+            if matches!(e, EnsureEvent::Download(DownloadEvent::Progress { .. })) {
+                p.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(ui.await.unwrap().unwrap(), job);
+    assert_eq!(
+        srv.requests.load(Ordering::SeqCst),
+        1,
+        "одна загрузка на модель"
+    );
+    assert!(progress.load(Ordering::SeqCst) > 0);
+    assert_eq!(phases.lock().unwrap().last(), Some(&"done"));
+    assert!(!m.downloading(s.id));
+    assert_eq!(std::fs::read(m.path(s)).unwrap(), content());
+}
+
+#[tokio::test]
+async fn job_cancel_leaves_ui_download_running() {
+    let tmp = TempDir::new("models-shared-cancel");
+    let srv = serve(Mode::Slow).await;
+    let m = Arc::new(manager(&tmp, &[&srv.base]));
+    let s = test_spec("shared2");
+    let ui = {
+        let m = m.clone();
+        tokio::spawn(async move { m.ensure_shared(s, &CancellationToken::new(), &|_| {}).await })
+    };
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let job_token = CancellationToken::new();
+    let t = job_token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        t.cancel();
+    });
+    let job = m.ensure_shared(s, &job_token, &|_| {}).await;
+    assert_eq!(job.unwrap_err(), ModelError::Cancelled);
+    assert!(m.downloading(s.id), "загрузка из настроек продолжается");
+    ui.await.unwrap().unwrap();
+    assert_eq!(srv.requests.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn last_participant_cancel_stops_download_and_keeps_part() {
+    let tmp = TempDir::new("models-shared-last");
+    let srv = serve(Mode::Slow).await;
+    let m = Arc::new(manager(&tmp, &[&srv.base]));
+    let phases = sink_phases(&m);
+    let s = test_spec("shared3");
+    let token = CancellationToken::new();
+    let t = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        t.cancel();
+    });
+    assert_eq!(
+        m.ensure_shared(s, &token, &|_| {}).await.unwrap_err(),
+        ModelError::Cancelled
+    );
+    for _ in 0..50 {
+        if !m.downloading(s.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!m.downloading(s.id));
+    assert!(std::fs::metadata(m.part_path(s)).unwrap().len() > 0);
+    assert_eq!(phases.lock().unwrap().last(), Some(&"cancelled"));
+}
+
+#[tokio::test]
+async fn in_use_or_downloading_model_cannot_be_deleted_or_cancelled() {
+    let tmp = TempDir::new("models-in-use");
+    let good = serve(Mode::Good).await;
+    let m = Arc::new(manager(&tmp, &[&good.base]));
+    let s = test_spec("busy");
+    m.ensure_shared(s, &CancellationToken::new(), &|_| {})
+        .await
+        .unwrap();
+    {
+        let _g = m.mark_in_use(s);
+        assert!(m.in_use(s.id) && m.info(s, "x").in_use);
+        assert!(matches!(m.delete(s).await, Err(ModelError::Busy(_))));
+        assert!(m.cancel_download(s).is_err());
+    }
+    assert!(!m.in_use(s.id));
+    m.delete(s).await.unwrap();
+
+    // Скачивается — удалить нельзя; явная отмена останавливает.
+    let slow = serve(Mode::Slow).await;
+    let m = Arc::new(manager(&TempDir::new("models-busy-dl"), &[&slow.base]));
+    let ui = {
+        let m = m.clone();
+        tokio::spawn(async move { m.ensure_shared(s, &CancellationToken::new(), &|_| {}).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(matches!(m.delete(s).await, Err(ModelError::Busy(_))));
+    m.cancel_download(s).unwrap();
+    assert_eq!(ui.await.unwrap().unwrap_err(), ModelError::Cancelled);
 }

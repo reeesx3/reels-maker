@@ -4,6 +4,7 @@
 //! ручные сдвиги): так превью при сдвиге ручек обрезки не пересчитывает трек — только
 //! смещает начало клипа. Строки субтитров — от начала клипа черновика.
 
+use crate::i18n::{edit as m, ui_lang};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -29,7 +30,7 @@ use crate::pipeline::transcribe::{TRANSCRIPT_FILE, Transcript};
 
 pub(crate) fn stage_msg(e: StageError) -> String {
     match e {
-        StageError::Cancelled => "Отменено".into(),
+        StageError::Cancelled => m::cancelled(ui_lang()),
         StageError::Failed { message, .. } => message,
     }
 }
@@ -51,10 +52,11 @@ pub struct JobData {
 impl JobData {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(dir.join(TRANSCRIPT_FILE))
-            .map_err(|_| "Нет транскрипта задачи — править клипы нельзя".to_owned())?;
-        let transcript: Transcript = serde_json::from_str(&text)
-            .map_err(|_| "Транскрипт задачи повреждён — править клипы нельзя".to_owned())?;
-        let source = crate::pipeline::render::read_source(dir).map_err(stage_msg)?;
+            .map_err(|_| m::no_transcript(ui_lang()))?;
+        let transcript: Transcript =
+            serde_json::from_str(&text).map_err(|_| m::transcript_corrupt(ui_lang()))?;
+        let source =
+            crate::pipeline::render::read_source(dir, crate::i18n::ui_lang()).map_err(stage_msg)?;
         let frame = plan_frame(&source);
         Ok(Self {
             transcript,
@@ -261,7 +263,7 @@ pub fn build(
         .iter()
         .enumerate()
         .find(|(_, c)| c.id == clip_id)
-        .ok_or_else(|| format!("Клипа {clip_id} нет в задаче"))?;
+        .ok_or_else(|| crate::i18n::common::clip_not_in_job(ui_lang(), clip_id))?;
     let frame = &data.frame;
     let duration = data.duration();
     let lim = limits(&clip.base(), duration);
@@ -406,7 +408,7 @@ pub fn draft_layout(
 ) -> Result<SubtitleLayout, String> {
     let (s, e) = (draft.start_word, draft.end_word);
     if s > e || e >= ctx.words.len() {
-        return Err("Неверные границы клипа".into());
+        return Err(m::bad_bounds(ui_lang()));
     }
     let (start, end) = pad(ctx.words, s, e, ctx.duration, ctx.params);
     let mut words = match &draft.words {
@@ -420,7 +422,7 @@ pub fn draft_layout(
     };
     if let Some(ed) = &draft.edit {
         if ed.from > ed.to || ed.to >= words.len() {
-            return Err("Строка вне клипа".into());
+            return Err(m::line_outside(ui_lang()));
         }
         let new = text::redistribute(&words[ed.from..=ed.to], &ed.text);
         words.splice(ed.from..=ed.to, new);

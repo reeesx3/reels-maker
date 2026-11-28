@@ -8,18 +8,16 @@ import { Badge, Button, Menu, ProgressBar, type Tone } from "../../ui";
 import { cx } from "../../ui/cx";
 import { cardState } from "./cardState";
 
-const SOURCE: Record<JobResultItem["provider"], string> = {
-  gemini: t.clips.sourceAi,
-  groq: t.clips.sourceAi,
-  heuristic: t.clips.sourceHeuristic,
-  user: t.clips.sourceUser,
-};
+/** Функции, а не таблицы: тексты — на текущем языке интерфейса. */
+const sourceLabel = (p: JobResultItem["provider"]): string =>
+  p === "heuristic"
+    ? t.clips.sourceHeuristic
+    : p === "user"
+      ? t.clips.sourceUser
+      : t.clips.sourceAi;
 
-const CROP: Record<string, string> = {
-  track: t.crop.track,
-  center: t.crop.centerShort,
-  blur: t.crop.blurShort,
-};
+const cropLabel = (c: string): string =>
+  c === "track" ? t.crop.track : c === "blur" ? t.crop.blurShort : t.crop.centerShort;
 
 /** Сигнал «играет этот ролик»: остальные карточки ставят свои на паузу. */
 const PLAY_EVENT = "reels:card-play";
@@ -171,10 +169,10 @@ export function ClipCard({
         <span>{formatClipLength(item.durationSec ?? item.end - item.start)}</span>
         {item.score != null && <span>· {t.clips.score(item.score)}</span>}
         <span>
-          · {SOURCE[item.provider]}
+          · {sourceLabel(item.provider)}
           {item.edited && item.origin !== "user" && `, ${t.clips.editedMark}`}
         </span>
-        {item.crop && <span>· {CROP[item.crop]}</span>}
+        {item.crop && <span>· {cropLabel(item.crop)}</span>}
         {item.sizeBytes != null && <span>· {formatBytes(item.sizeBytes)}</span>}
       </div>
 

@@ -52,12 +52,12 @@ function workerSlot(model: FaceModel, minScore: number, delegate: Delegate): Pro
   return new Promise<Slot>((resolve, reject) => {
     const timer = setTimeout(() => {
       worker.terminate();
-      reject(new Error("Worker не ответил"));
+      reject(new Error("Worker did not respond"));
     }, WORKER_INIT_MS);
     worker.onerror = (e) => {
       clearTimeout(timer);
       worker.terminate();
-      const err = new Error(`Worker: ${e.message || "ошибка загрузки"}`);
+      const err = new Error(`Worker: ${e.message || "load error"}`);
       for (const p of pending.values()) p.fail(err);
       pending.clear();
       reject(err);
@@ -105,14 +105,14 @@ export async function createPool(
 ): Promise<Pool> {
   const [main, worker] = await Promise.allSettled([
     loadDetector(model, "gpu", minScore),
-    useWorker ? workerSlot(model, minScore, workerDelegate) : Promise.reject(new Error("выключен")),
+    useWorker ? workerSlot(model, minScore, workerDelegate) : Promise.reject(new Error("disabled")),
   ]);
   if (main.status === "rejected") throw main.reason;
   const notes: string[] = [];
-  if (main.value.gpuError) notes.push(`главный поток без GPU: ${main.value.gpuError}`);
+  if (main.value.gpuError) notes.push(`main thread without GPU: ${main.value.gpuError}`);
   const slots = [mainSlot(main.value)];
   if (worker.status === "fulfilled") slots.push(worker.value);
-  else notes.push(`без Worker: ${String(worker.reason)}`);
+  else notes.push(`no Worker: ${String(worker.reason)}`);
   // Прогрев: первая детекция компилирует шейдеры GPU (~1 с) — делаем её заранее.
   const blank = document.createElement("canvas");
   blank.width = 320;
