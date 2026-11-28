@@ -270,11 +270,7 @@ pub fn key_ok(l: Lang) -> String {
 }
 
 pub fn key_invalid(l: Lang) -> String {
-    tr(
-        l,
-        "Ключ не подходит",
-        "The key doesn't work",
-    )
+    tr(l, "Ключ не подходит", "The key doesn't work")
 }
 
 pub fn key_region(l: Lang, name: &str) -> String {
