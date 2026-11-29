@@ -1410,7 +1410,8 @@ export const setSettings = (patch: SettingsPatch): Promise<SettingsView> =>
 // ---------------------------------------------------------------------------
 
 /** Проверить обновление: `null` — установлена последняя версия; ошибка — понятный текст. */
-export const checkUpdate = (): Promise<UpdateInfo | null> => invoke<UpdateInfo | null>("check_update");
+export const checkUpdate = (): Promise<UpdateInfo | null> =>
+  invoke<UpdateInfo | null>("check_update");
 
 /**
  * Скачать и поставить найденное обновление (прогресс — `update://progress`). Отказ, если
