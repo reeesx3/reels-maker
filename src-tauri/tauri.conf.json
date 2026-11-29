@@ -60,6 +60,17 @@
       "binaries/whisper/*": "bin/whisper/",
       "resources/licenses/*": "licenses/",
       "resources/fonts/*.ttf": "fonts/"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "Russian"],
+        "displayLanguageSelector": false,
+        "installerHooks": "windows/installer-hooks.nsh"
+      }
     }
   },
   "plugins": {

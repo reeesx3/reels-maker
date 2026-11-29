@@ -66,10 +66,38 @@ struct VadVersions {
 struct FfmpegVersions {
     version: String,
     branch: String,
-    source_url: String,
     build_tag: String,
-    build_scripts_url: String,
     license: String,
+    mirror: FfmpegMirror,
+}
+
+/// Своя копия сборки и исходников FFmpeg (pre-release `deps-ffmpeg-<тег>` в репозитории
+/// проекта): ссылки «О программе» не должны зависеть от того, жив ли тег BtbN (GPL, этап 11).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FfmpegMirror {
+    sources: FfmpegSources,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FfmpegSources {
+    ffmpeg: MirrorFile,
+    /// Страница релиза-хранилища: скрипты сборки BtbN и исходники всех библиотек сборки.
+    release_url: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MirrorFile {
+    url: String,
+}
+
+/// Наши патчи whisper.cpp в публичном репозитории — на теге этой версии программы.
+pub const PATCHES_URL_PREFIX: &str = "https://github.com/reeesx3/reels-maker/tree/v";
+
+fn patches_url(app_version: &str) -> String {
+    format!("{PATCHES_URL_PREFIX}{app_version}/scripts/patches")
 }
 
 #[derive(Debug, Deserialize)]
@@ -131,7 +159,7 @@ fn versions() -> Versions {
     serde_json::from_str(VERSIONS_JSON).expect("binaries/versions.json is checked by a test")
 }
 
-fn components(sidecars: &Sidecars, fonts_dir: &Path, l: Lang) -> Vec<Component> {
+fn components(sidecars: &Sidecars, fonts_dir: &Path, app_version: &str, l: Lang) -> Vec<Component> {
     let v = versions();
     let ffmpeg_found = sidecars.path(Sidecar::Ffmpeg).is_ok();
     let fonts = v.fonts.into_iter().map(|f| Component {
@@ -148,16 +176,16 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path, l: Lang) -> Vec<Component> 
             name: "FFmpeg".into(),
             version: format!("{} ({})", v.ffmpeg.version, v.ffmpeg.branch),
             license: v.ffmpeg.license.clone(),
-            source_url: v.ffmpeg.source_url,
+            source_url: v.ffmpeg.mirror.sources.ffmpeg.url,
             build: format!("BtbN FFmpeg-Builds, {}", v.ffmpeg.build_tag),
-            build_url: Some(v.ffmpeg.build_scripts_url.clone()),
+            build_url: Some(v.ffmpeg.mirror.sources.release_url.clone()),
             found: ffmpeg_found,
         },
         Component {
             name: c::x264_name(l),
             version: c::x264_version(l),
             license: "GPL-2.0-or-later".into(),
-            source_url: v.ffmpeg.build_scripts_url,
+            source_url: v.ffmpeg.mirror.sources.release_url,
             build: c::x264_build(l),
             build_url: None,
             found: ffmpeg_found,
@@ -168,7 +196,7 @@ fn components(sidecars: &Sidecars, fonts_dir: &Path, l: Lang) -> Vec<Component> 
             license: v.whisper.license,
             source_url: v.whisper.source_url,
             build: c::whisper_build(l),
-            build_url: None,
+            build_url: Some(patches_url(app_version)),
             found: sidecars.path(Sidecar::WhisperCli).is_ok(),
         },
         Component {
@@ -222,10 +250,11 @@ fn read_licenses(dir: &Path, l: Lang) -> (Vec<LicenseText>, Option<String>) {
 pub fn about(app_version: String, resource_dir: &Path, sidecars: &Sidecars, l: Lang) -> AboutInfo {
     let (licenses, licenses_error) = read_licenses(&resource_dir.join("licenses"), l);
     AboutInfo {
-        app_version,
+        app_version: app_version.clone(),
         components: components(
             sidecars,
             &crate::pipeline::subtitles::fonts::fonts_dir(resource_dir),
+            &app_version,
             l,
         ),
         licenses,
@@ -279,7 +308,7 @@ mod tests {
     #[test]
     fn fonts_in_repo_are_found() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts");
-        let list = components(&Sidecars::new(dir.join("нет")), &dir, Lang::Ru);
+        let list = components(&Sidecars::new(dir.join("нет")), &dir, "0.11.0", Lang::Ru);
         let fonts: Vec<_> = list
             .iter()
             .filter(|c| c.name.starts_with("Шрифт"))
@@ -289,6 +318,27 @@ mod tests {
         assert!(
             list.iter()
                 .any(|c| c.name.starts_with("MediaPipe") && c.license == "Apache-2.0")
+        );
+    }
+
+    /// GPL (этап 11): исходники FFmpeg и библиотек — в нашем релиз-хранилище, а не только у
+    /// BtbN; патчи whisper.cpp — в нашем репозитории на теге версии.
+    #[test]
+    fn source_links_point_to_our_mirror() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/fonts");
+        let list = components(&Sidecars::new(dir.join("x")), &dir, "0.11.0", Lang::En);
+        let ff = list.iter().find(|c| c.name == "FFmpeg").unwrap();
+        let mirror = "https://github.com/reeesx3/reels-maker/releases/download/deps-ffmpeg-";
+        assert!(ff.source_url.starts_with(mirror), "{}", ff.source_url);
+        assert!(ff.source_url.ends_with("-src.tar.xz"));
+        let release = ff.build_url.as_deref().unwrap();
+        assert!(
+            release.starts_with("https://github.com/reeesx3/reels-maker/releases/tag/deps-ffmpeg-")
+        );
+        let wh = list.iter().find(|c| c.name == "whisper.cpp").unwrap();
+        assert_eq!(
+            wh.build_url.as_deref(),
+            Some("https://github.com/reeesx3/reels-maker/tree/v0.11.0/scripts/patches")
         );
     }
 
