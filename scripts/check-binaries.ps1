@@ -112,14 +112,18 @@ Add-Result 'whisper-cli --help' ($r.Code -eq 0) "код $($r.Code)"
 if ($Model -and $Audio) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   # -ng: только CPU (на раннере GPU нет; локально проверяем тот же путь, что и откат на CPU).
-  $r = Invoke-Native $cli @('-m', $Model, '-f', $Audio, '-l', 'en', '-nt', '-ng', '-t', '4')
+  # Потоки — физические ядра, как в приложении (transcribe::cpu_threads): без OpenMP пул потоков
+  # ggml ждёт в активном цикле, и при потоках > ядер (раннер — 2 vCPU) whisper почти встаёт.
+  $cores = (Get-CimInstance Win32_Processor | Measure-Object NumberOfCores -Sum).Sum
+  if (-not $cores -or $cores -lt 1) { $cores = [Environment]::ProcessorCount }
+  $r = Invoke-Native $cli @('-m', $Model, '-f', $Audio, '-l', 'en', '-nt', '-ng', '-t', "$cores") 300
   $sw.Stop()
   $norm = { param($s) (($s.ToLowerInvariant() -replace "[^a-z ]", ' ') -replace '\s+', ' ').Trim() }
   $text = ($r.Text -split "`n" | Where-Object { $_ -notmatch '^(whisper_|ggml_|load_backend|system_info|main:|read_audio_data|\s*$)' }) -join ' '
   $ok = $r.Code -eq 0 -and (& $norm $text).Contains((& $norm $Expect))
   $backend = ($r.Text -split "`n" | Where-Object { $_ -match 'use gpu|loaded CPU backend' } | ForEach-Object { ($_ -replace '^.*(use gpu\s*=\s*\d|ggml-cpu-[a-z0-9]+\.dll).*$', '$1') }) -join ', '
-  Add-Result 'транскрипция (CPU)' $ok ("{0:N1} с; «{1}»; {2}" -f $sw.Elapsed.TotalSeconds, $text.Trim(), $backend)
-  if ($r.TimedOut) { Write-Host "whisper-cli не завершился за 120 с — снят. Последние строки:" }
+  Add-Result 'транскрипция (CPU)' $ok ("{0:N1} с, потоков {3}; «{1}»; {2}" -f $sw.Elapsed.TotalSeconds, $text.Trim(), $backend, $cores)
+  if ($r.TimedOut) { Write-Host "whisper-cli не завершился за 300 с — снят. Последние строки:" }
   if (-not $ok) { Write-Host (($r.Text -split "`n" | Select-Object -Last 40) -join "`n") }
 }
 
