@@ -126,4 +126,8 @@ foreach ($required in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSE.txt') {
 
 $sizeMb = [math]::Round(((Get-ChildItem -LiteralPath $dest -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "Готово: $wanted файлов, $sizeMb МБ в $dest"
-& (Join-Path $dest 'ffmpeg.exe') -hide_banner -version | Select-Object -First 1
+# Без «| Select-Object -First 1»: он обрывает вывод ffmpeg, и код возврата скрипта становится ненулевым.
+$ver = & (Join-Path $dest 'ffmpeg.exe') -hide_banner -version
+if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version завершился с кодом $LASTEXITCODE" }
+$ver[0]
+exit 0

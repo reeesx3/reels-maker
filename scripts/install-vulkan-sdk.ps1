@@ -56,4 +56,7 @@ if ($env:GITHUB_ENV) {
   [IO.File]::AppendAllText($env:GITHUB_ENV, "VULKAN_SDK=$target`n", $utf8)
   [IO.File]::AppendAllText($env:GITHUB_PATH, (Join-Path $target 'Bin') + "`n", $utf8)
 }
-& (Join-Path $target 'Bin\glslc.exe') --version | Select-Object -First 1
+$ver = & (Join-Path $target 'Bin\glslc.exe') --version
+if ($LASTEXITCODE -ne 0) { throw "glslc --version завершился с кодом $LASTEXITCODE" }
+$ver[0]
+exit 0
