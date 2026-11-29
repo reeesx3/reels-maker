@@ -6,7 +6,8 @@ import type { HwInfo } from "../lib/ipc";
 export type Screen = "import" | "progress" | "clips" | "settings" | "onboarding";
 
 /** Раздел экрана настроек, к которому прокрутить при открытии. */
-export type SettingsSection = "keys" | "speech" | "folder" | "defaults" | "language" | "about";
+export type SettingsSection =
+  "keys" | "speech" | "folder" | "defaults" | "language" | "updates" | "about";
 
 interface AppState {
   /** Текущий экран (без роутера). */

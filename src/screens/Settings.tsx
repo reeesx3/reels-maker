@@ -1,6 +1,6 @@
 /**
  * Экран настроек (этап 10): ключи AI, распознавание речи (режим, модель), папка роликов,
- * опции новых видео, язык интерфейса, о программе. Открывается ⚙ или Ctrl+, с любого
+ * опции новых видео, язык интерфейса, обновления (этап 11), о программе. Открывается ⚙ или Ctrl+, с любого
  * экрана; Esc или «Назад» — на прежний экран. Изменения сохраняются сразу.
  */
 import { useEffect, useState, type ReactNode } from "react";
@@ -11,7 +11,7 @@ import { HeaderTools } from "../components/HeaderTools";
 import { ModelActions } from "../components/Models";
 import { OptionsBar } from "../components/OptionsBar";
 import { useModels } from "../hooks/useModels";
-import { errorText, formatBytes } from "../lib/format";
+import { errorText, formatBytes, formatDateTime } from "../lib/format";
 import {
   getBusy,
   getHwInfo,
@@ -25,6 +25,7 @@ import {
 import { LANG_NAMES, t, type Lang } from "../lib/strings";
 import { useAppStore, type SettingsSection } from "../store/app";
 import { useSettings } from "../store/settings";
+import { checkForUpdates, useUpdate } from "../store/update";
 import { toast } from "../store/toasts";
 import { Alert, Badge, Button, Confirm, Segmented } from "../ui";
 import { cx } from "../ui/cx";
@@ -35,6 +36,7 @@ const SECTIONS: readonly SettingsSection[] = [
   "folder",
   "defaults",
   "language",
+  "updates",
   "about",
 ];
 
@@ -144,6 +146,9 @@ export function Settings() {
                       label={t.settings.sections.language}
                     />
                   </div>
+                </Section>
+                <Section id="updates">
+                  <UpdatesSection />
                 </Section>
                 <Section id="about">
                   <AboutSection />
@@ -386,6 +391,53 @@ function FolderSection() {
       {overrides.keyringService && (
         <p className="text-xs text-amber-300">{t.settings.keyring(overrides.keyringService)}</p>
       )}
+    </div>
+  );
+}
+
+/** Обновления: версия, «Проверять при запуске», «Проверить обновления» с итогом. */
+function UpdatesSection() {
+  const view = useSettings((s) => s.view)!;
+  const u = useUpdate();
+  const last = view.settings.updates.lastCheckAt;
+  const result = u.checkResult;
+  const check = async () => {
+    await checkForUpdates();
+    // lastCheckAt записал Rust — перечитать настройки.
+    await useSettings.getState().load();
+  };
+  return (
+    <div className="flex flex-col gap-3 text-sm">
+      <div className="flex items-center gap-3">
+        <span className="text-muted w-44">{t.settings.updatesVersion}</span>
+        <span className="font-semibold tabular-nums">{u.currentVersion || "—"}</span>
+      </div>
+      <label className="flex w-fit cursor-pointer items-center gap-2">
+        <input
+          type="checkbox"
+          className="accent-accent-500 size-4"
+          checked={view.settings.updates.autoCheck}
+          onChange={(e) => void save({ updates: { autoCheck: e.currentTarget.checked } })}
+        />
+        {t.settings.updatesAutoCheck}
+      </label>
+      {u.enabled ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button size="sm" disabled={u.checking} onClick={() => void check()}>
+            {u.checking ? t.settings.updatesChecking : t.settings.updatesCheck}
+          </Button>
+          <span className="text-dim text-xs">
+            {last ? t.settings.updatesLastCheck(formatDateTime(last)) : t.settings.updatesNever}
+          </span>
+        </div>
+      ) : (
+        <p className="text-dim text-xs">{t.settings.updatesDisabledDev}</p>
+      )}
+      {result?.kind === "upToDate" && <Alert tone="info">{t.settings.updatesUpToDate}</Alert>}
+      {result?.kind === "found" && (
+        <Alert tone="info">{t.settings.updatesFound(result.version)}</Alert>
+      )}
+      {result?.kind === "error" && <Alert tone="err">{result.message}</Alert>}
     </div>
   );
 }
