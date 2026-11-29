@@ -28,6 +28,7 @@ pub mod render;
 pub mod settings;
 pub mod subtitles;
 pub mod transcribe;
+pub mod update;
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

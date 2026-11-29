@@ -68,6 +68,26 @@ pub struct Defaults {
     pub crop: CropMode,
 }
 
+/// Обновления программы (этап 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Updates {
+    /// Проверять обновления при запуске (release-сборка).
+    pub auto_check: bool,
+    /// Последняя проверка — ручная или при запуске, удачная или нет (мс Unix).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_check_at: Option<u64>,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self {
+            auto_check: true,
+            last_check_at: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -78,6 +98,9 @@ pub struct Settings {
     /// `None` — `<Видео>\Reels Maker`.
     pub output_dir: Option<String>,
     pub defaults: Defaults,
+    /// Нет в файлах этапа 10 — тогда значения по умолчанию (`schemaVersion` тот же).
+    #[serde(default)]
+    pub updates: Updates,
 }
 
 impl Default for Settings {
@@ -98,6 +121,7 @@ impl Default for Settings {
                 subtitle_style: "classic".into(),
                 crop: CropMode::Auto,
             },
+            updates: Updates::default(),
         }
     }
 }
@@ -220,6 +244,18 @@ pub fn parse_lenient(v: &Value) -> (Settings, Vec<String>) {
         }),
         None => d.defaults.crop,
     };
+    let up = get(&obj, "updates")
+        .and_then(|t| t.as_object().cloned())
+        .unwrap_or_default();
+    let auto_check = match up.get("autoCheck") {
+        Some(Value::Bool(b)) => *b,
+        None => d.updates.auto_check,
+        Some(_) => {
+            note("updates.autoCheck");
+            d.updates.auto_check
+        }
+    };
+    let last_check_at = up.get("lastCheckAt").and_then(Value::as_u64);
     if obj.get("schemaVersion").and_then(Value::as_u64) != Some(SCHEMA_VERSION as u64) {
         bad.push("schemaVersion".into());
     }
@@ -238,6 +274,10 @@ pub fn parse_lenient(v: &Value) -> (Settings, Vec<String>) {
             clip_count,
             subtitle_style,
             crop,
+        },
+        updates: Updates {
+            auto_check,
+            last_check_at,
         },
     };
     // Турбо без согласия не бывает (файл правили руками).
@@ -354,6 +394,15 @@ pub fn apply_patch(cur: &Settings, patch: &Value, ctx: &PatchCtx) -> Result<Sett
                             s.defaults.crop =
                                 parse_crop(raw).ok_or_else(|| msg::invalid_crop(l, raw))?;
                         }
+                        _ => return Err(msg::unknown_setting(l, &name)),
+                    }
+                }
+            }
+            "updates" => {
+                for (k2, v2) in object(v, k, l)? {
+                    let name = format!("updates.{k2}");
+                    match k2.as_str() {
+                        "autoCheck" => s.updates.auto_check = bool_field(v2, &name, l)?,
                         _ => return Err(msg::unknown_setting(l, &name)),
                     }
                 }
@@ -504,6 +553,63 @@ mod tests {
         let (back, bad) = parse_lenient(&v);
         assert_eq!(back, s);
         assert!(bad.is_empty());
+    }
+
+    #[test]
+    fn updates_section_defaults_migration_and_patch() {
+        // По умолчанию — проверять при запуске, проверок ещё не было.
+        let d = Settings::default();
+        assert!(d.updates.auto_check);
+        assert_eq!(d.updates.last_check_at, None);
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["updates"], serde_json::json!({ "autoCheck": true }));
+
+        // Файл этапа 10 без раздела — значения по умолчанию, ничего не «исправлено».
+        let mut stage10 = serde_json::to_value(&d).unwrap();
+        stage10.as_object_mut().unwrap().remove("updates");
+        let (s, bad) = parse_lenient(&stage10);
+        assert_eq!(s.updates, Updates::default());
+        assert!(bad.is_empty(), "{bad:?}");
+        let s: Settings = serde_json::from_value(stage10).unwrap();
+        assert!(s.updates.auto_check);
+
+        // Свой раздел читается; неверный тип — по умолчанию с пометкой.
+        let mut v = serde_json::to_value(&d).unwrap();
+        v["updates"] =
+            serde_json::json!({ "autoCheck": false, "lastCheckAt": 1_790_000_000_000u64 });
+        let (s, bad) = parse_lenient(&v);
+        assert!(!s.updates.auto_check);
+        assert_eq!(s.updates.last_check_at, Some(1_790_000_000_000));
+        assert!(bad.is_empty());
+        v["updates"] = serde_json::json!({ "autoCheck": "no" });
+        let (s, bad) = parse_lenient(&v);
+        assert!(s.updates.auto_check);
+        assert_eq!(bad, vec!["updates.autoCheck".to_owned()]);
+
+        // Патч: только autoCheck; lastCheckAt ставит программа, не интерфейс.
+        let s = apply_patch(
+            &d,
+            &serde_json::json!({ "updates": { "autoCheck": false } }),
+            &ctx(false),
+        )
+        .unwrap();
+        assert!(!s.updates.auto_check);
+        assert!(
+            apply_patch(
+                &d,
+                &serde_json::json!({ "updates": { "lastCheckAt": 1 } }),
+                &ctx(false)
+            )
+            .is_err()
+        );
+        assert!(
+            apply_patch(
+                &d,
+                &serde_json::json!({ "updates": { "autoCheck": 1 } }),
+                &ctx(false)
+            )
+            .is_err()
+        );
     }
 
     #[test]

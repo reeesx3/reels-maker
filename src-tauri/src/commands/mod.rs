@@ -25,7 +25,9 @@ use crate::settings::{ApiKeyCheck, ApiKeyStatus, ApiKeys, LlmProvider};
 use crate::sidecar::Sidecars;
 
 mod edit;
+mod update;
 pub use edit::*;
+pub use update::*;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -106,9 +108,11 @@ pub async fn delete_job(jobs: State<'_, JobManager>, job_id: String) -> CmdResul
 #[tauri::command]
 pub async fn run_pipeline(
     jobs: State<'_, JobManager>,
+    updates: State<'_, Arc<crate::update::UpdateService>>,
     job_id: String,
     from_stage: Option<Stage>,
 ) -> CmdResult<()> {
+    updates.guard(crate::i18n::ui_lang())?;
     jobs.run_pipeline(&job_id, from_stage)
 }
 
@@ -174,8 +178,10 @@ pub async fn import_model(
 pub async fn download_model(
     models: State<'_, Arc<ModelManager>>,
     hw: State<'_, Arc<HwService>>,
+    updates: State<'_, Arc<crate::update::UpdateService>>,
     model_id: String,
 ) -> CmdResult<ModelInfo> {
+    updates.guard(crate::i18n::ui_lang())?;
     let spec = model_spec(&model_id)?;
     let models = models.inner().clone();
     // Свой токен этого вызова никто не отменяет: загрузку останавливает явная отмена.

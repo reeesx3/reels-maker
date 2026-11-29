@@ -1,0 +1,219 @@
+# Релиз по тегу v* → черновик релиза на GitHub (публикует человек, кнопкой «Publish»).
+#
+#   build   (windows-2022, только чтение): версия = тег → бинарники (зеркало ffmpeg, whisper.cpp из
+#           кэша main по точному ключу или сборка) → проверки бинарников → tauri build с ключом
+#           подписи обновлений → тихая установка и сверка файлов с эталоном → файлы релиза.
+#   release (ubuntu, запись): подтверждение происхождения (attestation) → черновик релиза.
+#
+# Сборка не держит прав на запись, задание релиза не запускает код сборки. Ключ подписи —
+# только в шаге tauri build. Тег пробного прогона v<версия>-ci.N даёт черновик с пометкой.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - id: version
+        name: Версия = тег
+        shell: pwsh
+        run: |
+          node scripts/bump-version.mjs --check --tag "$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $v = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Публичный ключ обновлений — не тестовый
+        shell: pwsh
+        run: |
+          $pub = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).plugins.updater.pubkey
+          $test = (Get-Content -Raw src-tauri/src/update/fixtures/test-only.minisign-pub).Trim()
+          if ($pub -eq $test) {
+            throw 'В tauri.conf.json (plugins.updater.pubkey) — тестовый ключ из src-tauri/src/update/fixtures. Нужен публичный ключ релизов.'
+          }
+
+      - name: Ключ подписи обновлений задан
+        shell: pwsh
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if ($env:HAS_KEY -ne 'true') {
+            throw 'Нет секрета TAURI_SIGNING_PRIVATE_KEY (Settings → Secrets and variables → Actions). Без него обновления не подписать.'
+          }
+
+      - name: Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - run: npm ci
+
+      - id: bin
+        uses: ./.github/actions/binaries
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          save-cache: "false" # кэш тега не виден другим тегам; греет deps.yml на main
+
+      - id: smoke
+        name: Данные для проверки транскрипции
+        shell: pwsh
+        run: |
+          $s = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ciSmoke
+          "model-key=model-$($s.model.sha256)" >> $env:GITHUB_OUTPUT
+          "model=$env:RUNNER_TEMP\smoke\$($s.model.file)" >> $env:GITHUB_OUTPUT
+
+      - name: Кэш модели base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.smoke.outputs.model }}
+          key: ${{ steps.smoke.outputs.model-key }}
+
+      - name: Модель и аудио (SHA256)
+        shell: pwsh
+        run: |
+          $s = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ciSmoke
+          $dir = Join-Path $env:RUNNER_TEMP smoke
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          foreach ($f in $s.model, $s.audio) {
+            $path = Join-Path $dir $f.file
+            if (-not (Test-Path $path) -or (Get-FileHash -Algorithm SHA256 $path).Hash -ne $f.sha256) {
+              Invoke-WebRequest -Uri $f.url -OutFile $path
+            }
+            $h = (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower()
+            if ($h -ne $f.sha256) { throw "$($f.file): SHA256 $h, ожидался $($f.sha256)" }
+          }
+
+      - name: Проверка бинарников
+        shell: powershell
+        run: |
+          $s = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ciSmoke
+          ./scripts/check-binaries.ps1 -Model "$env:RUNNER_TEMP\smoke\$($s.model.file)" `
+            -Audio "$env:RUNNER_TEMP\smoke\$($s.audio.file)" -Expect $s.audio.expect `
+            -Summary $env:GITHUB_STEP_SUMMARY
+
+      - name: Без .gitkeep в установщике
+        shell: pwsh
+        run: Remove-Item src-tauri/binaries/ffmpeg/.gitkeep, src-tauri/binaries/whisper/.gitkeep -ErrorAction SilentlyContinue
+
+      - name: tauri build (с подписью обновлений)
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          npx tauri build --config src-tauri/tauri.release.conf.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Тихая установка и сверка файлов с эталоном
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          $exe = "src-tauri/target/release/bundle/nsis/Reels Maker_${v}_x64-setup.exe"
+          $dir = Join-Path $env:RUNNER_TEMP 'install'
+          # /D — последним и без кавычек (правило NSIS).
+          $p = Start-Process -FilePath $exe -ArgumentList '/S', "/D=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Установщик завершился с кодом $($p.ExitCode)" }
+          node scripts/installer-files.mjs --list $dir | Set-Content -Encoding utf8NoBOM installed-files.txt
+          node scripts/installer-files.mjs --check $dir
+          $checkCode = $LASTEXITCODE
+          $u = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          Write-Host "Удаление: код $($u.ExitCode)"
+          if ($checkCode -ne 0) { exit 1 }
+
+      - name: Файлы релиза
+        shell: pwsh
+        run: |
+          node scripts/release-assets.mjs --tag "$env:GITHUB_REF_NAME" --repo "$env:GITHUB_REPOSITORY" --out dist-release
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Copy-Item installed-files.txt dist-release/
+          $v = '${{ steps.version.outputs.version }}'
+          $f = Get-Item "dist-release/Reels-Maker_${v}_x64-setup.exe"
+          $base = 73981998 # установщик этапа 10 (70,55 МиБ)
+          @(
+            '', '### Установщик', '',
+            "| Файл | Байт | МиБ | Δ к этапу 10 |", '| --- | ---: | ---: | ---: |',
+            ("| {0} | {1} | {2:N2} | {3:+0.00;-0.00} МиБ |" -f $f.Name, $f.Length, ($f.Length / 1MB), (($f.Length - $base) / 1MB)),
+            '', '```', (Get-Content -Raw dist-release/SHA256SUMS.txt).Trim(), '```', '',
+            "whisper.cpp из кэша: ``${{ steps.bin.outputs.whisper-cache-hit }}``, MSVC ``${{ steps.bin.outputs.msvc }}``"
+          ) | Add-Content -Encoding utf8NoBOM $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ github.ref_name }}
+          path: dist-release/
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # черновик релиза
+      id-token: write # attestation
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ github.ref_name }}
+          path: dist-release
+
+      # Для приватного репозитория attestation доступна только в GitHub Enterprise — до
+      # открытия репозитория шаг пропускается (см. сводку).
+      - name: Подтверждение происхождения (attestation)
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist-release/Reels-Maker_*_x64-setup.exe
+            dist-release/latest.json
+            dist-release/SHA256SUMS.txt
+
+      - name: Черновик релиза
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          cd dist-release
+          files=(Reels-Maker_*_x64-setup.exe Reels-Maker_*_x64-setup.exe.sig latest.json SHA256SUMS.txt)
+          title="Reels Maker $VERSION"
+          case "$TAG" in *-ci.*) title="[пробный прогон] $title ($TAG)";; esac
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -q true; then
+            gh release upload "$TAG" "${files[@]}" --clobber -R "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --title "$title" --notes-file release-notes.md -R "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${files[@]}" --draft --verify-tag --title "$title" \
+              --notes-file release-notes.md -R "$GITHUB_REPOSITORY"
+          fi
+          {
+            echo "### Черновик релиза $TAG"
+            echo
+            echo "Проверьте установщик и нажмите «Publish release» (без «Set as a pre-release»)."
+            if [ "$PRIVATE" = "true" ]; then
+              echo
+              echo "Attestation пропущена: репозиторий приватный."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

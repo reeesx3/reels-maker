@@ -15,6 +15,7 @@ mod shell;
 mod sidecar;
 #[cfg(test)]
 mod test_util;
+mod update;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,6 +65,13 @@ pub mod highlights_api {
     pub use crate::pipeline::transcribe::Transcript;
     pub use crate::settings::ApiKeys;
     pub use crate::sidecar::CancellationToken;
+}
+
+/// Только для `tests/update_live.rs`: обновление программы против локального `latest.json`.
+#[doc(hidden)]
+pub mod update_api {
+    pub use crate::i18n::Lang;
+    pub use crate::update::{Block, NOTES_EN_MARKER, UpdateService};
 }
 
 /// Только для `examples/groq_asr_proto.rs`: прототип распознавания «Турбо» (Groq) без
@@ -289,6 +297,26 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(clips::proxy::ProxyLocks::default());
     app.manage(clips::EditCache::default());
 
+    // Обновления (этап 11): тихая проверка при запуске release-сборки.
+    let updates = Arc::new(update::UpdateService::from_env());
+    if let Some(ep) = updates.debug_endpoint() {
+        eprintln!("[update] {}={ep}", update::ENDPOINT_ENV);
+    }
+    let auto_check = updates.enabled()
+        && app
+            .state::<Arc<settings::SettingsStore>>()
+            .get()
+            .updates
+            .auto_check;
+    app.manage(updates);
+    if auto_check {
+        let handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(update::AUTO_CHECK_DELAY).await;
+            commands::auto_check_update(&handle).await;
+        });
+    }
+
     // Определение железа в фоне: к моменту, когда UI спросит, оно уже идёт или готово.
     tauri::async_runtime::spawn(async move {
         hw.get(false).await;
@@ -342,6 +370,10 @@ macro_rules! handlers {
             commands::rerender_clips,
             commands::cancel_rerender,
             commands::get_busy,
+            commands::check_update,
+            commands::install_update,
+            commands::cancel_update,
+            commands::get_update_state,
             commands::ensure_proxy_range,
             $($extra),*
         ]
@@ -388,8 +420,17 @@ pub fn run() {
         context.config_mut().app.app_directories_override =
             Some(tauri::utils::config::AppDirectoriesOverride::Root(dir));
     }
+    // Свой latest.json по http (локальный сервер для проверки потока, только debug).
+    #[cfg(debug_assertions)]
+    if std::env::var(update::ENDPOINT_ENV).is_ok_and(|v| v.trim_start().starts_with("http://"))
+        && let Some(serde_json::Value::Object(o)) =
+            context.config_mut().plugins.0.get_mut("updater")
+    {
+        o.insert("dangerousInsecureTransportProtocol".into(), true.into());
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup)
         .on_window_event(on_window_event);
 

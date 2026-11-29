@@ -136,6 +136,15 @@ impl ModelManager {
         })
     }
 
+    /// Какая-нибудь идущая загрузка модели (id), например, чтобы не ставить обновление
+    /// программы посреди неё (этап 11).
+    pub fn any_downloading(&self) -> Option<String> {
+        let downloads = self.registry.downloads.lock().ok()?;
+        let mut ids: Vec<&'static str> = downloads.keys().copied().collect();
+        ids.sort_unstable();
+        ids.first().map(|s| (*s).to_owned())
+    }
+
     pub fn downloading(&self, id: &str) -> bool {
         self.registry
             .downloads
