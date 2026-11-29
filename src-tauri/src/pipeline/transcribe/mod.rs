@@ -49,8 +49,8 @@ use crate::models::{
 use crate::pipeline::audio::{AUDIO_FILE, read_source};
 use crate::sidecar::{Sidecar, SidecarError, SpawnOptions};
 use backend::{
-    BREAK_GPU_ENV, BROKEN_DEVICE_INDEX, Backend, FORCE_GPU_ENV, GPU_THREADS, GpuMode, GpuRecord,
-    GpuStateStore, cpu_threads, debug_flag, names_match, record_key,
+    BREAK_GPU_ENV, BROKEN_DEVICE_INDEX, Backend, FORCE_GPU_ENV, GpuMode, GpuRecord, GpuStateStore,
+    cpu_threads, debug_flag, gpu_threads, names_match, record_key,
 };
 use stderr::{StderrEvent, StderrSummary};
 use words::{Word, parse_whisper_json, words_from_whisper};
@@ -644,7 +644,7 @@ impl TranscribeStage {
             };
             let msg = gpu_message.clone();
             async move {
-                self.run_whisper(ctx, spec, model, &dev, GPU_THREADS, vad, duration, &msg)
+                self.run_whisper(ctx, spec, model, &dev, gpu_threads(hw), vad, duration, &msg)
                     .await
             }
         };
