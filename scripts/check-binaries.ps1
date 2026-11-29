@@ -48,18 +48,24 @@ function Add-Result([string]$name, [bool]$ok, [string]$detail) {
   Write-Host "[$mark] $name — $detail"
 }
 
-# Нативная программа с выводом в stderr: в PowerShell 5.1 при Stop это считается ошибкой.
-function Invoke-Native([string]$exe, [string[]]$arguments) {
-  $prev = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
+# Запуск нативной программы с таймаутом. stdout и stderr — во временные файлы (порядок строк
+# внутри каждого потока сохраняется), текст = stdout + stderr. При зависании процесс снимается,
+# возвращается то, что успело выйти (Code = -1, TimedOut).
+function Invoke-Native([string]$exe, [string[]]$arguments, [int]$timeoutSec = 120) {
+  $out = [IO.Path]::GetTempFileName()
+  $err = [IO.Path]::GetTempFileName()
   try {
-    # Строки stderr приходят как ErrorRecord; исходная строка — в TargetObject.
-    $out = & $exe @arguments 2>&1 | ForEach-Object {
-      if ($_ -is [Management.Automation.ErrorRecord]) { "$($_.TargetObject)" } else { "$_" }
-    }
-    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ($out -join "`n") }
+    $argLine = ($arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $p = Start-Process -FilePath $exe -ArgumentList $argLine -NoNewWindow -PassThru `
+      -RedirectStandardOutput $out -RedirectStandardError $err
+    $null = $p.Handle # без этого Start-Process -PassThru не отдаёт ExitCode
+    $timedOut = -not $p.WaitForExit($timeoutSec * 1000)
+    if ($timedOut) { try { $p.Kill() } catch {} ; [void]$p.WaitForExit(5000) }
+    $code = if ($timedOut) { -1 } else { $p.WaitForExit(); $p.ExitCode }
+    $text = (Get-Content -Raw -LiteralPath $out) + "`n" + (Get-Content -Raw -LiteralPath $err)
+    return [pscustomobject]@{ Code = $code; TimedOut = $timedOut; Text = $text.Trim() }
   } finally {
-    $ErrorActionPreference = $prev
+    Remove-Item -LiteralPath $out, $err -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -113,7 +119,8 @@ if ($Model -and $Audio) {
   $ok = $r.Code -eq 0 -and (& $norm $text).Contains((& $norm $Expect))
   $backend = ($r.Text -split "`n" | Where-Object { $_ -match 'use gpu|loaded CPU backend' } | ForEach-Object { ($_ -replace '^.*(use gpu\s*=\s*\d|ggml-cpu-[a-z0-9]+\.dll).*$', '$1') }) -join ', '
   Add-Result 'транскрипция (CPU)' $ok ("{0:N1} с; «{1}»; {2}" -f $sw.Elapsed.TotalSeconds, $text.Trim(), $backend)
-  if (-not $ok) { Write-Host $r.Text }
+  if ($r.TimedOut) { Write-Host "whisper-cli не завершился за 120 с — снят. Последние строки:" }
+  if (-not $ok) { Write-Host (($r.Text -split "`n" | Select-Object -Last 40) -join "`n") }
 }
 
 # --- отчёт ------------------------------------------------------------------
