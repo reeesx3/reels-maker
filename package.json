@@ -3,6 +3,9 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=26.13.0 <27"
+  },
   "scripts": {
     "predev": "node scripts/copy-mediapipe.mjs",
     "dev": "vite",
@@ -17,7 +20,8 @@
     "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "fmt:rust": "cargo fmt --manifest-path src-tauri/Cargo.toml",
     "fmt:rust:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm run fmt:rust:check && npm run lint:rust"
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm run fmt:rust:check && npm run lint:rust && npm run test:scripts",
+    "test:scripts": "node --test scripts/tests/"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "1.2.2",
