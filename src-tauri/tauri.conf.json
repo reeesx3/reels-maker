@@ -75,7 +75,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVBMTQ4MzY2RkIxNUNCNDYKUldSR3l4WDdab01VV2xNdzdOL29XNU9DL3VZTlFHdlh3dlJwQklxV1FoTmhQOEtFZTNvSWNiUlAK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEY3RTA2QTREQjYwMjRDM0YKUldRL1RBSzJUV3JnOTNaYzYzK25oS3BUckNjaUpKTk12a0JNUUNCOE9iSE1kYVBMSnEzK0M3UkEK",
       "endpoints": ["https://github.com/reeesx3/reels-maker/releases/latest/download/latest.json"],
       "windows": {
         "installMode": "passive"
