@@ -600,6 +600,13 @@ type ClipCrop = "center" | "track" | "blur"
   - Rust: модули `settings/` (вместо `settings.rs`), `i18n/` (каталог ru/en, сторож кириллицы для Rust и TS), `pipeline/transcribe/groq/`, `models/shared.rs`; `choose_model`: `REELS_WHISPER_MODEL` → настройка → железо.
   - Зависимости: feature `stream` у `reqwest` и `tokio-util` (`io`) — потоковая отправка multipart; features `Win32_Globalization` у `windows` (язык Windows). i18n-библиотек нет.
   - Отладка: `REELS_DATA_DIR`, `REELS_KEYRING_SERVICE` (и в release), `REELS_GROQ_ASR_FAIL`, `REELS_GROQ_ASR_PART_MB`.
+- **29.11.2026** — итоги этапа 11 (сборка и распространение):
+  - Репозиторий на GitHub `reeesx3/reels-maker` (пока приватный); история переписана на noreply-адрес автора, служебный ref Codex удалён. Релизы — там же; зависимости — pre-release `deps-ffmpeg-<тег BtbN>` (архив BtbN + исходники FFmpeg, скриптов BtbN и всех библиотек сборки).
+  - CI: `ci.yml`, `deps.yml`, `release.yml` (`windows-2022`, тег `v*` → черновик), composite `.github/actions/binaries`; Rust 1.100.0 и Node 26.13.0 закреплены; `versions.json`: `ffmpeg.mirror`, `whisper.build` (генератор, флаги, MSVC), `vulkanSdk`, `ciSmoke`.
+  - Версия — одна (`tauri.conf.json`, скрипт `bump-version.mjs`), первая — `0.11.0`; `CHANGELOG.md` (RU + EN) → текст релиза и заметки обновления.
+  - Обновление: `tauri-plugin-updater` (Rust), модуль `update/`, команды `check_update`, `install_update`, `cancel_update`, `get_update_state`, события `update://available`, `update://progress`; `settings.json` → `updates { autoCheck, lastCheckAt? }`; баннер и раздел «Обновления»; `REELS_UPDATER_ENDPOINT` (debug). Ключ подписи — minisign `F7E06A4DB6024C3F`; секреты CI `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)`.
+  - Установщик: RU / EN по языку Windows без окна выбора, WebView2 — встроенный загрузчик, хук деинсталлятора (ключи), эталон файлов `installer-files.txt`. «О программе» — ссылки на наши копии исходников.
+  - Потоки whisper на GPU — не больше логических ядер. `REELS_DATA_DIR` / `REELS_KEYRING_SERVICE` остаются в release.
 - **23.11.2026** — итоги этапа 7 (сквозной MVP):
   - Drop или выбор файла сразу создаёт задачу и запускает обработку; после `render` ролики копируются в `<Видео>\Reels Maker\<имя>\` (экспорт — не этап, `export/`); экран результатов `Results` с превью 9:16 (asset protocol, область `jobs/*/out/*.mp4`, CSP включена); диалог ключей AI `components/ApiKeysDialog` в release; история готовых задач на Import.
   - Контракты: `export.json` (= `ExportInfo`), `JobResult`; `state.json` `error.code` + `source_missing`, `source_changed`; `job://progress` + `stage: "export"`, финальные 100 % с последним текстом этапа.
