@@ -536,7 +536,9 @@ npm run tauri build
 6. Releases → черновик → скачать установщик, проверить (установка, запуск, обновление со
    старой версии).
 7. «Publish release». **Не** ставить «Set as a pre-release»: обновление берёт
-   `releases/latest/download/latest.json`, а пре-релизы не бывают «latest».
+   `releases/latest/download/latest.json`, а пре-релизы не бывают «latest». GitHub кэширует
+   перенаправление «latest» на 1–2 минуты: сразу после публикации программы ещё видят прошлую
+   версию (замер 30.11.2026 — ~1,5 мин).
 
 Если поменялся состав установщика (новый ffmpeg / whisper.cpp / шрифты / лицензии), обновите
 эталон: `node scripts/installer-files.mjs --write <папка тихой установки>` (список файлов есть в
