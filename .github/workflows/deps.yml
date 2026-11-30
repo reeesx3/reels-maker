@@ -16,7 +16,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main, stage-11-release]
+    branches: [main]
     paths:
       - src-tauri/binaries/versions.json
       - scripts/build-whisper.ps1

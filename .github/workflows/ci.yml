@@ -9,7 +9,7 @@ name: ci
 
 on:
   push:
-    branches: [main, stage-11-release]
+    branches: [main]
   pull_request:
 
 permissions:
