@@ -5,7 +5,9 @@
   в src-tauri/binaries/ffmpeg/.
 
 .DESCRIPTION
-  Версия, URL и SHA256 архива берутся из src-tauri/binaries/versions.json.
+  Версия, адреса и SHA256 архива берутся из src-tauri/binaries/versions.json.
+  Источники по порядку: своё зеркало (ffmpeg.mirror.url — pre-release deps-ffmpeg-<тег> в
+  репозитории проекта), затем BtbN (ffmpeg.url). SHA256 сверяется всегда.
   Архив кэшируется в src-tauri/binaries/.download/, повторный запуск его не качает.
   В binaries/ffmpeg/ попадают ffmpeg.exe, ffprobe.exe, все DLL из bin/ и LICENSE.txt.
   ffplay, заголовки и import-библиотеки не нужны.
@@ -35,19 +37,55 @@ function Get-Sha256([string]$path) {
 
 New-Item -ItemType Directory -Force $cacheDir | Out-Null
 
+# Скачать URL в файл. Ассет релиза GitHub при заданном GITHUB_TOKEN качается через API —
+# так он доступен и пока репозиторий приватный (в CI токен даёт сам Actions).
+function Get-Url([string]$url, [string]$outFile) {
+  $headers = @{ 'User-Agent' = 'reels-maker-fetch-ffmpeg' }
+  if ($env:GITHUB_TOKEN -and $url -match '^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/([^/]+)$') {
+    $repo, $tag, $file = $Matches[1], $Matches[2], $Matches[3]
+    $auth = @{ 'User-Agent' = $headers['User-Agent']; Authorization = "Bearer $env:GITHUB_TOKEN"; Accept = 'application/vnd.github+json' }
+    $rel = Invoke-RestMethod -UseBasicParsing -Headers $auth -Uri "https://api.github.com/repos/$repo/releases/tags/$tag"
+    $asset = $rel.assets | Where-Object name -eq $file | Select-Object -First 1
+    if (-not $asset) { throw "в релизе $tag нет файла $file" }
+    $auth['Accept'] = 'application/octet-stream'
+    Invoke-WebRequest -UseBasicParsing -Headers $auth -Uri $asset.url -OutFile $outFile
+  } else {
+    Invoke-WebRequest -UseBasicParsing -Headers $headers -Uri $url -OutFile $outFile
+  }
+}
+
 if ($Force -or -not (Test-Path -LiteralPath $archive) -or (Get-Sha256 $archive) -ne $ff.sha256) {
-  Write-Host "Скачиваю $($ff.archive)"
-  Write-Host "  из $($ff.url)"
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $partial = "$archive.part"
-  try {
-    Invoke-WebRequest -Uri $ff.url -OutFile $partial -UseBasicParsing
-  } catch {
-    throw "Не удалось скачать архив FFmpeg: $($_.Exception.Message)`n" +
-      "Autobuild-теги BtbN со временем удаляются. Если тег $($ff.buildTag) пропал, " +
-      "выберите новый на https://github.com/BtbN/FFmpeg-Builds/releases и обновите versions.json и VERSIONS.md."
+  # Сначала своё зеркало (pre-release deps-ffmpeg-* в репозитории проекта), потом BtbN:
+  # autobuild-теги BtbN со временем удаляются. SHA256 сверяется для любого источника.
+  $sources = @()
+  if ($ff.mirror -and $ff.mirror.url) { $sources += [pscustomobject]@{ Name = 'зеркало'; Url = $ff.mirror.url } }
+  $sources += [pscustomobject]@{ Name = 'BtbN'; Url = $ff.url }
+  $errors = @()
+  $got = $false
+  foreach ($s in $sources) {
+    Write-Host "Скачиваю $($ff.archive) ($($s.Name))"
+    Write-Host "  из $($s.Url)"
+    try {
+      Get-Url $s.Url $partial
+      $hash = Get-Sha256 $partial
+      if ($hash -ne $ff.sha256) { throw "SHA256 не совпадает: $hash, ожидался $($ff.sha256)" }
+      Move-Item -Force -LiteralPath $partial -Destination $archive
+      Write-Host "  источник: $($s.Name)"
+      $got = $true
+      break
+    } catch {
+      Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+      $errors += "  $($s.Name): $($_.Exception.Message)"
+      Write-Warning "Источник «$($s.Name)» не подошёл: $($_.Exception.Message)"
+    }
   }
-  Move-Item -Force -LiteralPath $partial -Destination $archive
+  if (-not $got) {
+    throw "Не удалось скачать архив FFmpeg ни из одного источника:`n$($errors -join "`n")`n" +
+      "Если пропали и зеркало, и тег BtbN $($ff.buildTag) — выберите новую сборку на " +
+      "https://github.com/BtbN/FFmpeg-Builds/releases, обновите versions.json и VERSIONS.md и создайте зеркало (deps.yml)."
+  }
 }
 
 $actual = Get-Sha256 $archive
@@ -88,4 +126,8 @@ foreach ($required in 'ffmpeg.exe', 'ffprobe.exe', 'LICENSE.txt') {
 
 $sizeMb = [math]::Round(((Get-ChildItem -LiteralPath $dest -File | Measure-Object Length -Sum).Sum / 1MB), 1)
 Write-Host "Готово: $wanted файлов, $sizeMb МБ в $dest"
-& (Join-Path $dest 'ffmpeg.exe') -hide_banner -version | Select-Object -First 1
+# Без «| Select-Object -First 1»: он обрывает вывод ffmpeg, и код возврата скрипта становится ненулевым.
+$ver = & (Join-Path $dest 'ffmpeg.exe') -hide_banner -version
+if ($LASTEXITCODE -ne 0) { throw "ffmpeg -version завершился с кодом $LASTEXITCODE" }
+$ver[0]
+exit 0

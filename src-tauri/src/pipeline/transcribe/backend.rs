@@ -40,6 +40,13 @@ pub const GPU_STATE_FILE: &str = "whisper-gpu.json";
 /// Потоки whisper на GPU: вычисления на карте, CPU только готовит данные.
 pub const GPU_THREADS: usize = 4;
 
+/// Потоки на GPU с учётом процессора: не больше логических ядер. whisper собран без OpenMP,
+/// пул потоков ggml ждёт в активном цикле, и потоков больше, чем ядер, почти останавливают
+/// работу (на 2 vCPU с `-t 4` 11 с аудио не распознались за 14 мин — этап 11, раннер CI).
+pub fn gpu_threads(hw: &HwInfo) -> usize {
+    GPU_THREADS.min(hw.cpu.logical_cores.max(1))
+}
+
 pub fn debug_flag(name: &str) -> bool {
     cfg!(debug_assertions) && std::env::var(name).is_ok_and(|v| v.trim() == "1")
 }
@@ -651,5 +658,10 @@ mod tests {
         assert_eq!(cpu_threads(&h), 8);
         h.cpu.physical_cores = 0;
         assert_eq!(cpu_threads(&h), 16);
+        assert_eq!(gpu_threads(&h), GPU_THREADS);
+        h.cpu.logical_cores = 2;
+        assert_eq!(gpu_threads(&h), 2);
+        h.cpu.logical_cores = 0;
+        assert_eq!(gpu_threads(&h), 1);
     }
 }

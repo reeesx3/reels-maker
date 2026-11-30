@@ -67,7 +67,15 @@ reels-maker/
 │                            #   options.ts (опции Import = settings.defaults), toasts.ts
 ├─ public/mediapipe/         # models/blaze_face_full_range.tflite (в git); wasm/ — копия из node_modules (не в git)
 ├─ scripts/
-│  ├─ fetch-ffmpeg.ps1       # скачать закреплённый ffmpeg, проверить SHA256
+│  ├─ fetch-ffmpeg.ps1       # скачать закреплённый ffmpeg: своё зеркало (deps-ffmpeg-<тег>) → BtbN, SHA256 всегда
+│  ├─ install-vulkan-sdk.ps1 # Vulkan SDK из versions.json (установщик LunarG, SHA256, тихо) — для CI и сборщиков
+│  ├─ check-binaries.ps1     # проверки бинарников перед релизом: версии, dumpbin (без CRT), энкодеры, libass,
+│  │                         #   whisper-cli --help, транскрипция jfk.wav на CPU
+│  ├─ ci-cache-key.mjs       # ключ кэша whisper.cpp в CI (versions.json, патчи, скрипт, MSVC, Vulkan SDK)
+│  ├─ bump-version.mjs       # версия в 5 местах (tauri.conf.json — источник), --check [--tag vX]
+│  ├─ release-assets.mjs     # latest.json, SHA256SUMS.txt, текст релиза (CHANGELOG + .github/release-template.md)
+│  ├─ installer-files.mjs    # список файлов установки и сверка с src-tauri/installer-files.txt
+│  ├─ tests/                 # node --test: скрипты версии, релиза, эталона, ключа кэша (npm run test:scripts)
 │  ├─ copy-mediapipe.mjs     # WASM MediaPipe из node_modules → public/mediapipe/wasm/ (predev/prebuild)
 │  ├─ build-whisper.ps1      # собрать whisper.cpp (нужны VS Build Tools, CMake, Git, Vulkan SDK) + патчи,
 │  │                         #   манифест UTF-8, Silero VAD; -NoBuild — только шаги после сборки
@@ -118,6 +126,12 @@ reels-maker/
 │  │  ├─ net.rs              # общий HTTP-клиент (reqwest, Schannel, системный прокси, User-Agent)
 │  │  └─ settings/           # keys (Credential Manager), app (settings.json: чтение, патч, мастер), folder
 │  │                         #   (проверка папки роликов), env (REELS_DATA_DIR, REELS_KEYRING_SERVICE, язык Windows)
+│  │  └─ update/             # обновление программы (этап 11): проверка, запрет установки, загрузка, установка;
+│  │                         #   fixtures/ — ТЕСТОВАЯ пара ключей minisign и подписанный payload
+│  ├─ tests/update_live.rs   # интеграционные #[ignore]: плагин обновлений против локального latest.json
+│  ├─ windows/installer-hooks.nsh # хук NSIS: удаление ключей при «Удалить данные приложения»
+│  ├─ tauri.release.conf.json # только CI: createUpdaterArtifacts (локальная сборка без ключа подписи)
+│  ├─ installer-files.txt    # эталон файлов установленной программы (путь, размер) — сверка в release.yml
 │  ├─ examples/
 │  │  ├─ highlights_eval.rs  # оценка выбора моментов на готовом транскрипте → отчёт Markdown
 │  │  ├─ render_args.rs      # аргументы ffmpeg рендера → scripts/render-check/ (для render-check.ps1)
@@ -129,8 +143,19 @@ reels-maker/
 │     ├─ licenses/           # тексты лицензий (входят в установщик)
 │     └─ fonts/              # шрифты субтитров (OFL 1.1, в git): Montserrat-ExtraBold.ttf,
 │                            #   Montserrat-Bold.ttf, Inter-SemiBold.ttf
-└─ .github/workflows/        # сборка установщиков
+├─ .github/
+│  ├─ workflows/             # ci.yml (check + cargo test), deps.yml (whisper.cpp в кэш, исходники GPL),
+│  │                         #   release.yml (тег v* → черновик релиза)
+│  ├─ actions/binaries/      # composite: ffmpeg (зеркало) + whisper.cpp (кэш или сборка)
+│  └─ release-template.md    # текст релиза RU + EN
+├─ CHANGELOG.md              # изменения по версиям (RU + EN) → текст релиза и заметки обновления
+├─ rust-toolchain.toml       # Rust 1.100.0 (и в CI)
+└─ .nvmrc                    # Node 26.13.0 (и в CI; engines в package.json)
 ```
+
+**Версия** — одна: `src-tauri/tauri.conf.json` (`version`); `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json` держит в согласии `scripts/bump-version.mjs`. SemVer `0.y.z` до v1.0.0; первый релиз — `v0.11.0`. Тег релиза = `v<версия>` (проверяет `release.yml`), пробный прогон — `v<версия>-ci.N`.
+
+**Релизы** — GitHub Releases `reeesx3/reels-maker`: `Reels-Maker_<версия>_x64-setup.exe`, `.sig`, `latest.json`, `SHA256SUMS.txt` (+ attestation в публичном репозитории). `release.yml` создаёт черновик, публикует человек (не pre-release). Зависимости — pre-release `deps-ffmpeg-<тег BtbN>`: архив BtbN, исходники FFmpeg, скрипты BtbN, исходники всех библиотек сборки (GPL). Секреты CI: `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (других нет).
 
 **В установленном приложении** (`bundle.resources`): `<resource_dir>/bin/ffmpeg/`, `<resource_dir>/bin/whisper/`, `<resource_dir>/licenses/`, `<resource_dir>/fonts/` (шрифты субтитров). Каждая программа лежит в своей папке со своими DLL (Windows ищет DLL сначала в папке exe). В `tauri dev` та же раскладка в `target/debug/` (`bin/`, `licenses/`, `fonts/`).
 
@@ -390,13 +415,22 @@ type ClipCrop = "center" | "track" | "blur"
   transcription: { mode: "local" | "turbo", model: "auto" | string /*id модели*/,
                    turboConsentAt?: number /*мс; согласие, что аудио уходит в Groq*/ },
   outputDir: string | null,            // null — <Видео>\Reels Maker
-  defaults: { language: string, clipCount: number /*3–10*/, subtitleStyle: SubtitleChoice, crop: CropMode } }
+  defaults: { language: string, clipCount: number /*3–10*/, subtitleStyle: SubtitleChoice, crop: CropMode },
+  updates: { autoCheck: boolean /*по умолчанию true*/, lastCheckAt?: number /*мс, ставит Rust*/ } }  // этап 11; нет раздела → по умолчанию
 // «Турбо» включается только с ключом Groq и согласием; удаление ключа Groq выключает «Турбо».
 // SettingsView (get_settings / set_settings)
 { settings: Settings,
   resolved: { outputDir: string /*корень следующей задачи*/, outputDirIsDefault: boolean, groqKey: boolean },
   overrides: { model?, outputDir?, dataDir?, keyringService? } }   // значения переменных окружения
-// SettingsPatch — часть полей Settings + turboConsent: true, outputDirDefault: true
+// SettingsPatch — часть полей Settings + turboConsent: true, outputDirDefault: true; updates: { autoCheck }
+// UpdateInfo (check_update, update://available) — этап 11
+{ version: string, currentVersion: string, notes: string /*язык интерфейса, без HTML, ≤ 4000*/, date: string | null }
+// UpdateStateView (get_update_state)
+{ enabled: boolean, currentVersion: string, available: UpdateInfo | null, phase: "idle" | "download" | "install",
+  done: number, total: number | null,
+  blocked: { kind: "pipeline" | "rerender", fileName } | { kind: "modelDownload", modelId } | null, blockedMessage: string | null }
+// UpdateProgress (update://progress)
+{ phase: "download" | "install" | "error" | "cancelled", done: number, total: number | null, error?: string }
 // ModelProgress (model://progress)
 { modelId: string, phase: "waiting" | "download" | "verify" | "done" | "cancelled" | "error",
   done: number, total: number, error?: string /*язык интерфейса*/ }
@@ -409,12 +443,15 @@ type ClipCrop = "center" | "track" | "blur"
 - `clip://progress`: `ClipEvent` — перерендер клипа (этап 9; отдельно от `job://progress`: прогресс конвейера и правок не смешиваются), не чаще 4 раз в секунду на клип; фазы `frames`/`faces` — только когда границы вышли за кадры, где искали лица.
 - `facetrack://request`: `{ jobId, runId, clips: { clipId, frameW, frameH, frames: { t, file }[] }[] }` — кадры клипа готовы (по одному событию на клип, как только извлечены). Слушатель — на уровне `App`.
 - `facetrack://cancel`: `{ jobId, runId }` — этап закончил, отменён или перестал ждать: детекция этого запуска прекращается.
+- `update://available`: `UpdateInfo` — автопроверка при запуске нашла новую версию (этап 11).
+- `update://progress`: `UpdateProgress` — загрузка (не чаще ~7 раз в секунду) → `install` (дальше программа закрывается); `error` / `cancelled` с текстом.
 - `model://progress`: `ModelProgress` — ход любой загрузки модели (мастер, настройки, задача; этап 10 — постоянное). Одна загрузка на модель: задача и интерфейс ждут одну и ту же; `cancelled` и `error` несут уже скачанный объём (`.part` остаётся для докачки).
 - Прогресс «Турбо» — в `job://progress` этапа `transcribe` (`message`: сжатие, отправка части N из M, ожидание лимита, откат).
 
 **IPC-команды:**
 
-- `get_hw_info(refresh?)` · `get_about`
+- `get_hw_info(refresh?)` · `get_about` (в нём и версия программы `appVersion`)
+- Обновление (этап 11): `check_update() -> UpdateInfo | null` (таймаут 15 с; ошибки: нет сети / GitHub недоступен / подпись не сошлась) · `install_update()` — загрузка с проверкой подписи и установка (NSIS `/P /R`, программа закрывается и запускается снова); отказ, пока идёт обработка, перерендер или загрузка модели (проверка в Rust) · `cancel_update()` · `get_update_state() -> UpdateStateView`. Пока скачивается обновление, `run_pipeline`, `rerender_clips` и `download_model` отказывают («Идёт обновление программы»). Автопроверка — при запуске release-сборки (`updates.autoCheck`), через 3 с, ошибки только в лог.
 - `create_job(path, options) -> JobState` — проверяет файл, создаёт папку и `state.json` (`idle`), ничего не запускает; `options.transcription` и `options.uiLanguage` ставит из настроек.
 - `get_job(jobId) -> JobState` · `list_jobs() -> JobState[]` (новые сверху; повреждённый `state.json` пропускается с записью в лог) · `delete_job(jobId)` (для запущенной задачи — ошибка).
 - `run_pipeline(jobId, fromStage?)` — не блокирует, дальше всё идёт событиями. Без `fromStage` — с первого этапа, который не `done`; с `fromStage` этот этап и следующие сбрасываются в `pending`, их выходы удаляются. Одна задача за раз: для второй — ошибка «Уже идёт обработка "<файл>"». Перед запуском сверяется отпечаток исходника.
@@ -453,7 +490,8 @@ type ClipCrop = "center" | "track" | "blur"
 - `REELS_FACETRACK_TIMEOUT=<сек>` (только debug) — сколько ждать фронтенд (по умолчанию 30 с до первого ответа, 15 с между ответами).
 - `REELS_WHISPER_MODEL=<id>` — модель whisper вместо выбранной в настройках и рекомендованной.
 - `REELS_DATA_DIR=<абсолютный путь>` (работает и в release) — корень вместо `<appData>` и `<localAppData>`: `settings.json`, `hw.json`, `models/`, `jobs/`, профиль WebView2; через `app.appDirectoriesOverride`, поэтому за ним идёт и область asset protocol. Проверка «чистой установки».
-- `REELS_KEYRING_SERVICE=<имя>` (работает и в release) — служба Credential Manager вместо `ReelsMaker`.
+- `REELS_KEYRING_SERVICE=<имя>` (работает и в release) — служба Credential Manager вместо `ReelsMaker`. Решение этапа 11: обе переменные остаются в release (проверка чистой установки на рабочей машине; это лишь другие папки и служба ключей того же пользователя).
+- `REELS_UPDATER_ENDPOINT=<URL latest.json>` (только debug) — проверять обновления по своему адресу (http допускается); без неё в debug проверка выключена. Подпись — всегда, ключом из `tauri.conf.json`.
 - `REELS_GROQ_ASR_FAIL=429|413|region|badkey|badjson|timeout|network` (только debug) — сбой «Турбо» без сети.
 - `REELS_GROQ_ASR_PART_MB=<МБ>` (только debug) — лимит части «Турбо» (делить короткое аудио).
 - `REELS_LLM_BASE_URL_GROQ` подменяет и адрес распознавания «Турбо».
@@ -562,6 +600,13 @@ type ClipCrop = "center" | "track" | "blur"
   - Rust: модули `settings/` (вместо `settings.rs`), `i18n/` (каталог ru/en, сторож кириллицы для Rust и TS), `pipeline/transcribe/groq/`, `models/shared.rs`; `choose_model`: `REELS_WHISPER_MODEL` → настройка → железо.
   - Зависимости: feature `stream` у `reqwest` и `tokio-util` (`io`) — потоковая отправка multipart; features `Win32_Globalization` у `windows` (язык Windows). i18n-библиотек нет.
   - Отладка: `REELS_DATA_DIR`, `REELS_KEYRING_SERVICE` (и в release), `REELS_GROQ_ASR_FAIL`, `REELS_GROQ_ASR_PART_MB`.
+- **29.11.2026** — итоги этапа 11 (сборка и распространение):
+  - Репозиторий на GitHub `reeesx3/reels-maker` (пока приватный); история переписана на noreply-адрес автора, служебный ref Codex удалён. Релизы — там же; зависимости — pre-release `deps-ffmpeg-<тег BtbN>` (архив BtbN + исходники FFmpeg, скриптов BtbN и всех библиотек сборки).
+  - CI: `ci.yml`, `deps.yml`, `release.yml` (`windows-2022`, тег `v*` → черновик), composite `.github/actions/binaries`; Rust 1.100.0 и Node 26.13.0 закреплены; `versions.json`: `ffmpeg.mirror`, `whisper.build` (генератор, флаги, MSVC), `vulkanSdk`, `ciSmoke`.
+  - Версия — одна (`tauri.conf.json`, скрипт `bump-version.mjs`), первая — `0.11.0`; `CHANGELOG.md` (RU + EN) → текст релиза и заметки обновления.
+  - Обновление: `tauri-plugin-updater` (Rust), модуль `update/`, команды `check_update`, `install_update`, `cancel_update`, `get_update_state`, события `update://available`, `update://progress`; `settings.json` → `updates { autoCheck, lastCheckAt? }`; баннер и раздел «Обновления»; `REELS_UPDATER_ENDPOINT` (debug). Ключ подписи — minisign `F7E06A4DB6024C3F`; секреты CI `TAURI_SIGNING_PRIVATE_KEY(_PASSWORD)`.
+  - Установщик: RU / EN по языку Windows без окна выбора, WebView2 — встроенный загрузчик, хук деинсталлятора (ключи), эталон файлов `installer-files.txt`. «О программе» — ссылки на наши копии исходников.
+  - Потоки whisper на GPU — не больше логических ядер. `REELS_DATA_DIR` / `REELS_KEYRING_SERVICE` остаются в release.
 - **23.11.2026** — итоги этапа 7 (сквозной MVP):
   - Drop или выбор файла сразу создаёт задачу и запускает обработку; после `render` ролики копируются в `<Видео>\Reels Maker\<имя>\` (экспорт — не этап, `export/`); экран результатов `Results` с превью 9:16 (asset protocol, область `jobs/*/out/*.mp4`, CSP включена); диалог ключей AI `components/ApiKeysDialog` в release; история готовых задач на Import.
   - Контракты: `export.json` (= `ExportInfo`), `JobResult`; `state.json` `error.code` + `source_missing`, `source_changed`; `job://progress` + `stage: "export"`, финальные 100 % с последним текстом этапа.

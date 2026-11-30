@@ -1,0 +1,76 @@
+# Sidecar-бинарники в src-tauri/binaries: ffmpeg (зеркало → BtbN, SHA256) и whisper.cpp
+# (кэш по точному ключу или сборка тем же scripts/build-whisper.ps1, что и локально).
+name: Sidecar binaries
+description: ffmpeg и whisper.cpp для установщика Reels Maker
+inputs:
+  github-token:
+    description: Токен для скачивания зеркала ffmpeg из релизов репозитория
+    required: true
+  save-cache:
+    description: Сохранять собранный whisper.cpp в кэш (true на main и в deps.yml)
+    default: "true"
+outputs:
+  whisper-key:
+    description: Ключ кэша whisper.cpp
+    value: ${{ steps.keys.outputs.whisper }}
+  whisper-cache-hit:
+    description: whisper.cpp взят из кэша
+    value: ${{ steps.whisper-cache.outputs.cache-hit }}
+  msvc:
+    description: Версия MSVC раннера
+    value: ${{ steps.keys.outputs.msvc }}
+runs:
+  using: composite
+  steps:
+    - id: keys
+      name: Ключи кэша
+      shell: pwsh
+      run: |
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $msvc = (Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
+        $ver = & $vswhere -latest -products * -property installationVersion
+        $whisper = node scripts/ci-cache-key.mjs whisper $msvc
+        $ff = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ffmpeg
+        "msvc=$msvc" >> $env:GITHUB_OUTPUT
+        "whisper=$whisper" >> $env:GITHUB_OUTPUT
+        "ffmpeg=ffmpeg-$($ff.sha256)" >> $env:GITHUB_OUTPUT
+        "ffmpeg-archive=src-tauri/binaries/.download/$($ff.archive)" >> $env:GITHUB_OUTPUT
+        Write-Host "VS $ver, MSVC $msvc"
+        Write-Host "whisper: $whisper"
+
+    - name: Кэш архива ffmpeg (ускоритель, не хранилище)
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.keys.outputs.ffmpeg-archive }}
+        key: ${{ steps.keys.outputs.ffmpeg }}
+
+    - name: ffmpeg (зеркало → BtbN, SHA256)
+      shell: powershell
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: ./scripts/fetch-ffmpeg.ps1
+
+    - id: whisper-cache
+      name: Кэш whisper.cpp (только точный ключ)
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: src-tauri/binaries/whisper
+        key: ${{ steps.keys.outputs.whisper }}
+
+    - name: Vulkan SDK
+      if: steps.whisper-cache.outputs.cache-hit != 'true'
+      shell: powershell
+      run: ./scripts/install-vulkan-sdk.ps1
+
+    - name: Сборка whisper.cpp
+      if: steps.whisper-cache.outputs.cache-hit != 'true'
+      shell: powershell
+      run: ./scripts/build-whisper.ps1
+
+    - name: Сохранить whisper.cpp в кэш
+      if: steps.whisper-cache.outputs.cache-hit != 'true' && inputs.save-cache == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: src-tauri/binaries/whisper
+        key: ${{ steps.keys.outputs.whisper }}

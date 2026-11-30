@@ -784,6 +784,47 @@ export interface ModelProgress {
 }
 
 export const MODEL_PROGRESS_EVENT = "model://progress";
+export const UPDATE_PROGRESS_EVENT = "update://progress";
+export const UPDATE_AVAILABLE_EVENT = "update://available";
+
+/** Новая версия программы (`check_update`, `update://available`). */
+export interface UpdateInfo {
+  version: string;
+  currentVersion: string;
+  /** Заметки к релизу на языке интерфейса, простой текст (без HTML). */
+  notes: string;
+  /** `pub_date` из `latest.json` (RFC 3339). */
+  date: string | null;
+}
+
+/** Почему сейчас нельзя ставить обновление. */
+export type UpdateBlock =
+  | { kind: "pipeline"; fileName: string }
+  | { kind: "rerender"; fileName: string }
+  | { kind: "modelDownload"; modelId: string };
+
+/** `get_update_state`. */
+export interface UpdateStateView {
+  /** Проверка возможна (release; debug — только с REELS_UPDATER_ENDPOINT). */
+  enabled: boolean;
+  currentVersion: string;
+  available: UpdateInfo | null;
+  phase: "idle" | "download" | "install";
+  done: number;
+  total: number | null;
+  blocked: UpdateBlock | null;
+  /** Текст запрета на языке интерфейса. */
+  blockedMessage: string | null;
+}
+
+/** `update://progress`. */
+export interface UpdateProgress {
+  phase: "download" | "install" | "error" | "cancelled";
+  done: number;
+  total: number | null;
+  /** Текст ошибки (`error`, `cancelled`), язык интерфейса. */
+  error?: string;
+}
 export const FACETRACK_REQUEST_EVENT = "facetrack://request";
 export const FACETRACK_CANCEL_EVENT = "facetrack://cancel";
 
@@ -832,6 +873,13 @@ export interface Settings {
     subtitleStyle: SubtitleChoice;
     crop: CropMode;
   };
+  /** Обновления программы (этап 11). */
+  updates: {
+    /** Проверять при запуске. */
+    autoCheck: boolean;
+    /** Последняя проверка (мс Unix), удачная или нет. */
+    lastCheckAt?: number;
+  };
 }
 
 /** Часть настроек для `set_settings` (+ `turboConsent`, `outputDirDefault`). */
@@ -843,6 +891,7 @@ export interface SettingsPatch {
   outputDir?: string;
   outputDirDefault?: true;
   defaults?: Partial<Settings["defaults"]>;
+  updates?: { autoCheck?: boolean };
 }
 
 /** Ответ `get_settings` / `set_settings`. */
@@ -1357,6 +1406,26 @@ export const setSettings = (patch: SettingsPatch): Promise<SettingsView> =>
   invoke<SettingsView>("set_settings", { patch });
 
 // ---------------------------------------------------------------------------
+// Обновление программы (этап 11)
+// ---------------------------------------------------------------------------
+
+/** Проверить обновление: `null` — установлена последняя версия; ошибка — понятный текст. */
+export const checkUpdate = (): Promise<UpdateInfo | null> =>
+  invoke<UpdateInfo | null>("check_update");
+
+/**
+ * Скачать и поставить найденное обновление (прогресс — `update://progress`). Отказ, если
+ * идёт обработка или загрузка модели. При успехе программа закрывается и запускается снова.
+ */
+export const installUpdate = (): Promise<void> => invoke<void>("install_update");
+
+/** Отменить загрузку обновления. */
+export const cancelUpdate = (): Promise<void> => invoke<void>("cancel_update");
+
+export const getUpdateState = (): Promise<UpdateStateView> =>
+  invoke<UpdateStateView>("get_update_state");
+
+// ---------------------------------------------------------------------------
 // События
 // ---------------------------------------------------------------------------
 
@@ -1367,6 +1436,12 @@ export const onJobState = (cb: (state: JobState) => void): Promise<UnlistenFn> =
   listen<JobState>(JOB_STATE_EVENT, (e) => cb(e.payload));
 
 /** DEV-ONLY: прогресс загрузки модели из dev-панели. */
+export const onUpdateProgress = (cb: (event: UpdateProgress) => void): Promise<UnlistenFn> =>
+  listen<UpdateProgress>(UPDATE_PROGRESS_EVENT, (e) => cb(e.payload));
+
+export const onUpdateAvailable = (cb: (info: UpdateInfo) => void): Promise<UnlistenFn> =>
+  listen<UpdateInfo>(UPDATE_AVAILABLE_EVENT, (e) => cb(e.payload));
+
 export const onModelProgress = (cb: (event: ModelProgress) => void): Promise<UnlistenFn> =>
   listen<ModelProgress>(MODEL_PROGRESS_EVENT, (e) => cb(e.payload));
 

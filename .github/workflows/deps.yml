@@ -1,0 +1,175 @@
+# Зависимости сборки:
+#   - binaries: собирает whisper.cpp на чистом раннере и кладёт в кэш (кэш с main видят
+#     прогоны тегов release.yml), проверяет бинарники, выкладывает их артефактом для сверки;
+#     запускается вручную и при изменении того, что влияет на бинарники;
+#   - gpl-sources: исходники всех библиотек сборки FFmpeg BtbN (решение 7, GPL) — тем же
+#     механизмом, которым их качает сам BtbN (download.sh: каждый scripts.d на закреплённом
+#     SCRIPT_COMMIT → .tar.xz), в релиз-хранилище deps-ffmpeg-<тег>. Только вручную
+#     (gpl_sources) или коммитом с «[gpl-sources]» в сообщении.
+name: deps
+
+on:
+  workflow_dispatch:
+    inputs:
+      gpl_sources:
+        description: Выложить исходники зависимостей FFmpeg в релиз-хранилище
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - src-tauri/binaries/versions.json
+      - scripts/build-whisper.ps1
+      - scripts/install-vulkan-sdk.ps1
+      - scripts/fetch-ffmpeg.ps1
+      - scripts/check-binaries.ps1
+      - scripts/ci-cache-key.mjs
+      - scripts/patches/**
+      - .github/actions/binaries/**
+      - .github/workflows/deps.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deps-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  binaries:
+    if: github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[gpl-sources]')
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: bin
+        uses: ./.github/actions/binaries
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: smoke
+        name: Данные для проверки транскрипции
+        shell: pwsh
+        run: |
+          $s = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ciSmoke
+          "model-key=model-$($s.model.sha256)" >> $env:GITHUB_OUTPUT
+          "model=$env:RUNNER_TEMP\smoke\$($s.model.file)" >> $env:GITHUB_OUTPUT
+
+      - name: Кэш модели base
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.smoke.outputs.model }}
+          key: ${{ steps.smoke.outputs.model-key }}
+
+      - name: Модель и аудио (SHA256)
+        shell: pwsh
+        run: |
+          $s = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ciSmoke
+          $dir = Join-Path $env:RUNNER_TEMP smoke
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          foreach ($f in $s.model, $s.audio) {
+            $path = Join-Path $dir $f.file
+            if (-not (Test-Path $path) -or (Get-FileHash -Algorithm SHA256 $path).Hash -ne $f.sha256) {
+              Invoke-WebRequest -Uri $f.url -OutFile $path
+            }
+            $h = (Get-FileHash -Algorithm SHA256 $path).Hash.ToLower()
+            if ($h -ne $f.sha256) { throw "$($f.file): SHA256 $h, ожидался $($f.sha256)" }
+          }
+
+      - name: Проверка бинарников
+        shell: powershell
+        run: |
+          $s = (Get-Content -Raw src-tauri/binaries/versions.json | ConvertFrom-Json).ciSmoke
+          ./scripts/check-binaries.ps1 -Model "$env:RUNNER_TEMP\smoke\$($s.model.file)" `
+            -Audio "$env:RUNNER_TEMP\smoke\$($s.audio.file)" -Expect $s.audio.expect `
+            -Summary $env:GITHUB_STEP_SUMMARY
+
+      - name: Хэши бинарников
+        shell: pwsh
+        run: |
+          $rows = Get-ChildItem src-tauri/binaries/ffmpeg, src-tauri/binaries/whisper -File |
+            Where-Object Name -ne '.gitkeep' | Sort-Object FullName | ForEach-Object {
+              "{0}/{1}`t{2}`t{3}" -f $_.Directory.Name, $_.Name, $_.Length, (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
+            }
+          $rows | Set-Content -Encoding utf8NoBOM binaries-sha256.tsv
+          @(
+            '', "whisper.cpp из кэша: ``${{ steps.bin.outputs.whisper-cache-hit }}``, ключ ``${{ steps.bin.outputs.whisper-key }}``, MSVC ``${{ steps.bin.outputs.msvc }}``", ''
+          ) | Add-Content -Encoding utf8NoBOM $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries-${{ github.run_id }}
+          retention-days: 7
+          path: |
+            src-tauri/binaries/whisper/
+            binaries-sha256.tsv
+
+  gpl-sources:
+    if: inputs.gpl_sources || (github.event_name == 'push' && contains(github.event.head_commit.message, '[gpl-sources]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write # gh release upload в deps-ffmpeg-<тег>; токен — только в последнем шаге
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: v
+        name: Версии из versions.json
+        run: |
+          f=src-tauri/binaries/versions.json
+          echo "tag=$(jq -r .ffmpeg.buildTag $f)" >> "$GITHUB_OUTPUT"
+          echo "release=$(jq -r .ffmpeg.mirror.release $f)" >> "$GITHUB_OUTPUT"
+          echo "scripts-url=$(jq -r .ffmpeg.mirror.sources.buildScripts.url $f)" >> "$GITHUB_OUTPUT"
+          echo "scripts-sha=$(jq -r .ffmpeg.mirror.sources.buildScripts.sha256 $f)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(jq -r .ffmpeg.buildScriptsCommit $f)" >> "$GITHUB_OUTPUT"
+
+      - name: Скрипты BtbN на закреплённом коммите
+        run: |
+          curl -fsSL "https://api.github.com/repos/BtbN/FFmpeg-Builds/tarball/${{ steps.v.outputs.commit }}" -o btbn.tar.gz
+          mkdir btbn && tar xzf btbn.tar.gz -C btbn --strip-components=1
+          echo "BtbN ${{ steps.v.outputs.commit }}"
+          ls btbn/scripts.d | head
+
+      - name: Скачать исходники (download.sh BtbN)
+        working-directory: btbn
+        run: |
+          # vars.sh берёт образ из GITHUB_REPOSITORY — подменяем на репозиторий BtbN.
+          GITHUB_REPOSITORY=btbn/ffmpeg-builds ./download.sh
+          du -sh .cache/downloads
+
+      - id: pack
+        name: Упаковать
+        run: |
+          set -euo pipefail
+          tag="${{ steps.v.outputs.tag }}"
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"
+          cd btbn/.cache/downloads
+          # Только настоящие файлы (симлинки <stage>.tar.xz → <stage>_<hash>.tar.xz не нужны).
+          find . -maxdepth 1 -type f -name '*.tar.xz' -printf '%f\n' | sort > "$out/list.txt"
+          sha256sum $(cat "$out/list.txt") > "$out/ffmpeg-deps-src-$tag.sha256.txt"
+          tar -cf "$out/ffmpeg-deps-src-$tag.tar" -T "$out/list.txt"
+          cd "$out"
+          size=$(stat -c %s "ffmpeg-deps-src-$tag.tar")
+          echo "Размер: $size байт, файлов: $(wc -l < list.txt)"
+          # Ассет релиза — не больше 2 ГиБ: крупный архив режем на части по 1900 МиБ.
+          if [ "$size" -gt 2000000000 ]; then
+            split -b 1900M -d -a 2 "ffmpeg-deps-src-$tag.tar" "ffmpeg-deps-src-$tag.tar.part"
+            rm "ffmpeg-deps-src-$tag.tar"
+          fi
+          rm list.txt
+          sha256sum ffmpeg-deps-src-* > SHA256SUMS-deps.txt
+          cat SHA256SUMS-deps.txt
+          {
+            echo "### Исходники зависимостей FFmpeg ($tag)"
+            echo '```'; cat SHA256SUMS-deps.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Выложить в ${{ steps.v.outputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ steps.v.outputs.release }}" "$RUNNER_TEMP"/out/* --clobber -R "$GITHUB_REPOSITORY"

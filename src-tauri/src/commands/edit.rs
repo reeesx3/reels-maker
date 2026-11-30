@@ -295,9 +295,11 @@ pub async fn set_style_for_all(
 #[tauri::command]
 pub fn rerender_clips(
     jobs: State<'_, JobManager>,
+    updates: State<'_, std::sync::Arc<crate::update::UpdateService>>,
     job_id: String,
     clip_ids: Vec<String>,
 ) -> CmdResult<()> {
+    updates.guard(crate::i18n::ui_lang())?;
     jobs.rerender_clips(&job_id, clip_ids)
 }
 

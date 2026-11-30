@@ -320,10 +320,17 @@ mod tests {
     }
 
     /// На машине разработчика: перечень совпадает с DXGI хотя бы по одному адаптеру.
+    /// Без загрузчика Vulkan (раннер CI, Windows Sandbox) — пропуск.
     #[test]
     #[cfg(windows)]
     fn enumerates_and_matches_dxgi_luid() {
-        let vk = enumerate().unwrap();
+        let vk = match enumerate() {
+            Ok(vk) => vk,
+            Err(e) => {
+                println!("no Vulkan loader, skipped: {e}");
+                return;
+            }
+        };
         println!("{vk:#?}");
         let dxgi = super::super::gpu::enumerate().unwrap();
         println!("{dxgi:#?}");

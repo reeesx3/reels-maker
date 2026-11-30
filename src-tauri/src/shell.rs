@@ -16,6 +16,9 @@ use crate::i18n::{common, ui_lang};
 
 pub const URL_HOSTS: [&str; 2] = ["aistudio.google.com", "console.groq.com"];
 
+/// Страница релизов проекта (кнопка в окне обновления, этап 11) — ровно она, не весь github.com.
+pub const RELEASES_URL: &str = "https://github.com/reeesx3/reels-maker/releases";
+
 /// Канонический путь `path`, если он существует и лежит внутри одного из `roots`
 /// (несуществующие корни пропускаются).
 pub fn allowed(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
@@ -45,7 +48,9 @@ pub fn url_allowed(url: &str) -> bool {
         return false;
     };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    URL_HOSTS.contains(&host)
+    (URL_HOSTS.contains(&host)
+        || url == RELEASES_URL
+        || url.starts_with(&format!("{RELEASES_URL}/")))
         && !url
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '"')
@@ -147,6 +152,14 @@ mod tests {
     fn urls() {
         assert!(url_allowed("https://aistudio.google.com/apikey"));
         assert!(url_allowed("https://console.groq.com/keys"));
+        assert!(url_allowed(RELEASES_URL));
+        assert!(url_allowed(
+            "https://github.com/reeesx3/reels-maker/releases/tag/v0.11.0"
+        ));
+        assert!(!url_allowed(
+            "https://github.com/reeesx3/reels-maker/releases-evil"
+        ));
+        assert!(!url_allowed("https://github.com/someone/else"));
         for bad in [
             "http://aistudio.google.com/apikey",
             "https://aistudio.google.com.evil.com/",

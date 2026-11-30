@@ -5,7 +5,9 @@
   в src-tauri/binaries/whisper/.
 
 .DESCRIPTION
-  Тег и коммит берутся из src-tauri/binaries/versions.json.
+  Тег, коммит, генератор CMake, флаги и цель сборки берутся из src-tauri/binaries/versions.json
+  (whisper, whisper.build); версии MSVC и Vulkan SDK сверяются с whisper.build.msvcToolset и
+  vulkanSdk.version (в CI несовпадение — ошибка). Тот же скрипт собирает whisper.cpp в CI.
   Исходники клонируются в src-tauri/binaries/.download/ (в git не попадают).
 
   Одна сборка на все машины:
@@ -175,6 +177,21 @@ Write-Host "MSVC:       $vsPath"
 Write-Host "CMake:      $cmake"
 Write-Host "Vulkan SDK: $vulkanSdk"
 
+# Версия MSVC: бинарники в кэше CI и локальная сборка должны собираться одним мажором
+# (versions.json → whisper.build.msvcToolset). В CI несовпадение — ошибка, локально — предупреждение.
+$toolset = Get-ChildItem -Path (Join-Path $vsPath 'VC\Tools\MSVC') -Directory -ErrorAction SilentlyContinue |
+  Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty Name
+Write-Host "MSVC toolset: $toolset (ожидается $($wh.build.msvcToolset).*)"
+if (-not $toolset -or -not $toolset.StartsWith("$($wh.build.msvcToolset).")) {
+  $msg = "MSVC $toolset не совпадает с whisper.build.msvcToolset = $($wh.build.msvcToolset) в versions.json"
+  if ($env:CI -eq 'true') { throw $msg } else { Write-Warning $msg }
+}
+$expectedVk = $versions.vulkanSdk.version
+if ($expectedVk -and (Split-Path -Leaf $vulkanSdk) -ne $expectedVk) {
+  $msg = "Vulkan SDK $(Split-Path -Leaf $vulkanSdk) не совпадает с vulkanSdk.version = $expectedVk в versions.json"
+  if ($env:CI -eq 'true') { throw $msg } else { Write-Warning $msg }
+}
+
 # ---------------------------------------------------------------------------
 # Исходники
 # ---------------------------------------------------------------------------
@@ -211,27 +228,13 @@ foreach ($patch in $patches) {
 
 if ($Clean -and (Test-Path -LiteralPath $buildDir)) { Remove-Item -Recurse -Force $buildDir }
 
-$configure = @(
-  '-S', $srcDir, '-B', $buildDir,
-  '-G', 'Visual Studio 17 2022', '-A', 'x64',
-  '-DGGML_VULKAN=ON',
-  '-DGGML_BACKEND_DL=ON',
-  '-DGGML_CPU_ALL_VARIANTS=ON',
-  '-DGGML_NATIVE=OFF',
-  '-DBUILD_SHARED_LIBS=ON',
-  '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW',
-  '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
-  # OpenMP от MSVC — это vcomp140.dll из VC++ Redistributable, статической версии нет.
-  # Без OpenMP ggml использует собственный пул потоков.
-  '-DGGML_OPENMP=OFF',
-  '-DWHISPER_BUILD_TESTS=OFF',
-  '-DWHISPER_BUILD_SERVER=OFF',
-  '-DWHISPER_SDL2=OFF'
-)
+$build = $wh.build
+$configure = @('-S', $srcDir, '-B', $buildDir, '-G', $build.generator, '-A', $build.platform) + @($build.cmakeFlags)
+Write-Host "CMake: $($configure[4..($configure.Count - 1)] -join ' ')"
 & $cmake @configure
 if ($LASTEXITCODE -ne 0) { throw "cmake configure завершился с кодом $LASTEXITCODE" }
 
-& $cmake --build $buildDir --config Release --target whisper-cli --parallel
+& $cmake --build $buildDir --config Release --target $build.target --parallel
 if ($LASTEXITCODE -ne 0) { throw "cmake --build завершился с кодом $LASTEXITCODE" }
 
 $outDir = Join-Path $buildDir 'bin\Release'

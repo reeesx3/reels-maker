@@ -36,3 +36,10 @@ test-videos/
 
 # WASM MediaPipe — копирует scripts/copy-mediapipe.mjs из node_modules (этап 8)
 public/mediapipe/wasm/
+
+# Рабочие материалы проверок (кадры, рендеры чужих роликов, замеры) — не в git
+Claude outputs/
+
+# Ключи подписи обновлений (minisign) — только в менеджере паролей и секретах CI
+*.key
+*.key.pub
