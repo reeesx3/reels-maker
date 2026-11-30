@@ -54,6 +54,7 @@ export const en: Strings = {
     turboBadge: "⚡ Turbo: cloud recognition",
     turboBadgeHint: "Audio is sent to Groq. Change it in Settings.",
     hwEncoder: (e: string) => `encoder ${e}`,
+    appVersion: (v: string) => `version ${v}`,
     coreError: (e: string) => `No connection to the app core: ${e}`,
   },
   styles: {

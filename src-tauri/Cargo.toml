@@ -1,6 +1,6 @@
 [package]
 name = "reels-maker"
-version = "0.11.0"
+version = "0.11.1"
 description = "Reels Maker — вертикальные ролики 9:16 с субтитрами"
 authors = ["reeesx3"]
 edition = "2024"

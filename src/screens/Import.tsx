@@ -28,6 +28,7 @@ import { t } from "../lib/strings";
 import { useAppStore } from "../store/app";
 import { jobOptions, useOptions } from "../store/options";
 import { useSettings } from "../store/settings";
+import { useUpdate } from "../store/update";
 import { Alert, Badge, Button } from "../ui";
 
 const VIDEO_PATH_RE = new RegExp(`\\.(${VIDEO_EXTENSIONS.join("|")})$`, "i");
@@ -57,6 +58,7 @@ export function Import() {
   const [hwError, setHwError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<JobState[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const appVersion = useUpdate((s) => s.currentVersion);
   /** Идущая работа, из-за которой не стартовала новая («Открыть» рядом с ошибкой). */
   const [blocking, setBlocking] = useState<Busy | null>(null);
 
@@ -304,6 +306,7 @@ export function Import() {
       </main>
 
       <footer className="text-dim px-8 pb-3 text-xs">
+        {appVersion && `${t.import.appVersion(appVersion)} · `}
         {hwInfo ? formatHw(hwInfo) : hwError ? t.import.coreError(hwError) : "…"}
       </footer>
     </div>

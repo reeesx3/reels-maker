@@ -61,6 +61,7 @@ export const ru = {
     turboBadge: "⚡ Турбо: распознавание в облаке",
     turboBadgeHint: "Аудио отправляется в Groq. Изменить — в настройках.",
     hwEncoder: (e: string) => `энкодер ${e}`,
+    appVersion: (v: string) => `версия ${v}`,
     coreError: (e: string) => `Нет связи с ядром приложения: ${e}`,
   },
   styles: {
